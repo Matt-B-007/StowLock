@@ -29,6 +29,27 @@ impl PushRecord {
     pub fn time(&self) -> &str {
         self.pushed_at.get(11..16).unwrap_or("")
     }
+    /// The push time as YYYY-MM-DD-HHMMSS (how saved attempts are stamped).
+    pub fn stamp(&self) -> String {
+        let digits: String = self
+            .pushed_at
+            .chars()
+            .filter(|c| c.is_ascii_digit())
+            .collect();
+        if digits.len() < 12 {
+            return String::new();
+        }
+        let sec = digits.get(12..14).unwrap_or("00");
+        format!(
+            "{}-{}-{}-{}{}{sec}",
+            &digits[0..4],
+            &digits[4..6],
+            &digits[6..8],
+            &digits[8..10],
+            &digits[10..12]
+        )
+    }
+
     pub fn chip(&self) -> String {
         match &self.tag {
             Some(t) => format!("{} {} · {}", self.slug, t, self.time()),

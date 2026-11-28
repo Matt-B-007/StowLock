@@ -12,10 +12,14 @@ pub(super) enum Cmd {
     SelfTest,
     Shortcuts,
     Tour,
+    /// Show a project from the list.
+    Switch(u64),
+    /// Everything going on.
+    Overview,
 }
 
 /// Every command: (what it's called, its shortcut, what it does).
-pub(super) const COMMANDS: [(&str, &str, Cmd); 12] = [
+pub(super) const COMMANDS: [(&str, &str, Cmd); 15] = [
     ("Open a project zip", "Ctrl+O", Cmd::OpenZip),
     ("Go to Stage", "Ctrl+1", Cmd::Go(Tab::Stage)),
     ("Go to Projects", "Ctrl+2", Cmd::Go(Tab::Projects)),
@@ -28,6 +32,9 @@ pub(super) const COMMANDS: [(&str, &str, Cmd); 12] = [
     ("Keyboard shortcuts", "F1", Cmd::Shortcuts),
     ("Take the tour", "", Cmd::Tour),
     ("Push (on the review screen)", "Ctrl+Enter", Cmd::Shortcuts),
+    ("Everything going on", "", Cmd::Overview),
+    ("Next project in the list", "Alt+Down", Cmd::Shortcuts),
+    ("Previous project in the list", "Alt+Up", Cmd::Shortcuts),
 ];
 
 /// The tour: one card per part of the window.
@@ -66,15 +73,28 @@ pub(super) struct Palette {
 }
 
 /// Commands whose name contains every word typed (any order, any case).
-pub(super) fn matching(query: &str) -> Vec<(&'static str, &'static str, Cmd)> {
+#[cfg(test)]
+pub(super) fn matching(query: &str) -> Vec<(String, String, Cmd)> {
+    matching_with(query, Vec::new())
+}
+
+/// The commands, plus "Switch to …" for each project in the list.
+pub(super) fn matching_with(
+    query: &str,
+    extra: Vec<(String, String, Cmd)>,
+) -> Vec<(String, String, Cmd)> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    COMMANDS
-        .iter()
+    extra
+        .into_iter()
+        .chain(
+            COMMANDS
+                .iter()
+                .map(|(n, k, c)| (n.to_string(), k.to_string(), *c)),
+        )
         .filter(|(name, keys, _)| {
             let hay = format!("{} {}", name.to_lowercase(), keys.to_lowercase());
             words.iter().all(|w| hay.contains(w.as_str()))
         })
-        .copied()
         .collect()
 }
 
@@ -99,12 +119,26 @@ impl App {
             }
             Cmd::Shortcuts => self.show_shortcuts = true,
             Cmd::Tour => self.tour_step = Some(0),
+            Cmd::Switch(id) => self.select_slot(id),
+            Cmd::Overview => {
+                self.tab = Tab::Overview;
+                self.scroll_top = true;
+            }
         }
     }
 
     /// Keyboard shortcuts that work everywhere.
     pub(super) fn shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
+        let (alt_down, alt_up) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::ALT, Key::ArrowDown),
+                i.consume_key(Modifiers::ALT, Key::ArrowUp),
+            )
+        });
+        if alt_down || alt_up {
+            self.cycle_slot(alt_down);
+        }
         let (k, f1, esc, comma, digit) = ctx.input_mut(|i| {
             let digits = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5];
             (
@@ -265,7 +299,19 @@ impl App {
         let Some(mut p) = self.palette.take() else {
             return;
         };
-        let found = matching(&p.query);
+        let extra: Vec<(String, String, Cmd)> = self
+            .slot_views()
+            .into_iter()
+            .filter(|v| !v.current || self.tab != Tab::Stage)
+            .map(|v| {
+                (
+                    format!("Switch to {}", v.slug),
+                    v.state.words(),
+                    Cmd::Switch(v.id),
+                )
+            })
+            .collect();
+        let found = matching_with(&p.query, extra);
         p.selected = p.selected.min(found.len().saturating_sub(1));
         let (down, up, enter) = ctx.input_mut(|i| {
             (
@@ -304,12 +350,12 @@ impl App {
                 for (i, (name, keys, cmd)) in found.iter().enumerate() {
                     let on = i == p.selected;
                     let r = ui.horizontal(|ui| {
-                        let r = ui.selectable_label(on, *name);
+                        let r = ui.selectable_label(on, name.as_str());
                         if !keys.is_empty() {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    ui.label(ui::mono(*keys).color(MUTED()).size(12.0));
+                                    ui.label(ui::mono(keys.as_str()).color(MUTED()).size(12.0));
                                 },
                             );
                         }
@@ -337,11 +383,16 @@ mod tests {
 
     #[test]
     fn the_palette_finds_commands_by_any_words() {
-        let names = |q: &str| matching(q).iter().map(|c| c.0).collect::<Vec<_>>();
+        let names = |q: &str| {
+            matching(q)
+                .into_iter()
+                .map(|c| c.0)
+                .collect::<Vec<String>>()
+        };
         assert_eq!(names("zip"), ["Open a project zip"]);
         assert_eq!(names("SETTINGS"), ["Open Settings"]);
-        assert!(names("tour take").contains(&"Take the tour"));
-        assert!(names("ctrl+3").contains(&"Go to History"));
+        assert!(names("tour take").iter().any(|n| n == "Take the tour"));
+        assert!(names("ctrl+3").iter().any(|n| n == "Go to History"));
         assert!(names("nothing like this").is_empty());
         assert_eq!(names("").len(), COMMANDS.len());
     }

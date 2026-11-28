@@ -84,6 +84,50 @@ impl App {
 
     pub(super) fn refresh_attempts(&mut self) {
         self.attempts = crate::attempts::list(&self.config.workspace());
+        self.clean_attempts();
+    }
+
+    /// Apply the clean-up rules: attempts for a project that has been pushed
+    /// since, all but the newest few per project, and old ones go (folders to
+    /// the Trash, so nothing is lost for good).
+    pub(super) fn clean_attempts(&mut self) {
+        let pushed: Vec<(String, String)> = self
+            .history
+            .pushes
+            .iter()
+            .map(|r| (r.slug.clone(), r.stamp()))
+            .collect();
+        let now = chrono::Local::now().format("%Y-%m-%d-%H%M%S").to_string();
+        let gone =
+            crate::attempts::to_clean(&self.attempts, &pushed, self.config.attempt_days, &now);
+        if gone.is_empty() {
+            return;
+        }
+        let ctx = self.pctx();
+        let mut n = 0;
+        for a in &gone {
+            if crate::attempts::delete(a, |p| ctx.trash(p)).is_ok() {
+                n += 1;
+            }
+        }
+        if n > 0 {
+            self.log.info(
+                "attempts",
+                &format!(
+                    "Cleared {n} saved attempt{} (pushed since, or old)",
+                    if n == 1 { "" } else { "s" }
+                ),
+            );
+        }
+        self.attempts = crate::attempts::list(&self.config.workspace());
+    }
+
+    /// Saved attempts you haven't seen on Projects yet.
+    pub(super) fn unseen_attempts(&self) -> usize {
+        self.attempts
+            .iter()
+            .filter(|a| a.when.as_str() > self.config.attempts_seen.as_str())
+            .count()
     }
 
     /// How checks run on this computer, for bug reports.
@@ -116,6 +160,19 @@ impl App {
 
     pub(super) fn build_bug_report(&self) -> String {
         let s = &self.session;
+        // With other projects in the list, only this one's lines and runs
+        // (unless you add the others).
+        let others_in = !self.excluded("Other active projects");
+        let only = (!others_in && !s.slug.is_empty()).then_some(s.slug.as_str());
+        let others: Vec<String> = if others_in {
+            self.slot_views()
+                .into_iter()
+                .filter(|v| !v.current)
+                .map(|v| format!("{}: {}", v.slug, v.state.words()))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let input = ReportInput {
             title: "bug report".into(),
             what_doing: self.bug.what.clone(),
@@ -146,7 +203,7 @@ impl App {
             runs: if self.excluded("Recent runs") {
                 vec![]
             } else {
-                self.log.runs()
+                self.log.runs_for(only)
             },
             failing_command: self.log.failing_command(),
             health: if self.excluded("Health") {
@@ -154,18 +211,22 @@ impl App {
             } else {
                 self.health.lines()
             },
-            selftest_summary: self.last_selftest.as_ref().map(|(r, _)| r.summary_line()),
+            selftest_summary: self
+                .last_selftest
+                .as_ref()
+                .map(|(r, _)| r.summary_with_skips()),
             problem_lines: if self.excluded("Warnings and errors") {
                 vec![]
             } else {
-                self.log.report_lines(40, 100).0
+                self.log.report_lines_for(only, 40, 100).0
             },
             log_lines: if self.excluded("Latest log lines") {
                 vec![]
             } else {
-                self.log.report_lines(40, 100).1
+                self.log.report_lines_for(only, 40, 100).1
             },
             panic: None,
+            others,
         };
         let text = report::build_report(&input, &self.redact_ctx());
         let created = format!(

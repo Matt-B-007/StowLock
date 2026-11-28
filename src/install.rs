@@ -154,6 +154,48 @@ pub fn write_desktop_files(inst: &InstallPaths) -> Res<()> {
     Ok(())
 }
 
+/// After an update the program changes but the launcher entry and icon on
+/// disk don't: the desktop (title bar, app menu, taskbar) keeps showing the
+/// old icon. Put back whichever differs from this version's, and ask the
+/// desktop to read them again. Returns what was rewritten.
+pub fn refresh_desktop_files(inst: &InstallPaths) -> Vec<&'static str> {
+    let mut changed = Vec::new();
+    let differs = |p: &Path, want: &[u8]| std::fs::read(p).map(|b| b != want).unwrap_or(true);
+    if differs(&inst.icon, ICON_SVG) {
+        changed.push("icon");
+    }
+    if differs(&inst.desktop, desktop_entry(&inst.bin).as_bytes()) {
+        changed.push("launcher entry");
+    }
+    if changed.is_empty() || write_desktop_files(inst).is_err() {
+        return Vec::new();
+    }
+    refresh_desktop_caches(inst);
+    changed
+}
+
+/// Ask the desktop to read the launcher entries and icons again: KDE keeps
+/// its own cache (kbuildsycoca), GTK desktops an icon cache.
+pub fn refresh_desktop_caches(inst: &InstallPaths) {
+    let quick = Opts::default_timeout().with_timeout(30);
+    for tool in ["kbuildsycoca6", "kbuildsycoca5"] {
+        if proc::which(tool).is_some() {
+            let _ = proc::run(tool, &[], &quick);
+            break;
+        }
+    }
+    // icons/hicolor (two folders up from scalable/apps/stowlock.svg).
+    if let Some(theme) = inst.icon.ancestors().nth(3) {
+        if theme.join("index.theme").is_file() && proc::which("gtk-update-icon-cache").is_some() {
+            let t = theme.display().to_string();
+            let _ = proc::run("gtk-update-icon-cache", &["-f", "-t", &t], &quick);
+        }
+        // Touching the folder also tells desktops that watch it.
+        let _ =
+            std::fs::File::open(theme).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+    }
+}
+
 /// Copy the running binary to `~/.local/bin/stowlock` (atomically) and add
 /// the launcher entry and icon.
 pub fn install(inst: &InstallPaths) -> Res<InstallReport> {
@@ -196,6 +238,7 @@ pub fn install(inst: &InstallPaths) -> Res<InstallReport> {
             .push(format!("StowLock {here} is already installed"));
     }
     write_desktop_files(inst)?;
+    refresh_desktop_caches(inst);
     r.lines.push(format!(
         "Added the launcher entry {}",
         util::tilde(&inst.desktop)
@@ -271,5 +314,20 @@ mod tests {
         assert!(text.contains("MimeType=application/zip;"));
         assert!(text.contains(&format!("Exec={} %f", inst.bin.display())));
         assert!(std::fs::read(&inst.icon).unwrap().starts_with(b"<svg"));
+    }
+
+    #[test]
+    fn an_old_icon_and_launcher_are_put_back() {
+        let d = tempfile::tempdir().unwrap();
+        let inst = InstallPaths::under(d.path());
+        write_desktop_files(&inst).unwrap();
+        assert!(refresh_desktop_files(&inst).is_empty(), "nothing to change");
+        // An older version's icon, as an update leaves it.
+        std::fs::write(&inst.icon, "<svg>old</svg>").unwrap();
+        assert_eq!(refresh_desktop_files(&inst), vec!["icon"]);
+        assert_eq!(std::fs::read(&inst.icon).unwrap(), ICON_SVG);
+        // The saved icon is the one built into the program, which the
+        // window icon is drawn from too.
+        assert!(std::str::from_utf8(ICON_SVG).unwrap().contains("#059669"));
     }
 }

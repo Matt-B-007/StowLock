@@ -6,6 +6,9 @@ impl App {
     // ------------------------------------------------------------ messages
 
     pub(super) fn handle(&mut self, m: Msg) {
+        if matches!(m, Msg::UpdateApplied(_)) {
+            crate::updater::clear_progress();
+        }
         match m {
             Msg::Env(e) => {
                 let first = !self.env.checked;
@@ -108,8 +111,8 @@ impl App {
                     }
                 }
             }
-            Msg::Picked(p) => {
-                if let Some(p) = p {
+            Msg::Picked(list) => {
+                for p in list {
                     self.load_zip(p);
                 }
             }
@@ -210,8 +213,28 @@ impl App {
                 Err(e) => self.fail(&e, "release"),
             },
             Msg::Checked(c) => {
+                let ready =
+                    c.tests.status == TestStatus::Passed && c.secrets.is_empty() && !c.partial;
                 self.session.checks = Some(c);
                 self.record_health(self.session.mode == Mode::Update);
+                if ready && self.session.review_when_ready && self.config.ready_popup {
+                    // The pop-up (or a corner notice) says so, for whichever
+                    // project it is.
+                    self.session.review_when_ready = false;
+                    if !self.ready.contains(&self.slot_id) {
+                        self.ready.push(self.slot_id);
+                    }
+                    let slot = self.slot_id;
+                    let what = match self.session.tag.trim() {
+                        "" => self.session.slug.clone(),
+                        t => format!("{} {t}", self.session.slug),
+                    };
+                    self.notify_open(
+                        "Ready to push",
+                        &format!("{what}: the checks passed."),
+                        slot,
+                    );
+                }
             }
             Msg::Pushed(r) => {
                 // What happened is at the top of the page.
@@ -243,6 +266,8 @@ impl App {
                         self.session.outcome = Some(out);
                         self.history = History::load(&self.paths);
                         self.health = HealthState::load(&self.paths);
+                        // Earlier attempts at this project are superseded.
+                        self.refresh_attempts();
                         self.refresh_projects();
                         self.refresh_env();
                     }
@@ -272,6 +297,7 @@ impl App {
                 self.refresh_attempts();
             }
             Msg::SelfTest(r, path) => {
+                self.selftest_running = false;
                 self.health = HealthState::load(&self.paths);
                 self.toast(&format!("Self-test: {}", r.summary_line()));
                 self.last_selftest = Some((*r, path));
@@ -429,7 +455,25 @@ impl App {
                     Err(e) => self.fail(&e, "report"),
                 }
             }
-            Msg::Done => self.busy = None,
+            Msg::Done => {
+                self.busy = None;
+                self.session.heavy = false;
+                self.session.busy_since = None;
+            }
+            Msg::For(id, m) => {
+                let build = matches!(*m, Msg::Build(..));
+                // A project taken off the list: its late messages are dropped.
+                self.with_slot(id, |a| a.handle(*m));
+                self.pump_queue();
+                if build {
+                    self.save_watches();
+                }
+            }
+            Msg::Show(id) => {
+                self.select_slot(id);
+                self.egui_ctx
+                    .send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
         }
     }
 }

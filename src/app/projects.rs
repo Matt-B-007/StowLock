@@ -81,11 +81,31 @@ impl App {
         }
         let mut load: Option<ProjectInfo> = None;
         let mut trash: Option<ProjectInfo> = None;
+        // (Opening an active project from here: handled after the list.)
         let mut keep: Option<String> = None;
         let saved = ProjectsState::load(&self.paths);
+        let active = self.slot_views();
+        let mut show: Option<u64> = None;
         for p in self.projects.clone() {
             let gone = self.gone_from_github(&p) && !saved.get(&p.slug).keep_without_github;
+            // In the list on Stage now: say where it is, with a way there.
+            let here = active
+                .iter()
+                .find(|v| v.slug.eq_ignore_ascii_case(&p.slug))
+                .cloned();
             ui::card(ui, |ui| {
+                if let Some(v) = &here {
+                    ui.horizontal_wrapped(|ui| {
+                        ui::mark(ui, v.state.mark(), v.state.color());
+                        ui.label(
+                            RichText::new(format!("Active: {}", v.state.words()))
+                                .color(v.state.color()),
+                        );
+                        if ui.small_button("Open on Stage").clicked() {
+                            show = Some(v.id);
+                        }
+                    });
+                }
                 ui.horizontal_wrapped(|ui| {
                     ui.add(
                         egui::Label::new(ui::mono(&p.slug).strong().size(15.0).color(TEXT()))
@@ -208,6 +228,9 @@ impl App {
             });
             ui.add_space(4.0);
         }
+        if let Some(id) = show {
+            self.select_slot(id);
+        }
         if let Some(p) = load {
             self.load_project(&p);
         }
@@ -232,16 +255,55 @@ impl App {
     /// Projects > Saved earlier attempts: stagings that were never pushed,
     /// with Restore and Delete (Delete asks first).
     pub(super) fn attempts_card(&mut self, ui: &mut egui::Ui) {
+        // Seen now: the sidebar's "new" count clears.
+        if let Some(newest) = self.attempts.iter().map(|a| a.when.clone()).max() {
+            if newest > self.config.attempts_seen {
+                self.config.attempts_seen = newest;
+            }
+        }
         if self.attempts.is_empty() {
             return;
         }
         ui.add_space(8.0);
         let mut action: Option<(usize, bool)> = None;
+        let mut clear_all = false;
         ui::card(ui, |ui| {
-            ui::section_title(ui, "Saved earlier attempts");
-            ui.label(
-                ui::muted("Stagings that never got pushed. Nothing is lost until you delete it.")
+            ui.horizontal_wrapped(|ui| {
+                ui::section_title(
+                    ui,
+                    &format!("Saved earlier attempts · {}", self.attempts.len()),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.confirm_clear_attempts {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    ui::semibold("Clear them all", 13.5).color(ui::CARD()),
+                                )
+                                .fill(ERROR()),
+                            )
+                            .clicked()
+                        {
+                            clear_all = true;
+                        }
+                        if ui::button(ui, "", "Keep").clicked() {
+                            self.confirm_clear_attempts = false;
+                        }
+                    } else if ui::button(ui, ui::icon::TRASH, "Clear all…").clicked() {
+                        self.confirm_clear_attempts = true;
+                    }
+                });
+            });
+            ui.add(
+                egui::Label::new(
+                    ui::muted(format!(
+                        "Stagings that never got pushed. StowLock keeps the newest {} per project, clears a project's once a newer version is pushed, and clears any older than {} days (Settings). Folders go to the Trash, so nothing is lost for good.",
+                        crate::attempts::KEEP_PER_PROJECT,
+                        self.config.attempt_days
+                    ))
                     .size(13.0),
+                )
+                .wrap(),
             );
             ui.add_space(4.0);
             for (i, a) in self.attempts.iter().enumerate() {
@@ -285,6 +347,20 @@ impl App {
                 });
             }
         });
+        if clear_all {
+            self.confirm_clear_attempts = false;
+            let ctx = self.pctx();
+            let all = self.attempts.clone();
+            let n = all
+                .iter()
+                .filter(|a| crate::attempts::delete(a, |p| ctx.trash(p)).is_ok())
+                .count();
+            let msg = format!("Cleared {n} saved attempt{}", if n == 1 { "" } else { "s" });
+            self.log.info("attempts", &msg);
+            self.toast(&msg);
+            self.refresh_attempts();
+            self.refresh_projects();
+        }
         if let Some((i, restore)) = action {
             self.confirm_delete_attempt = None;
             let a = self.attempts[i].clone();

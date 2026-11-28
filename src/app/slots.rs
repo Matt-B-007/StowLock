@@ -1,0 +1,624 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Several projects at once. Each project being worked on is a slot: its
+//! own session, the job running for it, its error and its GitHub build. The
+//! selected slot lives in the App's own fields (so every screen works on it
+//! as before); the others wait in `parked`. Work for a parked slot is done
+//! by swapping it in for a moment.
+use super::*;
+
+/// One project in the active list.
+pub(super) struct Slot {
+    pub id: u64,
+    pub session: Session,
+    pub busy: Option<String>,
+    pub cancel: Arc<AtomicBool>,
+    pub error: Option<(Friendly, String)>,
+    pub build: Option<BuildWatch>,
+}
+
+/// What a waiting project starts when its turn comes.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Queued {
+    Stage,
+    Recheck { jobs: Vec<String>, no_sandbox: bool },
+}
+
+/// Where a project in the list is, for the sidebar and Everything going on.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum SlotState {
+    /// A zip loaded, nothing run yet (or no zip at all).
+    Loaded,
+    Waiting,
+    Working {
+        label: String,
+        secs: u64,
+    },
+    ChecksFailed,
+    Stopped,
+    Ready,
+    Building {
+        secs_left: Option<u64>,
+        fraction: Option<f32>,
+    },
+    BuildFailed,
+    /// Pushed (and built, or nothing to build).
+    Done,
+    Problem(String),
+}
+
+impl SlotState {
+    /// Short words for the row ("Checking · 1:12").
+    pub fn words(&self) -> String {
+        match self {
+            SlotState::Loaded => "Not checked yet".into(),
+            SlotState::Waiting => "Waiting for its turn".into(),
+            SlotState::Working { label, secs } => {
+                format!("{label} · {}", after_push::clock(*secs))
+            }
+            SlotState::ChecksFailed => "Checks failed".into(),
+            SlotState::Stopped => "Checks stopped".into(),
+            SlotState::Ready => "Ready to push".into(),
+            SlotState::Building {
+                secs_left: Some(0), ..
+            } => "GitHub build · almost done".into(),
+            SlotState::Building {
+                secs_left: Some(s), ..
+            } => format!("GitHub build · {} left", after_push::clock(*s)),
+            SlotState::Building { .. } => "GitHub is building".into(),
+            SlotState::BuildFailed => "GitHub build failed".into(),
+            SlotState::Done => "Done".into(),
+            SlotState::Problem(p) => p.clone(),
+        }
+    }
+
+    /// Needs you (shown first in lists).
+    pub fn needs_you(&self) -> bool {
+        matches!(
+            self,
+            SlotState::ChecksFailed
+                | SlotState::BuildFailed
+                | SlotState::Problem(_)
+                | SlotState::Ready
+        )
+    }
+
+    /// The status mark: different shapes, not only colours.
+    pub fn mark(&self) -> ui::Mark {
+        match self {
+            SlotState::Loaded | SlotState::Waiting => ui::Mark::Hollow,
+            SlotState::Working { .. } => ui::Mark::Spinning,
+            SlotState::ChecksFailed | SlotState::BuildFailed | SlotState::Problem(_) => {
+                ui::Mark::Cross
+            }
+            SlotState::Stopped => ui::Mark::Square,
+            SlotState::Ready => ui::Mark::Filled,
+            SlotState::Building { fraction, .. } => ui::Mark::Ring(fraction.unwrap_or(0.0)),
+            SlotState::Done => ui::Mark::Tick,
+        }
+    }
+
+    pub fn color(&self) -> egui::Color32 {
+        match self {
+            SlotState::Loaded | SlotState::Waiting => MUTED(),
+            SlotState::Working { .. } | SlotState::Ready => ACCENT(),
+            SlotState::ChecksFailed | SlotState::BuildFailed | SlotState::Problem(_) => ERROR(),
+            SlotState::Stopped => WARNING(),
+            SlotState::Building { .. } => ui::INFO(),
+            SlotState::Done => SUCCESS(),
+        }
+    }
+}
+
+/// One row of the active list.
+#[derive(Debug, Clone)]
+pub(super) struct SlotView {
+    pub id: u64,
+    pub slug: String,
+    pub tag: String,
+    pub state: SlotState,
+    pub current: bool,
+    /// When it finished (for leaving the list on its own).
+    pub finished: bool,
+}
+
+/// Is this session about a project at all (a zip or a folder loaded)?
+pub(super) fn has_project(s: &Session) -> bool {
+    s.zip.is_some() || s.stage.is_some() || s.resumed
+}
+
+fn now_secs() -> i64 {
+    chrono::Local::now().timestamp()
+}
+
+/// Where a project is, from its session, job, error and build.
+pub(super) fn state_of(
+    s: &Session,
+    busy: &Option<String>,
+    error: &Option<(Friendly, String)>,
+    build: &Option<BuildWatch>,
+) -> SlotState {
+    if s.queued.is_some() {
+        return SlotState::Waiting;
+    }
+    if let Some(b) = busy {
+        let secs = s.busy_since.map(|t| t.elapsed().as_secs()).unwrap_or(0);
+        return SlotState::Working {
+            label: b.clone(),
+            secs,
+        };
+    }
+    if let Some((f, _)) = error {
+        return SlotState::Problem(
+            f.message
+                .split(['.', ':'])
+                .next()
+                .unwrap_or("Something went wrong")
+                .chars()
+                .take(48)
+                .collect(),
+        );
+    }
+    if let Some(o) = &s.outcome {
+        if let Some(w) = build.as_ref().filter(|w| !w.dismissed) {
+            return match &w.status {
+                Some(crate::github::Build::Failed { .. }) => SlotState::BuildFailed,
+                Some(crate::github::Build::Passed { .. }) | Some(crate::github::Build::None) => {
+                    SlotState::Done
+                }
+                _ => {
+                    let p = w.progress.as_ref();
+                    SlotState::Building {
+                        secs_left: p.and_then(|p| p.secs_left(now_secs())),
+                        fraction: p.map(|p| p.fraction(now_secs())),
+                    }
+                }
+            };
+        }
+        let _ = o;
+        return SlotState::Done;
+    }
+    match &s.checks {
+        Some(c) => match c.tests.status {
+            TestStatus::Failed => SlotState::ChecksFailed,
+            TestStatus::Cancelled => SlotState::Stopped,
+            _ if !c.secrets.is_empty() => SlotState::ChecksFailed,
+            _ if c.partial => SlotState::Loaded,
+            _ => SlotState::Ready,
+        },
+        None => SlotState::Loaded,
+    }
+}
+
+impl App {
+    /// The selected project, taken out of the App's fields.
+    fn take_current(&mut self) -> Slot {
+        let fresh = Session::new(&self.config);
+        Slot {
+            id: self.slot_id,
+            session: std::mem::replace(&mut self.session, fresh),
+            busy: self.busy.take(),
+            cancel: std::mem::replace(&mut self.cancel, Arc::new(AtomicBool::new(false))),
+            error: self.error.take(),
+            build: self.build.take(),
+        }
+    }
+
+    fn put_current(&mut self, s: Slot) {
+        self.slot_id = s.id;
+        self.session = s.session;
+        self.busy = s.busy;
+        self.cancel = s.cancel;
+        self.error = s.error;
+        self.build = s.build;
+    }
+
+    /// Show another project from the list on Stage.
+    pub(super) fn select_slot(&mut self, id: u64) {
+        if id == self.slot_id {
+            self.tab = Tab::Stage;
+            return;
+        }
+        let Some(i) = self.parked.iter().position(|s| s.id == id) else {
+            return;
+        };
+        let s = self.parked.remove(i);
+        let cur = self.take_current();
+        // An empty Stage (no zip) isn't kept as a project of its own.
+        if has_project(&cur.session) || cur.busy.is_some() {
+            self.parked.insert(i.min(self.parked.len()), cur);
+        }
+        self.put_current(s);
+        self.tab = Tab::Stage;
+        self.scroll_top = true;
+        self.mark_seen(id);
+    }
+
+    /// Do something for a project whether or not it's the one on screen.
+    /// None when it's no longer in the list.
+    pub(super) fn with_slot<R>(&mut self, id: u64, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+        if id == self.slot_id {
+            return Some(f(self));
+        }
+        let i = self.parked.iter().position(|s| s.id == id)?;
+        let s = self.parked.remove(i);
+        let cur = self.take_current();
+        let (tab, scroll) = (self.tab, self.scroll_top);
+        self.put_current(s);
+        self.in_background = true;
+        let r = f(self);
+        self.in_background = false;
+        let back = self.take_current();
+        self.put_current(cur);
+        // Background work doesn't move you around.
+        self.tab = tab;
+        self.scroll_top = scroll;
+        self.parked.insert(i.min(self.parked.len()), back);
+        Some(r)
+    }
+
+    /// A new project for the list: shown on Stage straight away. The project
+    /// on screen stays in the list (unless it was an empty Stage).
+    pub(super) fn add_slot(&mut self, s: Session) {
+        let cur = self.take_current();
+        if has_project(&cur.session) || cur.busy.is_some() {
+            self.parked.push(cur);
+        }
+        self.next_slot += 1;
+        let id = self.next_slot;
+        self.put_current(Slot {
+            id,
+            session: s,
+            busy: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            error: None,
+            build: None,
+        });
+    }
+
+    /// Put a newly loaded project where it belongs: into an empty Stage, or
+    /// as a new row. A newer zip of a project already in the list asks first.
+    pub(super) fn place_session(&mut self, s: Session) {
+        let same = self
+            .slot_views()
+            .into_iter()
+            .find(|v| !v.finished && v.slug.eq_ignore_ascii_case(&s.slug) && !s.slug.is_empty());
+        if let Some(v) = same {
+            // Only loaded, not staged yet: nothing to lose, so no question.
+            let untouched = v.id == self.slot_id
+                && self.busy.is_none()
+                && self.session.stage.is_none()
+                && self.session.outcome.is_none();
+            if untouched {
+                self.session = s;
+                self.error = None;
+                return;
+            }
+            self.replace_ask = Some((v.id, Box::new(s)));
+            return;
+        }
+        if !has_project(&self.session) && self.busy.is_none() {
+            self.session = s;
+            self.error = None;
+            self.build = None;
+        } else {
+            self.add_slot(s);
+        }
+    }
+
+    /// "Replace" in the newer-zip question: the older one's checks stop and
+    /// the new zip takes its place.
+    pub(super) fn replace_slot(&mut self, id: u64, s: Session) {
+        self.with_slot(id, |a| {
+            a.cancel.store(true, Ordering::Relaxed);
+            a.session = s;
+            a.error = None;
+            a.build = None;
+        });
+        self.select_slot(id);
+        self.tab = Tab::Stage;
+    }
+
+    /// Take a project off the list. Running work for it is stopped; a GitHub
+    /// build keeps going on GitHub.
+    pub(super) fn remove_slot(&mut self, id: u64) {
+        self.ready.retain(|r| *r != id);
+        if id == self.slot_id {
+            self.cancel.store(true, Ordering::Relaxed);
+            let _ = self.take_current();
+            match self.parked.pop() {
+                Some(next) => self.put_current(next),
+                None => {
+                    self.next_slot += 1;
+                    self.slot_id = self.next_slot;
+                }
+            }
+        } else if let Some(i) = self.parked.iter().position(|s| s.id == id) {
+            let s = self.parked.remove(i);
+            s.cancel.store(true, Ordering::Relaxed);
+        }
+        self.save_watches();
+    }
+
+    /// Every project in the list, in the order they were added.
+    pub(super) fn slot_views(&self) -> Vec<SlotView> {
+        let mut v: Vec<SlotView> = Vec::new();
+        let mut add = |id: u64,
+                       s: &Session,
+                       busy: &Option<String>,
+                       err: &Option<(Friendly, String)>,
+                       b: &Option<BuildWatch>,
+                       current: bool| {
+            if !has_project(s) && busy.is_none() {
+                return;
+            }
+            let state = state_of(s, busy, err, b);
+            v.push(SlotView {
+                id,
+                slug: if s.slug.is_empty() {
+                    "New project".into()
+                } else {
+                    s.slug.clone()
+                },
+                tag: s.tag.trim().to_string(),
+                finished: state == SlotState::Done,
+                state,
+                current,
+            });
+        };
+        add(
+            self.slot_id,
+            &self.session,
+            &self.busy,
+            &self.error,
+            &self.build,
+            true,
+        );
+        for s in &self.parked {
+            add(s.id, &s.session, &s.busy, &s.error, &s.build, false);
+        }
+        v.sort_by_key(|x| x.id);
+        v
+    }
+
+    /// The list for the sidebar: what needs you first, then the rest.
+    pub(super) fn slot_rows(&self) -> Vec<SlotView> {
+        let mut v = self.slot_views();
+        v.sort_by_key(|x| (!x.state.needs_you(), x.id));
+        v
+    }
+
+    /// How many checks are running now (unpacking counts: it's followed by
+    /// the checks straight away).
+    pub(super) fn heavy_running(&self) -> usize {
+        let heavy = |s: &Session, b: &Option<String>| b.is_some() && s.heavy;
+        usize::from(heavy(&self.session, &self.busy))
+            + self
+                .parked
+                .iter()
+                .filter(|s| heavy(&s.session, &s.busy))
+                .count()
+    }
+
+    /// Is there room to check one more project now?
+    pub(super) fn room_for_checks(&self) -> bool {
+        let limit = self.config.checks_at_once.clamp(1, 2) as usize;
+        self.heavy_running() < limit && !self.selftest_running
+    }
+
+    /// Any project being unpacked, checked, pushed or waiting its turn.
+    pub(super) fn work_running(&self) -> Vec<String> {
+        self.slot_views()
+            .into_iter()
+            .filter(|v| matches!(v.state, SlotState::Working { .. } | SlotState::Waiting))
+            .map(|v| v.slug)
+            .collect()
+    }
+
+    /// Put the selected project in line for checks.
+    pub(super) fn queue_current(&mut self, q: Queued) {
+        self.session.queued = Some(q);
+        self.session.queued_at = Some(Instant::now());
+        self.busy = Some("Waiting for its turn".into());
+        self.log
+            .for_project(&self.session.slug)
+            .info("tests", "Waiting for another project's checks to finish");
+    }
+
+    /// Start whoever is next in line, while there's room.
+    pub(super) fn pump_queue(&mut self) {
+        loop {
+            if !self.room_for_checks() {
+                break;
+            }
+            let mut next: Option<(Instant, u64)> = None;
+            let mut look = |id: u64, s: &Session| {
+                if let (Some(_), Some(at)) = (&s.queued, s.queued_at) {
+                    if next.is_none_or(|(t, _)| at < t) {
+                        next = Some((at, id));
+                    }
+                }
+            };
+            look(self.slot_id, &self.session);
+            for s in &self.parked {
+                look(s.id, &s.session);
+            }
+            let Some((_, id)) = next else { break };
+            self.with_slot(id, |a| {
+                let q = a.session.queued.take();
+                a.session.queued_at = None;
+                a.busy = None;
+                match q {
+                    Some(Queued::Stage) => a.stage_now(),
+                    Some(Queued::Recheck { jobs, no_sandbox }) => {
+                        a.session.no_sandbox_once = no_sandbox;
+                        a.recheck_jobs_now(jobs)
+                    }
+                    None => {}
+                }
+            });
+        }
+        // The self-test waits until no project is being checked.
+        if self.selftest_waiting && self.heavy_running() == 0 {
+            self.selftest_waiting = false;
+            self.run_selftest();
+        }
+    }
+
+    /// Leave the line (Cancel while waiting).
+    pub(super) fn unqueue_current(&mut self) {
+        if self.session.queued.take().is_some() {
+            self.session.queued_at = None;
+            self.busy = None;
+        }
+    }
+
+    /// Opened on Stage: a finished project's countdown to leaving the list.
+    pub(super) fn mark_seen(&mut self, id: u64) {
+        self.seen_done.entry(id).or_insert_with(Instant::now);
+    }
+
+    /// Finished projects leave the list 10 minutes after you've seen them.
+    pub(super) fn tidy_slots(&mut self) {
+        let views = self.slot_views();
+        for v in &views {
+            if v.finished && v.current {
+                self.mark_seen(v.id);
+            }
+        }
+        let stale: Vec<u64> = views
+            .iter()
+            .filter(|v| {
+                v.finished
+                    && !v.current
+                    && self
+                        .seen_done
+                        .get(&v.id)
+                        .is_some_and(|t| t.elapsed() >= Duration::from_secs(600))
+            })
+            .map(|v| v.id)
+            .collect();
+        for id in stale {
+            self.remove_slot(id);
+        }
+    }
+
+    /// Move to the next or previous project in the list (Alt+Down / Alt+Up).
+    pub(super) fn cycle_slot(&mut self, forward: bool) {
+        let ids: Vec<u64> = self.slot_views().iter().map(|v| v.id).collect();
+        if ids.len() < 2 {
+            return;
+        }
+        let i = ids.iter().position(|i| *i == self.slot_id).unwrap_or(0);
+        let next = if forward {
+            (i + 1) % ids.len()
+        } else {
+            (i + ids.len() - 1) % ids.len()
+        };
+        self.select_slot(ids[next]);
+    }
+
+    /// Read a project's session and job without switching to it (tests).
+    #[cfg(test)]
+    pub(super) fn with_slot_ref<R>(
+        &self,
+        id: u64,
+        f: impl FnOnce(&Session, &Option<String>) -> R,
+    ) -> R {
+        if id == self.slot_id {
+            return f(&self.session, &self.busy);
+        }
+        let s = self
+            .parked
+            .iter()
+            .find(|s| s.id == id)
+            .expect("no such project");
+        f(&s.session, &s.busy)
+    }
+
+    /// Mark a project as being checked, or done (tests: no real check needed).
+    #[cfg(test)]
+    pub(super) fn pretend_checking(&mut self, id: u64, on: bool) {
+        self.with_slot(id, |a| {
+            a.busy = on.then(|| "Checking".to_string());
+            a.session.heavy = on;
+            a.session.busy_since = on.then(Instant::now);
+        });
+        if !on {
+            self.pump_queue();
+        }
+    }
+
+    // ------------------------------------------------- builds after restart
+
+    /// GitHub builds being followed, saved so their countdowns come back if
+    /// StowLock is closed while GitHub is still building.
+    pub(super) fn save_watches(&self) {
+        let mut list: Vec<SavedWatch> = Vec::new();
+        let mut add = |b: &Option<BuildWatch>| {
+            if let Some(w) = b.as_ref().filter(|w| {
+                !w.dismissed
+                    && matches!(w.status, None | Some(crate::github::Build::Running { .. }))
+            }) {
+                list.push(SavedWatch {
+                    owner: w.owner.clone(),
+                    slug: w.slug.clone(),
+                    tag: w.tag.clone(),
+                    commit: w.commit.clone(),
+                    local_passed: w.local_passed,
+                    saved_at: now_secs(),
+                });
+            }
+        };
+        add(&self.build);
+        for s in &self.parked {
+            add(&s.build);
+        }
+        let _ = util::write_json(&self.paths.state_dir.join("builds.json"), &list);
+    }
+
+    /// At start-up: follow the builds that were running when StowLock closed
+    /// (within the last 2 hours), each as a row in the list.
+    pub(super) fn resume_watches(&mut self) {
+        let list: Vec<SavedWatch> =
+            util::read_json_or_default(&self.paths.state_dir.join("builds.json"));
+        for w in list {
+            if now_secs() - w.saved_at > 2 * 3600 {
+                continue;
+            }
+            let mut s = Session::new(&self.config);
+            s.slug = w.slug.clone();
+            s.owner = w.owner.clone();
+            s.tag = w.tag.clone().unwrap_or_default();
+            s.resumed = true;
+            s.outcome = Some(PushOutcome {
+                url: format!("https://github.com/{}/{}", w.owner, w.slug),
+                tag: w.tag.clone(),
+                commit: Some(w.commit.clone()),
+                ..Default::default()
+            });
+            self.add_slot(s);
+            self.watch_build_for(w.owner, w.slug, w.commit, w.tag, w.local_passed);
+        }
+        // Start on an empty Stage, as usual; the builds wait in the list.
+        if !self.parked.is_empty() || has_project(&self.session) {
+            let cur = self.take_current();
+            if has_project(&cur.session) {
+                self.parked.push(cur);
+            }
+            self.next_slot += 1;
+            self.slot_id = self.next_slot;
+        }
+    }
+}
+
+/// A build being followed, as saved in builds.json.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
+#[serde(default)]
+pub(super) struct SavedWatch {
+    pub owner: String,
+    pub slug: String,
+    pub tag: Option<String>,
+    pub commit: String,
+    pub local_passed: bool,
+    pub saved_at: i64,
+}

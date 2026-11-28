@@ -131,6 +131,134 @@ fn valid_package(p: &str) -> bool {
 
 /// Install `packages` with pacman, asking for your password through the
 /// desktop's prompt (pkexec). Nothing is installed without that approval.
+/// A Python tool's pip package, for the tools StowLock can install for checks.
+pub fn python_tool(command: &str) -> Option<&'static str> {
+    const PY: [(&str, &str); 14] = [
+        ("pytest", "pytest"),
+        ("ruff", "ruff"),
+        ("black", "black"),
+        ("mypy", "mypy"),
+        ("flake8", "flake8"),
+        ("pylint", "pylint"),
+        ("tox", "tox"),
+        ("isort", "isort"),
+        ("pyright", "pyright"),
+        ("bandit", "bandit"),
+        ("coverage", "coverage"),
+        ("pre-commit", "pre-commit"),
+        ("shellcheck", "shellcheck-py"),
+        ("yamllint", "yamllint"),
+    ];
+    PY.iter().find(|(c, _)| *c == command).map(|(_, p)| *p)
+}
+
+/// A Node tool's npm package.
+pub fn node_tool(command: &str) -> Option<&'static str> {
+    const NODE: [(&str, &str); 9] = [
+        ("eslint", "eslint"),
+        ("prettier", "prettier"),
+        ("tsc", "typescript"),
+        ("jest", "jest"),
+        ("vitest", "vitest"),
+        ("mocha", "mocha"),
+        ("markdownlint", "markdownlint-cli"),
+        ("stylelint", "stylelint"),
+        ("htmlhint", "htmlhint"),
+    ];
+    NODE.iter().find(|(c, _)| *c == command).map(|(_, p)| *p)
+}
+
+/// Install Python or Node tools for checks, into StowLock's own tools
+/// folder (`tools`, on the checks' PATH): a Python environment of its own,
+/// or a Node prefix. Nothing system-wide, no password. `hint` is
+/// "pip install …" or "npm install -g …".
+pub fn install_for_checks(hint: &str, tools: &std::path::Path, log: &Logger) -> Res<String> {
+    let (kind, pkgs): (&str, Vec<String>) = if let Some(r) = hint.strip_prefix("pip install ") {
+        ("pip", r.split_whitespace().map(String::from).collect())
+    } else if let Some(r) = hint.strip_prefix("npm install -g ") {
+        ("npm", r.split_whitespace().map(String::from).collect())
+    } else {
+        return Err("StowLock can only install Python and Node tools this way.".into());
+    };
+    if pkgs.is_empty() || pkgs.iter().any(|p| !valid_package(p)) {
+        return Err("That isn't a package name, so nothing was installed.".into());
+    }
+    let bin = tools.join("bin");
+    std::fs::create_dir_all(&bin).map_err(|e| format!("couldn't make the tools folder: {e}"))?;
+    let quick = Opts::default_timeout().with_timeout(900);
+    let from: std::path::PathBuf = if kind == "pip" {
+        let venv = tools.join("python");
+        if !venv.join("bin").join("python").exists() {
+            let v = venv.display().to_string();
+            let o = proc::run("python3", &["-m", "venv", &v], &quick);
+            log.command("tools", &o);
+            if !o.ok() {
+                return Err(
+                    "Python couldn't make an environment for the tools (is python installed?)."
+                        .into(),
+                );
+            }
+        }
+        let pip = venv.join("bin").join("pip").display().to_string();
+        let mut args = vec!["install", "--disable-pip-version-check"];
+        args.extend(pkgs.iter().map(String::as_str));
+        let o = proc::run(&pip, &args, &quick);
+        log.command("tools", &o);
+        if !o.ok() {
+            return Err(format!(
+                "pip couldn't install {}: {}",
+                pkgs.join(", "),
+                o.combined().lines().last().unwrap_or("").trim()
+            ));
+        }
+        venv.join("bin")
+    } else {
+        if proc::which("npm").is_none() {
+            return Err("npm isn't installed (sudo pacman -S npm).".into());
+        }
+        let prefix = tools.join("node");
+        let p = prefix.display().to_string();
+        let mut args = vec!["install", "--prefix", p.as_str(), "--no-fund", "--no-audit"];
+        args.extend(pkgs.iter().map(String::as_str));
+        let o = proc::run("npm", &args, &quick);
+        log.command("tools", &o);
+        if !o.ok() {
+            return Err(format!(
+                "npm couldn't install {}: {}",
+                pkgs.join(", "),
+                o.combined().lines().last().unwrap_or("").trim()
+            ));
+        }
+        prefix.join("node_modules").join(".bin")
+    };
+    // The new commands, linked into the folder the checks look in.
+    let mut linked = 0;
+    for e in std::fs::read_dir(&from).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        let n = name.to_string_lossy();
+        if n.starts_with("python")
+            || n.starts_with("pip")
+            || n.starts_with("activate")
+            || n == "Activate.ps1"
+        {
+            continue;
+        }
+        let link = bin.join(&name);
+        let _ = std::fs::remove_file(&link);
+        if std::os::unix::fs::symlink(e.path(), &link).is_ok() {
+            linked += 1;
+        }
+    }
+    log.info(
+        "tools",
+        &format!(
+            "Installed {} for checks ({linked} commands)",
+            pkgs.join(", ")
+        ),
+    );
+    Ok(format!("Installed {} for checks", pkgs.join(", ")))
+}
+
 pub fn install(packages: &[String], log: &Logger) -> Res<String> {
     if packages.is_empty() {
         return Ok("Nothing to install".into());
@@ -212,5 +340,17 @@ mod tests {
         let tools = survey();
         let git = tools.iter().find(|t| t.name == "git").unwrap();
         assert!(git.version.is_some(), "git is installed wherever tests run");
+    }
+
+    #[test]
+    fn python_and_node_tools_are_known() {
+        assert_eq!(python_tool("pytest"), Some("pytest"));
+        assert_eq!(python_tool("shellcheck"), Some("shellcheck-py"));
+        assert_eq!(node_tool("tsc"), Some("typescript"));
+        assert_eq!(python_tool("cargo"), None);
+        let log = Logger::new(None);
+        let d = tempfile::tempdir().unwrap();
+        assert!(install_for_checks("sudo pacman -S x", d.path(), &log).is_err());
+        assert!(install_for_checks("pip install -e", d.path(), &log).is_err());
     }
 }

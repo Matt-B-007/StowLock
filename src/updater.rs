@@ -102,6 +102,66 @@ pub fn pick_from_releases(json: &str, current: &str, beta: bool) -> Option<Relea
 
 /// Download a public URL to a file (or to text when `out` is None) with curl.
 /// No GitHub sign-in is needed, so updates work right after installing.
+/// How far an update has got, for the progress bar.
+#[derive(Debug, Clone)]
+pub struct Progress {
+    /// 1 Downloading, 2 Checking the signature, 3 Trying the new version,
+    /// 4 Installing.
+    pub step: u8,
+    pub done: u64,
+    pub total: Option<u64>,
+    pub started: std::time::Instant,
+}
+
+pub const STEPS: [&str; 4] = [
+    "Downloading",
+    "Checking the signature",
+    "Trying the new version",
+    "Installing",
+];
+
+static PROGRESS: std::sync::Mutex<Option<Progress>> = std::sync::Mutex::new(None);
+
+fn set_progress(step: u8, done: u64, total: Option<u64>) {
+    if let Ok(mut p) = PROGRESS.lock() {
+        let started = match p.as_ref() {
+            Some(old) if old.step == step => old.started,
+            _ => std::time::Instant::now(),
+        };
+        *p = Some(Progress {
+            step,
+            done,
+            total,
+            started,
+        });
+    }
+}
+
+/// The running update's progress (None when no update is running).
+pub fn progress() -> Option<Progress> {
+    PROGRESS.lock().ok().and_then(|p| p.clone())
+}
+
+impl Progress {
+    /// 0.0–1.0 for the download, when its size is known.
+    pub fn fraction(&self) -> Option<f32> {
+        let t = self.total.filter(|t| *t > 0)?;
+        Some((self.done as f32 / t as f32).clamp(0.0, 1.0))
+    }
+
+    /// Seconds left for the download, from the speed so far (after a moment,
+    /// so the first guess isn't wild).
+    pub fn secs_left(&self) -> Option<u64> {
+        let t = self.total?;
+        let spent = self.started.elapsed().as_secs_f64();
+        if spent < 1.0 || self.done == 0 {
+            return None;
+        }
+        let rate = self.done as f64 / spent;
+        Some(((t.saturating_sub(self.done)) as f64 / rate).ceil() as u64)
+    }
+}
+
 fn fetch(url: &str, out: Option<&Path>, secs: u64) -> Res<String> {
     match out {
         Some(o) => crate::net::download(url, o, secs).map(|_| String::new()),
@@ -424,21 +484,24 @@ pub fn apply_to(
     let bin = dir.join(ASSET);
     let sums_file = dir.join(crate::signing::SUMS);
     let sig_file = dir.join(crate::signing::SUMS_SIG);
-    let direct = fetch(&format!("{base}/{ASSET}"), Some(&bin), 300)
-        .and_then(|_| {
-            fetch(
-                &format!("{base}/{}", crate::signing::SUMS),
-                Some(&sums_file),
-                60,
-            )
-        })
-        .and_then(|_| {
-            fetch(
-                &format!("{base}/{}", crate::signing::SUMS_SIG),
-                Some(&sig_file),
-                60,
-            )
-        });
+    set_progress(1, 0, None);
+    let direct = crate::net::download_with(&format!("{base}/{ASSET}"), &bin, 300, &|d, t| {
+        set_progress(1, d, t)
+    })
+    .and_then(|_| {
+        fetch(
+            &format!("{base}/{}", crate::signing::SUMS),
+            Some(&sums_file),
+            60,
+        )
+    })
+    .and_then(|_| {
+        fetch(
+            &format!("{base}/{}", crate::signing::SUMS_SIG),
+            Some(&sig_file),
+            60,
+        )
+    });
     if let Err(e) = direct {
         let Some(repo) = gh_repo else {
             return Err(format!("The download failed. {}", explain_fetch_error(&e)));
@@ -472,17 +535,27 @@ pub fn apply_to(
     let sig = std::fs::read_to_string(&sig_file)
         .map_err(|_| "The release isn't signed, so it wasn't installed.".to_string())?;
     log.info("update", &format!("Downloaded StowLock {tag}"));
+    set_progress(2, 0, None);
     verify_download(&bin, &sums, &sig, keys, tag)?;
     log.info("update", "Checksum and signature verified");
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755))
         .ctx("making it executable")?;
+    set_progress(3, 0, None);
     starts(&bin)?;
     log.info("update", "The new version passed its start-up check");
+    set_progress(4, 0, None);
     keep_previous(paths, exe, APP_VERSION)?;
     swap_in(&bin, exe)?;
     let _ = std::fs::remove_dir_all(&dir);
     log.info("update", &format!("Installed StowLock {tag}"));
     Ok(())
+}
+
+/// Clear the progress once an update has finished or failed.
+pub fn clear_progress() {
+    if let Ok(mut p) = PROGRESS.lock() {
+        *p = None;
+    }
 }
 
 /// Start the new binary and let the caller exit.

@@ -131,6 +131,88 @@ pub fn WARNING() -> Color32 {
 pub fn ERROR() -> Color32 {
     pal().error
 }
+/// GitHub's builds in the active list (blue, apart from StowLock's own work).
+pub fn INFO() -> Color32 {
+    if is_light() {
+        Color32::from_rgb(0x1D, 0x4E, 0xD8)
+    } else {
+        Color32::from_rgb(0x60, 0xA5, 0xFA)
+    }
+}
+
+/// A status mark for a project in the list. Each state has its own shape,
+/// so they can be told apart without colour.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Mark {
+    Hollow,
+    Spinning,
+    Filled,
+    Tick,
+    Cross,
+    Square,
+    /// A ring filling up (GitHub's build), 0.0–1.0.
+    Ring(f32),
+}
+
+/// Draw a status mark in a 14 px square.
+pub fn mark(ui: &mut Ui, m: Mark, color: Color32) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+    let p = ui.painter();
+    let c = r.center();
+    let thin = Stroke::new(1.5_f32, color);
+    match m {
+        Mark::Hollow => {
+            p.circle_stroke(c, 5.5, thin);
+        }
+        Mark::Filled => {
+            p.circle_filled(c, 6.0, color);
+        }
+        Mark::Square => {
+            p.rect_filled(
+                egui::Rect::from_center_size(c, Vec2::splat(9.0)),
+                CornerRadius::same(2),
+                color,
+            );
+        }
+        Mark::Tick => {
+            p.circle_filled(c, 7.0, color.gamma_multiply(0.2));
+            p.line_segment([c + Vec2::new(-3.5, 0.0), c + Vec2::new(-1.0, 2.8)], thin);
+            p.line_segment([c + Vec2::new(-1.0, 2.8), c + Vec2::new(3.8, -2.8)], thin);
+        }
+        Mark::Cross => {
+            p.circle_filled(c, 7.0, color.gamma_multiply(0.2));
+            let d = 2.8;
+            p.line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], thin);
+            p.line_segment([c + Vec2::new(-d, d), c + Vec2::new(d, -d)], thin);
+        }
+        Mark::Spinning => {
+            let t = ui.input(|i| i.time) as f32;
+            let start = t * 4.0;
+            let pts: Vec<egui::Pos2> = (0..=20)
+                .map(|k| {
+                    let a = start + k as f32 / 20.0 * std::f32::consts::TAU * 0.7;
+                    c + Vec2::new(a.cos(), a.sin()) * 5.5
+                })
+                .collect();
+            p.add(egui::Shape::line(pts, Stroke::new(2.0_f32, color)));
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        Mark::Ring(f) => {
+            p.circle_stroke(c, 5.5, Stroke::new(2.0_f32, BORDER()));
+            let f = f.clamp(0.02, 1.0);
+            let start = -std::f32::consts::FRAC_PI_2;
+            let pts: Vec<egui::Pos2> = (0..=24)
+                .map(|k| {
+                    let a = start + k as f32 / 24.0 * std::f32::consts::TAU * f;
+                    c + Vec2::new(a.cos(), a.sin()) * 5.5
+                })
+                .collect();
+            p.add(egui::Shape::line(pts, Stroke::new(2.0_f32, color)));
+        }
+    }
+    resp
+}
 
 /// Name a widget for screen readers (and the click-through tests) when the
 /// label beside it isn't tied to it.

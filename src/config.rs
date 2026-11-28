@@ -138,6 +138,17 @@ pub struct Config {
     pub update_repo: String,
     /// The tour has been shown (it starts by itself only on a new install).
     pub tour_seen: bool,
+    /// Remove saved attempts older than this many days (0 = keep them).
+    pub attempt_days: u32,
+    /// The newest saved attempt you've seen on Projects (its time stamp).
+    pub attempts_seen: String,
+    /// How many projects are checked at the same time (1 or 2).
+    pub checks_at_once: u32,
+    /// Show a pop-up when a project's checks pass and it's ready to push.
+    pub ready_popup: bool,
+    /// Run workflow jobs that use a container (Arch, Fedora…) here, with
+    /// podman or docker, instead of leaving them to GitHub.
+    pub container_jobs: bool,
 }
 
 impl Default for Config {
@@ -172,6 +183,11 @@ impl Default for Config {
             report_retention_days: 30,
             update_repo: UPDATE_REPO.into(),
             tour_seen: false,
+            attempt_days: 30,
+            attempts_seen: String::new(),
+            checks_at_once: 1,
+            ready_popup: true,
+            container_jobs: false,
         }
     }
 }

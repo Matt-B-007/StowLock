@@ -376,7 +376,7 @@ fn main() {
         }
         r.apply_to_health(&paths);
         let saved = report::save_report(&paths, "selftest", &r.to_markdown());
-        println!("\n{}", r.summary_line());
+        println!("\n{}", r.summary_with_skips());
         if let Ok(p) = saved {
             println!("Report: {}", util::tilde(&p));
         }

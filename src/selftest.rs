@@ -78,6 +78,23 @@ macro_rules! ensure {
     };
 }
 
+/// Does gh's error say the network failed (rather than the sign-in)?
+fn offline_error(text: &str) -> bool {
+    let t = text.to_ascii_lowercase();
+    [
+        "dial tcp",
+        "no such host",
+        "could not resolve",
+        "timeout",
+        "timed out",
+        "connection refused",
+        "network is unreachable",
+        "error connecting",
+    ]
+    .iter()
+    .any(|w| t.contains(w))
+}
+
 impl SelfTestReport {
     pub fn counts(&self) -> (usize, usize, usize) {
         let c = |o| self.checks.iter().filter(|r| r.outcome == o).count();
@@ -86,16 +103,27 @@ impl SelfTestReport {
 
     pub fn summary_line(&self) -> String {
         let (p, f, s) = self.counts();
-        format!(
-            "{p} passed · {f} failed · {s} skipped ({})",
-            if s == 1 {
-                "it needs something that isn't set up here"
-            } else if s == 0 {
-                "nothing left out"
-            } else {
-                "they need something that isn't set up here"
-            }
-        )
+        format!("{p} passed · {f} failed · {s} skipped")
+    }
+
+    /// Each skipped check with its own reason ("T19 Run/Editor: no
+    /// terminal app found"), for Health and bug reports.
+    pub fn skipped_lines(&self) -> Vec<String> {
+        self.checks
+            .iter()
+            .filter(|c| c.outcome == Outcome::Skip)
+            .map(|c| format!("{} {}: {}", c.id, c.area, c.detail))
+            .collect()
+    }
+
+    /// The summary, then one line per skipped check.
+    pub fn summary_with_skips(&self) -> String {
+        let mut s = self.summary_line();
+        for l in self.skipped_lines() {
+            s.push_str("\n- Skipped ");
+            s.push_str(&l);
+        }
+        s
     }
 
     pub fn ai_prompts(&self) -> String {
@@ -179,7 +207,12 @@ impl SelfTestReport {
             let status = if cs.iter().any(|c| c.outcome == Outcome::Fail) {
                 Health::Broken
             } else if cs.iter().all(|c| c.outcome == Outcome::Skip) {
-                Health::NeedsAttention
+                // Not tried isn't a problem: leave what real use last said.
+                let before = h.get(area);
+                if before.status == Health::NotUsed {
+                    continue;
+                }
+                before.status
             } else {
                 Health::Working
             };
@@ -300,9 +333,26 @@ pub fn run(real: &AppPaths, online: bool) -> SelfTestReport {
                 "git not found"
             );
             ensure!(proc::which("gh").is_some(), "gh installed", "gh not found");
-            if !online {
+            // Signed in? Then the read-only checks run without being asked.
+            let token = proc::run(
+                "gh",
+                &["auth", "token", "--hostname", "github.com"],
+                &Opts::default_timeout(),
+            );
+            if !online && !token.ok() {
                 return Ok(Some(
-                    "tools found; sign-in not checked (run with online checks)".into(),
+                    "not signed in to GitHub yet, so sign-in couldn't be checked".into(),
+                ));
+            }
+            // A token handed in by the environment (a CI machine, a script)
+            // isn't your StowLock sign-in: only checked when asked to.
+            let from_env = ["GH_TOKEN", "GITHUB_TOKEN"]
+                .iter()
+                .any(|v| std::env::var_os(v).is_some_and(|t| !t.is_empty()));
+            if !online && from_env {
+                return Ok(Some(
+                    "the GitHub token comes from GH_TOKEN, not a sign-in, so it wasn't checked"
+                        .into(),
                 ));
             }
             let st = proc::run(
@@ -310,6 +360,11 @@ pub fn run(real: &AppPaths, online: bool) -> SelfTestReport {
                 &["auth", "status", "--hostname", "github.com"],
                 &Opts::default_timeout(),
             );
+            if !st.ok() && offline_error(&st.combined()) {
+                return Ok(Some(
+                    "GitHub couldn't be reached (offline?), so sign-in couldn't be checked".into(),
+                ));
+            }
             ensure!(st.ok(), "signed in to GitHub", "gh auth status failed");
             let helper = proc::run(
                 "git",
@@ -597,6 +652,7 @@ pub fn run(real: &AppPaths, online: bool) -> SelfTestReport {
                 sandbox: false,
                 offline: false,
                 only_jobs: Vec::new(),
+                containers: false,
                 timeout_secs: 60,
                 cancel: Default::default(),
                 pass_env: false,
@@ -1132,6 +1188,39 @@ pub fn run(real: &AppPaths, online: bool) -> SelfTestReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_skipped_check_isnt_a_problem() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(d.path());
+        paths.ensure().unwrap();
+        let skip = |area: &'static str| CheckResult {
+            id: "T01",
+            area,
+            name: "Sign-in",
+            module: "auth.rs",
+            outcome: Outcome::Skip,
+            millis: 0,
+            detail: "not signed in to GitHub yet, so sign-in couldn't be checked".into(),
+            expected: String::new(),
+            actual: String::new(),
+            next_step: String::new(),
+        };
+        HealthState::record(&paths, "Tools & sign-in", true, "");
+        let r = SelfTestReport {
+            checks: vec![skip("Tools & sign-in"), skip("Run/Editor")],
+            ..Default::default()
+        };
+        r.apply_to_health(&paths);
+        let h = HealthState::load(&paths);
+        assert_eq!(h.get("Tools & sign-in").status, Health::Working);
+        assert_eq!(h.get("Run/Editor").status, Health::NotUsed);
+        // The reason is named, not a general "isn't set up".
+        assert_eq!(r.summary_line(), "0 passed · 0 failed · 2 skipped");
+        assert!(r
+            .summary_with_skips()
+            .contains("Skipped T01 Tools & sign-in: not signed in"));
+    }
 
     #[test]
     fn self_test_passes_here() {

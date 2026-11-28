@@ -201,12 +201,39 @@ pub fn get_text(url: &str, secs: u64) -> Res<String> {
 
 /// Download a URL into `out` (written in full, or not at all).
 pub fn download(url: &str, out: &Path, secs: u64) -> Res<()> {
+    download_with(url, out, secs, &|_, _| {})
+}
+
+/// Download, telling `progress` the bytes so far and the size (when the
+/// server says it) as it goes.
+pub fn download_with(
+    url: &str,
+    out: &Path,
+    secs: u64,
+    progress: &dyn Fn(u64, Option<u64>),
+) -> Res<()> {
     let r = get(url, secs)?;
+    let total = r
+        .header("Content-Length")
+        .and_then(|v| v.trim().parse::<u64>().ok());
     let part = out.with_extension("part");
     let mut f =
         std::fs::File::create(&part).map_err(|e| format!("couldn't save the download: {e}"))?;
-    let n = std::io::copy(&mut r.into_reader().take(MAX_DOWNLOAD + 1), &mut f)
-        .map_err(|e| format!("the download stopped: {e}"))?;
+    let mut reader = r.into_reader().take(MAX_DOWNLOAD + 1);
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut n: u64 = 0;
+    progress(0, total);
+    loop {
+        let k = std::io::Read::read(&mut reader, &mut buf)
+            .map_err(|e| format!("the download stopped: {e}"))?;
+        if k == 0 {
+            break;
+        }
+        std::io::Write::write_all(&mut f, &buf[..k])
+            .map_err(|e| format!("couldn't save the download: {e}"))?;
+        n += k as u64;
+        progress(n, total);
+    }
     if n > MAX_DOWNLOAD {
         let _ = std::fs::remove_file(&part);
         return Err("The download is far bigger than expected, so it was stopped.".into());

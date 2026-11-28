@@ -63,32 +63,30 @@ impl App {
         ui::title(ui, "Health", &self.health.summary());
         ui.add_space(8.0);
         // The self-test first: its button and its results in one place.
-        let testing = self.busy.as_deref() == Some("Running self-test");
+        let testing = self.selftest_running;
         ui::card_active(ui, testing, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(ui::semibold("Self-test", 15.0));
                 if testing {
                     ui.spinner();
                     ui.label(ui::muted("Running… about a minute."));
+                } else if self.selftest_waiting {
+                    ui.spinner();
+                    ui.label(ui::muted("Waiting for the checks running now to finish."));
                 }
             });
-            ui.add(egui::Label::new(ui::muted("Tries every part of StowLock in a sandbox. It never touches your projects and never writes to GitHub.").size(12.5)).wrap());
+            ui.add(egui::Label::new(ui::muted("Tries every part of StowLock in a sandbox. It never touches your projects and never writes to GitHub; when you're signed in it also checks your sign-in, read-only.").size(12.5)).wrap());
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled(
-                        self.busy.is_none(),
+                        !self.selftest_running && !self.selftest_waiting,
                         egui::Button::new(RichText::new("Run self-test").strong()),
                     )
                     .clicked()
                 {
                     run = true;
                 }
-                ui::switch(
-                    ui,
-                    &mut self.selftest_online,
-                    "Include read-only GitHub checks",
-                );
             });
             if let Some((r, path)) = &self.last_selftest {
                 ui.add_space(6.0);

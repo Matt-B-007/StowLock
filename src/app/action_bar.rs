@@ -9,13 +9,20 @@ impl App {
             .id_salt("log")
             .open(Some(self.show_log))
             .show(ui, |ui| {
+                // With several projects, this project's lines (and StowLock's own).
+                let several = self.slot_views().len() > 1;
+                let slug = self.session.slug.clone();
                 ui.horizontal_wrapped(|ui| {
                     if ui.small_button("Copy log").clicked() {
                         ui.ctx()
                             .copy_text(report::redact(&self.log.text(), &self.redact_ctx()));
                         self.toast("Log copied (personal details removed).");
                     }
+                    if several {
+                        ui::switch(ui, &mut self.log_all, "Every project's lines");
+                    }
                 });
+                let only = (several && !self.log_all).then_some(slug);
                 egui::ScrollArea::vertical()
                     .max_height(220.0)
                     .stick_to_bottom(true)
@@ -25,6 +32,10 @@ impl App {
                             .log
                             .entries()
                             .iter()
+                            .filter(|e| {
+                                only.as_ref()
+                                    .is_none_or(|s| e.project.is_empty() || e.project == *s)
+                            })
                             .rev()
                             .take(400)
                             .collect::<Vec<_>>()
@@ -36,7 +47,12 @@ impl App {
                                 Level::Warn => WARNING(),
                                 Level::Error => ERROR(),
                             };
-                            ui.label(ui::mono(e.line()).size(11.5).color(col));
+                            let line = if e.project.is_empty() || only.is_some() {
+                                e.line()
+                            } else {
+                                format!("{} ({})", e.line(), e.project)
+                            };
+                            ui.label(ui::mono(line).size(11.5).color(col));
                         }
                     });
             });
@@ -68,8 +84,17 @@ impl App {
                 let s = self.session.clone();
                 let busy = self.busy.clone();
                 const BTN: f32 = 180.0;
+                if s.resumed {
+                    ui.label(ui::muted("Following GitHub's build of an earlier push."));
+                    return;
+                }
                 if s.zip.is_none() && s.stage.is_none() {
-                    ui.label(ui::muted("No project loaded."));
+                    let n = self.slot_views().len();
+                    ui.label(ui::muted(if n > 0 {
+                        format!("{n} project{} in the list. Add another zip, or pick one in the sidebar.", if n == 1 { "" } else { "s" })
+                    } else {
+                        "No project loaded.".to_string()
+                    }));
                     return;
                 }
                 let name_ok = detect::name_problem(&s.slug).is_none();
@@ -112,13 +137,7 @@ impl App {
                     ui.horizontal(|ui| {
                         Self::action_text(ui, BTN, |ui| {
                             if let Some(b) = &busy {
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.label(b);
-                                    if ui.small_button("Cancel").clicked() {
-                                        self.cancel.store(true, Ordering::Relaxed);
-                                    }
-                                });
+                                self.busy_line(ui, b);
                             } else if let Some(why) = &why {
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new(ui::icon::CIRCLE_X).size(16.0).color(ERROR()));
@@ -187,13 +206,7 @@ impl App {
                 ui.horizontal(|ui| {
                     Self::action_text(ui, BTN + 140.0, |ui| {
                         if let Some(b) = &busy {
-                            ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.label(b);
-                                if ui.small_button("Cancel").clicked() {
-                                    self.cancel.store(true, Ordering::Relaxed);
-                                }
-                            });
+                            self.busy_line(ui, b);
                         } else if pushed {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(ui::icon::CIRCLE_CHECK).size(16.0).color(ui::SUCCESS()));
@@ -242,6 +255,48 @@ impl App {
                     });
                 });
             });
+    }
+
+    /// What's running for this project, how long it's taken, and Cancel
+    /// (named after the project when there are several).
+    fn busy_line(&mut self, ui: &mut egui::Ui, busy: &str) {
+        let several = self.slot_views().len() > 1;
+        let slug = self.session.slug.clone();
+        ui.horizontal(|ui| {
+            ui.spinner();
+            let secs = self
+                .session
+                .busy_since
+                .map(|t| t.elapsed().as_secs())
+                .unwrap_or(0);
+            let text = if self.session.queued.is_some() {
+                let ahead = self
+                    .work_running()
+                    .into_iter()
+                    .filter(|w| *w != slug)
+                    .collect::<Vec<_>>();
+                if ahead.is_empty() {
+                    "Waiting for its turn".to_string()
+                } else {
+                    format!("Waiting: starts after {}", ahead.join(", "))
+                }
+            } else if several {
+                format!("{busy} {slug} · {}", after_push::clock(secs))
+            } else {
+                format!("{busy} · {}", after_push::clock(secs))
+            };
+            ui.add(egui::Label::new(text).truncate());
+            let cancel = if self.session.queued.is_some() {
+                "Leave the line".to_string()
+            } else if several {
+                format!("Cancel {slug}")
+            } else {
+                "Cancel".to_string()
+            };
+            if ui.small_button(cancel).clicked() {
+                self.cancel_current();
+            }
+        });
     }
 
     /// Is the version older than a release, and is this a new public repo?

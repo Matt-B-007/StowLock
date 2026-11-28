@@ -43,6 +43,9 @@ pub struct Sandbox {
     pub writable: Vec<PathBuf>,
     /// Folders it may read (only when they exist): tools on the PATH.
     pub readable: Vec<PathBuf>,
+    /// Read-only even inside writable folders (~/.cargo/bin, cargo's
+    /// settings), bound only when they exist.
+    pub locked: Vec<PathBuf>,
     /// Files hidden even inside writable folders (cargo's login token).
     pub hidden_files: Vec<PathBuf>,
     /// One folder shown at another place (the build cache as ./target).
@@ -98,6 +101,9 @@ impl Sandbox {
         for p in &self.writable {
             a.extend(["--bind-try".into(), s(p), s(p)]);
         }
+        for p in &self.locked {
+            a.extend(["--ro-bind-try".into(), s(p), s(p)]);
+        }
         for f in &self.hidden_files {
             if f.is_file() {
                 a.extend(["--ro-bind".into(), "/dev/null".into(), s(f)]);
@@ -123,7 +129,15 @@ impl Sandbox {
 /// outside the project, or read your home folder)?
 pub fn blocked(output: &str) -> bool {
     let l = output.to_ascii_lowercase();
-    l.contains("read-only file system") || l.contains("os error 30")
+    [
+        "read-only file system",
+        "os error 30",
+        "read-only path",
+        "on a read-only",
+        "erofs",
+    ]
+    .iter()
+    .any(|w| l.contains(w))
 }
 
 #[cfg(test)]
@@ -138,6 +152,7 @@ mod tests {
             home: crate::util::home_dir(),
             writable: vec![root.join("cache")],
             readable: vec![],
+            locked: vec![],
             hidden_files: vec![],
             binds: vec![],
             tmp,

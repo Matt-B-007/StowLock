@@ -156,6 +156,36 @@ impl App {
                 &mut self.config.run_tests_before_push,
                 "Run tests before pushing",
             );
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Projects checked at the same time");
+                let sel = usize::from(self.config.checks_at_once >= 2);
+                if let Some(i) = ui::segmented(ui, &["One", "Two"], sel, 160.0) {
+                    self.config.checks_at_once = if i == 1 { 2 } else { 1 };
+                }
+            });
+            ui.add(egui::Label::new(ui::muted("With several zips, the others wait their turn. One at a time runs each at full speed; two at once suits a fast computer.").size(12.5)).wrap());
+            ui::switch(
+                ui,
+                &mut self.config.ready_popup,
+                "Show a pop-up when a project is ready to push",
+            )
+            .on_hover_text("Off: the list under Stage shows it, and a desktop notification when StowLock isn't in front.");
+            ui::switch(
+                ui,
+                &mut self.config.container_jobs,
+                "Run container jobs here too (an Arch or Fedora job, say), with podman",
+            )
+            .on_hover_text("Jobs that GitHub runs in a container image run here in the same image, instead of only on GitHub.");
+            if self.config.container_jobs {
+                if crate::preflight::containers_available() {
+                    ui.add(egui::Label::new(ui::muted("The first time, the job's image is downloaded once (an Arch image is about 500 MB); after that it's reused.").size(12.5)).wrap());
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("podman isn't installed, so container jobs still run only on GitHub.").color(WARNING()));
+                        self.install_button(ui, &["podman".to_string()], false);
+                    });
+                }
+            }
             ui::switch(ui, &mut self.config.match_github_checks, "Match GitHub's checks: run the project's own GitHub workflow steps")
             .on_hover_text("Uses the same commands and settings as the project's .github/workflows files, and lists the steps only GitHub can run.");
             ui::switch(ui, &mut self.config.clean_test_home, "Like GitHub's clean machine: a fresh home folder, without your desktop session")
@@ -241,6 +271,18 @@ impl App {
                         .range(1..=365)
                         .suffix(" days"),
                 );
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Clear saved attempts after");
+                ui::named(
+                    ui.add(
+                        egui::DragValue::new(&mut self.config.attempt_days)
+                            .range(0..=365)
+                            .suffix(" days"),
+                    ),
+                    "Clear saved attempts after (days)",
+                );
+                ui.label(ui::muted("0 keeps them until you clear them").size(12.5));
             });
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Clear logs and reports").clicked() {

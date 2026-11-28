@@ -16,7 +16,7 @@ StowLock is a small native Linux app (Rust + egui) for people who build projects
 
 Built for CachyOS and other Arch-based distributions; it runs on any x86_64 Linux desktop.
 
-<p align="center"><img src="assets/screenshots/stage.png" width="760" alt="The Stage screen: a zip routed to a new repo"></p>
+<p align="center"><img src="assets/screenshots/stage.png" width="760" alt="The Stage screen with two projects in the list"></p>
 
 ## What it does
 
@@ -35,6 +35,8 @@ Built for CachyOS and other Arch-based distributions; it runs on any x86_64 Linu
 - **What a check writes isn't pushed.** A `Cargo.lock` or `__pycache__` made while testing is put back afterwards: what goes to GitHub is what was in the zip.
 - **A review page before every push:** where it goes, the version, the files that changed and the release notes, with one button that says exactly what it will do.
 - **A countdown for GitHub's build**, with one row per job and the step it's on.
+- **Several projects at once:** load as many zips as you like. Each gets a row under Stage showing where it is; checks take turns while pushes and GitHub builds carry on, and a pop-up says when one is ready to push.
+- **Container jobs run here too** (an Arch job, say), with podman, and missing Python or Node tools install with one click into StowLock's own tools folder.
 - **Sidebar screens:** Stage, Projects, History and Health, with Settings (help and bug reports included) at the bottom, in a light or dark theme that follows your desktop.
 - **Find anything with Ctrl+K**, keyboard shortcuts on F1, and a short tour the first time it opens.
 - A **History** of every push, a **Health** view and a built-in **self-test**.

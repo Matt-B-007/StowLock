@@ -534,6 +534,12 @@ pub struct Checks {
     pub ignored_secrets: usize,
 }
 
+/// StowLock's own tools folder for checks (Cargo, Python and Node tools a
+/// check needs), shared by every project.
+pub fn tools_dir(paths: &crate::config::AppPaths) -> PathBuf {
+    caches_dir(paths).join(SHARED_TOOLS)
+}
+
 /// Where StowLock keeps each project's check cache (builds, its Python
 /// environment, the fresh home) and its shared tools folder.
 pub fn caches_dir(paths: &crate::config::AppPaths) -> PathBuf {
@@ -644,6 +650,7 @@ pub fn run_checks_of(
             sandbox: ctx.config.sandbox_checks,
             offline: ctx.config.offline_checks,
             only_jobs: only_jobs.to_vec(),
+            containers: ctx.config.container_jobs,
         };
         let before = git::Snapshot::take(dir);
         let r = preflight::run_tests(dir, stack, &env);

@@ -4,6 +4,44 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.4.0-beta.1] - 2026-11-28
+
+Several projects at once, container jobs, and fixes from your reports.
+
+### New: several projects at once
+- **Load as many zips as you like.** Choose several at once, drop several on the window, or add them one after another. Each gets its own row under Stage in the sidebar, showing where it is: checking (with the time so far), waiting, ready to push, failed, GitHub's build with its time left, or done. Each status has its own shape, not just its own colour. Click a row to open that project.
+- **Checks take turns.** One project is checked at a time by default (each runs at full speed); the others wait in line and start by themselves. Settings › Checks › "Projects checked at the same time" allows two.
+- **Pushing and GitHub's builds never wait.** Push one project while another is checked; every pushed project gets its own countdown.
+- **Everything going on:** a card for each project, with what needs you first. Open it from "See all" in the sidebar, Ctrl+K, or an empty Stage.
+- **A "Ready to push" pop-up** when a project's checks pass, with Review & push and Later. When several are ready at once, one pop-up lists them all. While you're typing it's a small notice in the corner instead, so it never covers your work. A desktop notification has an Open button that shows the project. The pop-up can be turned off (Settings › Checks).
+- The bottom bar and Cancel name the project they act on ("Cancel cachyplay"). A project waiting in line says what it's waiting for, and Cancel takes it out of the line.
+- **A newer zip of a project already in the list** asks whether to replace the older one or keep both.
+- **Remove from list** takes a project off the list (nothing is deleted). A finished project leaves the list by itself 10 minutes after you've seen it.
+- **Closing StowLock while projects are checking or pushing asks first.** GitHub builds keep going and their countdowns come back the next time StowLock starts.
+- **An update waits for running work:** "Restart when it's done", or "Restart now", which names what it would stop.
+- Alt+Down and Alt+Up move between projects; Ctrl+K has "Switch to …" for each.
+- The window title and the taskbar icon say what's going on ("StowLock: 1 checking, 1 building"), with a progress bar on the icon where the desktop supports it.
+- Each project's log lines are its own: the log drawer shows the project on screen, with a switch for every project's. Bug reports cover the project on screen; the others can be added.
+- Projects shows which of your projects are in the list right now, with Open on Stage.
+- The self-test waits for checks that are running, rather than slowing them down.
+
+### New: container jobs and tool installs
+- **Jobs that GitHub runs in a container (an Arch job, say) can run here too**, in the same image, with podman (Settings › Checks; off by default). The image is downloaded once, the first time, with its progress shown. A failure names the step it stopped in.
+- **Missing Python and Node tools install with one click** ("Install pytest for checks") into StowLock's own tools folder: no password, nothing system-wide. Then the checks run again.
+
+### Fixed
+- **`cargo audit` and `cargo deny` failed in the sandbox** with "attempted to take an exclusive lock on a read-only path". They can now keep their advisory databases. The programs in `~/.cargo/bin` and cargo's settings are still read-only, and a settings file a check creates is removed afterwards.
+- **When the sandbox stops a step, StowLock says so.** It no longer says "Checks failed" with a Copy for AI prompt. It says the sandbox blocked it, not your project, offers to Re-check without the sandbox once, and leaves the AI prompt out of bug reports.
+- Bug reports keep well-known public projects readable, such as the RustSec advisory database or GitHub's own actions. Your own account and repos are still hidden.
+- **The self-test checks your sign-in whenever you're signed in** (read-only), so the "Include read-only GitHub checks" switch is gone. A skipped check no longer turns an area amber on Health. Skipped checks give their real reason, and bug reports list them.
+- **After an update, the title-bar, app-menu and taskbar icons show the new logo.** StowLock rewrites its launcher entry and icon when they differ, and asks KDE to read them again.
+
+### Changed
+- **Update progress:** a bar with the percent and the time left while it downloads, then each step by name (checking the signature, trying the new version, installing).
+- **Saved attempts clean themselves up.** A project's attempts are cleared once a newer version of it is pushed. StowLock keeps the newest 3 per project and clears any older than 30 days (Settings › Privacy; 0 keeps them). Folders go to the Trash; git stashes are dropped. There's a "Clear all" button, and the sidebar counts only attempts you haven't seen yet.
+- History shows the last 90 days, with "Show older".
+- A failing test was called "a font difference" when a passing test's name had "glyph" in it. Only what failed counts now.
+
 ## [0.3.0-beta.2] - 2026-11-27
 
 Fixes for everything found by going through 0.3.0-beta.1 screen by screen.

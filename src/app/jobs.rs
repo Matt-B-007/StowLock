@@ -21,7 +21,8 @@ impl App {
         ctx.request_repaint();
     }
 
-    /// Run a pipeline job on a worker thread. Only one at a time.
+    /// Run a job for the project on screen, on a worker thread. One job per
+    /// project at a time; its messages come back marked as that project's.
     pub(super) fn spawn_job(
         &mut self,
         label: &str,
@@ -31,17 +32,33 @@ impl App {
             self.toast("Please wait for the current step to finish.");
             return;
         }
-        self.cancel.store(false, Ordering::Relaxed);
+        // A fresh stop switch: the old one may still be set from a Cancel.
+        self.cancel = Arc::new(AtomicBool::new(false));
         self.busy = Some(label.to_string());
+        self.session.busy_since = Some(Instant::now());
+        self.session.heavy = label.starts_with("Staging")
+            || label.starts_with("Checking")
+            || label.starts_with("Re-checking");
         self.error = None;
-        let pctx = self.pctx();
+        let mut pctx = self.pctx();
+        let slug = self.session.slug.clone();
+        pctx.log = self.log.for_project(&slug);
+        let slot = self.slot_id;
         let tx = self.tx.clone();
         let ctx = self.egui_ctx.clone();
         std::thread::spawn(move || {
+            proc::set_live_key(&slug);
             let m = f(pctx);
-            Self::send(&tx, &ctx, m);
-            Self::send(&tx, &ctx, Msg::Done);
+            Self::send(&tx, &ctx, Msg::For(slot, Box::new(m)));
+            Self::send(&tx, &ctx, Msg::For(slot, Box::new(Msg::Done)));
         });
+    }
+
+    /// Background work for the project on screen: its answer comes back to
+    /// that project even if you've switched to another one meanwhile.
+    pub(super) fn spawn_for(&self, f: impl FnOnce() -> Msg + Send + 'static) {
+        let slot = self.slot_id;
+        self.spawn_bg(move || Msg::For(slot, Box::new(f())));
     }
 
     /// Background work that doesn't block the pipeline (checks, scans).
@@ -145,11 +162,14 @@ impl App {
         self.spawn_bg(move || Msg::Picked(pick_file_dialog(&start)));
     }
 
+    /// The same chooser; it takes several zips at once.
+    pub(super) fn pick_zips(&mut self) {
+        self.pick_zip();
+    }
+
+    /// Load a zip: into an empty Stage, or as a new row in the list (work on
+    /// other projects carries on).
     pub(super) fn load_zip(&mut self, zip: PathBuf) {
-        if self.busy.is_some() {
-            self.toast("Please wait for the current step to finish.");
-            return;
-        }
         if !zip
             .extension()
             .map(|x| x.eq_ignore_ascii_case("zip"))
@@ -161,6 +181,11 @@ impl App {
         // A missing, damaged or empty zip is said now, not after staging.
         if let Some(problem) = crate::zipinfo::problem(&zip) {
             self.log.error("intake", &problem);
+            // Said on an empty Stage of its own, without disturbing others.
+            if has_project_or_busy(self) {
+                let s = Session::new(&self.config);
+                self.add_slot(s);
+            }
             self.error = Some((
                 crate::errors::Friendly {
                     message: problem,
@@ -210,9 +235,13 @@ impl App {
             }
         }
         let label = format!("Stage {}", s.slug);
-        self.session = s;
+        self.place_session(s);
+        if self.replace_ask.is_some() {
+            // The "already in the list" question decides where it goes.
+            return;
+        }
         self.error = None;
-        self.log.begin_run(&label);
+        self.log.for_project(&self.session.slug).begin_run(&label);
         let about = self
             .session
             .zip_info
@@ -252,7 +281,30 @@ impl App {
         s.run_cmd = st.run_command.clone();
         s.pass_env = ProjectsState::load(&self.paths).get(&p.slug).pass_env;
         s.stage = Some(st);
-        self.session = s;
+        // The folder is the project itself: it takes over its row in the list
+        // (no "replace?" question), unless that row is busy.
+        let same = self
+            .slot_views()
+            .into_iter()
+            .find(|v| v.slug.eq_ignore_ascii_case(&s.slug));
+        match same {
+            Some(v)
+                if matches!(
+                    v.state,
+                    slots::SlotState::Working { .. } | slots::SlotState::Waiting
+                ) =>
+            {
+                self.toast(&format!("{} is busy; try again when it's done.", v.slug));
+                return;
+            }
+            Some(v) => {
+                self.select_slot(v.id);
+                self.session = s;
+                self.error = None;
+                self.build = None;
+            }
+            None => self.place_session(s),
+        }
         self.recompute_mode();
         if self.session.mode == Mode::Update {
             if let Some(st) = self.session.stage.as_mut() {
@@ -365,7 +417,20 @@ impl App {
         }
     }
 
+    /// Stage & check: now, or in line if other projects are being checked.
     pub(super) fn stage(&mut self) {
+        if self.session.zip.is_none() || self.busy.is_some() {
+            return;
+        }
+        if self.room_for_checks() {
+            self.stage_now();
+        } else {
+            self.session.review_when_ready = true;
+            self.queue_current(slots::Queued::Stage);
+        }
+    }
+
+    pub(super) fn stage_now(&mut self) {
         let Some(zip) = self.session.zip.clone() else {
             return;
         };
@@ -392,13 +457,20 @@ impl App {
         self.session.job_memo.clear();
         self.session.rechecking.clear();
         self.session.job_clock = None;
-        self.log.begin_run(&format!("Stage {}", self.session.slug));
+        self.log
+            .for_project(&self.session.slug)
+            .begin_run(&format!("Stage {}", self.session.slug));
         let tx = self.tx.clone();
         let ectx = self.egui_ctx.clone();
+        let slot = self.slot_id;
         self.spawn_job("Staging", move |pctx| {
             let r = pipeline::stage(&pctx, &req);
             if let Ok(st) = &r {
-                Self::send(&tx, &ectx, Msg::Staged(Ok(st.clone())));
+                Self::send(
+                    &tx,
+                    &ectx,
+                    Msg::For(slot, Box::new(Msg::Staged(Ok(st.clone())))),
+                );
                 let checks = pipeline::run_checks(&pctx, &req.slug, &st.dir, st.stack());
                 return Msg::Checked(checks);
             }
@@ -410,9 +482,29 @@ impl App {
         self.recheck_jobs(Vec::new());
     }
 
+    /// Check once more with the sandbox off (Settings stays as it is).
+    pub(super) fn recheck_without_sandbox(&mut self) {
+        self.session.no_sandbox_once = true;
+        self.log.info("tests", "Checking once without the sandbox");
+        self.recheck_jobs(Vec::new());
+    }
+
     /// Check again: everything, or only the given workflow jobs (a quick
     /// re-check of what failed; the full check still runs before a push).
     pub(super) fn recheck_jobs(&mut self, jobs: Vec<String>) {
+        if self.session.stage.is_none() || self.busy.is_some() {
+            return;
+        }
+        if self.room_for_checks() {
+            self.recheck_jobs_now(jobs);
+        } else {
+            self.session.review_when_ready = jobs.is_empty();
+            let no_sandbox = std::mem::take(&mut self.session.no_sandbox_once);
+            self.queue_current(slots::Queued::Recheck { jobs, no_sandbox });
+        }
+    }
+
+    pub(super) fn recheck_jobs_now(&mut self, jobs: Vec<String>) {
         self.session.review_when_ready = jobs.is_empty();
         let Some(st) = self.session.stage.clone() else {
             return;
@@ -431,7 +523,11 @@ impl App {
         } else {
             format!("Re-checking {}", jobs.join(", "))
         };
-        self.spawn_job(&label, move |pctx| {
+        let no_sandbox = std::mem::take(&mut self.session.no_sandbox_once);
+        self.spawn_job(&label, move |mut pctx| {
+            if no_sandbox {
+                pctx.config.sandbox_checks = false;
+            }
             let _ = crate::cleanup::cleanup(&st.dir, st.stack());
             Msg::Checked(pipeline::run_checks_of(
                 &pctx,
@@ -514,16 +610,22 @@ impl App {
     }
 
     pub(super) fn run_selftest(&mut self) {
-        if self.busy.is_some() {
-            self.toast("Please wait for the current step to finish.");
+        if self.selftest_running {
             return;
         }
         // Its results are on Health, wherever it was started from.
         self.tab = Tab::Health;
         self.scroll_top = true;
+        // It waits for projects being checked, rather than slowing them down.
+        if self.heavy_running() > 0 {
+            self.selftest_waiting = true;
+            self.toast("The self-test starts when the checks running now finish.");
+            return;
+        }
+        self.selftest_running = true;
         let paths = self.paths.clone();
-        let online = self.selftest_online;
-        self.spawn_job("Running self-test", move |_| {
+        let online = false; // the sign-in check runs whenever you're signed in
+        self.spawn_bg(move || {
             let r = selftest::run(&paths, online);
             r.apply_to_health(&paths);
             let saved = report::save_report(&paths, "selftest", &r.to_markdown()).ok();
@@ -558,8 +660,18 @@ impl App {
     pub(super) fn install_tools(&mut self, packages: Vec<String>, recheck: bool) {
         self.tools_busy = true;
         let log = self.log.clone();
-        self.spawn_bg(move || {
+        self.spawn_for(move || {
             Msg::FamilyToolsInstalled(crate::tools::install(&packages, &log), recheck)
+        });
+    }
+
+    /// Install a Python or Node tool for checks, then check again.
+    pub(super) fn install_for_checks(&mut self, hint: String) {
+        self.tools_busy = true;
+        let log = self.log.for_project(&self.session.slug);
+        let tools = pipeline::tools_dir(&self.paths);
+        self.spawn_for(move || {
+            Msg::FamilyToolsInstalled(crate::tools::install_for_checks(&hint, &tools, &log), true)
         });
     }
 
@@ -592,6 +704,21 @@ impl App {
         if self.config.desktop_notifications && !self.was_focused {
             proc::notify(title, body);
         }
+    }
+
+    /// A desktop notification with an Open button that shows this project.
+    pub(super) fn notify_open(&self, title: &str, body: &str, slot: u64) {
+        if !self.config.desktop_notifications || self.was_focused {
+            return;
+        }
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        let (title, body) = (title.to_string(), body.to_string());
+        std::thread::spawn(move || {
+            if proc::notify_and_wait(&title, &body, "Open") {
+                Self::send(&tx, &ctx, Msg::Show(slot));
+            }
+        });
     }
 
     /// Ask rustup whether a newer stable Rust is out (in the background).
@@ -681,7 +808,10 @@ impl App {
         tag: Option<String>,
         local_passed: bool,
     ) {
-        let id = self.build.as_ref().map(|w| w.id + 1).unwrap_or(1);
+        // Unique across every project in the list.
+        self.next_watch += 1;
+        let id = self.next_watch;
+        let slot = self.slot_id;
         self.build = Some(BuildWatch {
             id,
             owner: owner.clone(),
@@ -714,12 +844,16 @@ impl App {
                 if matches!(r, Ok(crate::github::Build::Running { .. })) {
                     if let Ok(p) = gh.build_progress(&owner, &slug, &commit, typical) {
                         typical = typical.or(p.typical_secs);
-                        Self::send(&tx, &ctx, Msg::BuildProgress(id, p));
+                        Self::send(
+                            &tx,
+                            &ctx,
+                            Msg::For(slot, Box::new(Msg::BuildProgress(id, p))),
+                        );
                     }
                 }
                 let quiet_none = matches!(r, Ok(crate::github::Build::None)) && !done;
                 if !quiet_none {
-                    Self::send(&tx, &ctx, Msg::Build(id, r));
+                    Self::send(&tx, &ctx, Msg::For(slot, Box::new(Msg::Build(id, r))));
                 }
                 if done || start.elapsed().as_secs() > 40 * 60 {
                     break;
@@ -727,6 +861,7 @@ impl App {
                 std::thread::sleep(std::time::Duration::from_secs(every));
             }
         });
+        self.save_watches();
     }
 
     /// Watch the same build again (after a re-run started here or on GitHub).
@@ -749,7 +884,7 @@ impl App {
         let Some(w) = &self.build else { return };
         let (owner, slug) = (w.owner.clone(), w.slug.clone());
         let gh = self.gh.clone();
-        self.spawn_bg(move || Msg::Rerun(gh.rerun_failed(&owner, &slug, &run_url)));
+        self.spawn_for(move || Msg::Rerun(gh.rerun_failed(&owner, &slug, &run_url)));
     }
 
     pub(super) fn fix_release(
@@ -761,7 +896,7 @@ impl App {
         beta: bool,
     ) {
         let ctx = self.pctx();
-        self.spawn_bg(move || {
+        self.spawn_for(move || {
             Msg::ReleaseFixed(if finish {
                 pipeline::finish_release(&ctx, &owner, &slug, &tag, beta)
                     .map(|_| format!("Finished the release {tag}"))
@@ -771,4 +906,9 @@ impl App {
             })
         });
     }
+}
+
+/// Is a project (or work) on Stage right now?
+fn has_project_or_busy(a: &App) -> bool {
+    slots::has_project(&a.session) || a.busy.is_some()
 }

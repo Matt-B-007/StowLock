@@ -167,11 +167,14 @@ fn click_through_the_app() {
     });
     steps(&mut h, 2);
 
-    // The review page opens by itself; an instant click can't push.
+    // A "Ready to push" pop-up; its button opens the review page, where an
+    // instant click can't push.
     assert!(
-        h.state().session.confirm,
-        "the review page didn't open by itself"
+        h.get_all_by_label_contains("Ready to push").count() > 0,
+        "no ready-to-push pop-up"
     );
+    click_button(&mut h, "Review and push demo-app");
+    assert!(h.state().session.confirm, "the review page didn't open");
     assert!(
         h.query_by_label_contains("Everyone using an older version")
             .is_some(),
@@ -288,7 +291,8 @@ fn click_through_the_app() {
     // The push shows in History.
     click_nav(&mut h, "History");
     assert!(
-        h.query_by_label_contains("demo-app").is_some(),
+        // (The sidebar's list shows it too.)
+        h.get_all_by_label_contains("demo-app").count() >= 2,
         "History is empty"
     );
 
@@ -319,7 +323,9 @@ fn click_through_the_app() {
     });
     assert_eq!(h.state().session.mode, Mode::New);
     assert!(h.state().session.deleted_on_github);
-    assert!(h.state().session.confirm, "review window didn't open");
+    steps(&mut h, 2);
+    click_button(&mut h, "Review and push demo-app");
+    assert!(h.state().session.confirm, "review page didn't open");
     std::thread::sleep(std::time::Duration::from_millis(600));
     steps(&mut h, 2);
     if h.query_by_label_contains("I understand this will be public")
@@ -473,4 +479,178 @@ fn hints_and_hidden_counts_read_right() {
     // Every hidden thing is counted, home-folder paths included.
     let report = "user <user> on <host>\nrepo <repo-1> by <account-1>\nfolder ~/Projects/x\nkey <secret> at <ip>\n";
     assert_eq!(count_hidden(report), 7);
+}
+
+#[test]
+fn several_projects_at_once() {
+    let _window = one_window();
+    let d = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(&d.path().join("app"));
+    paths.ensure().unwrap();
+    let mut cfg = Config::load(&paths);
+    cfg.workspace_dir = d.path().join("ws").display().to_string();
+    cfg.check_for_updates = false;
+    cfg.theme = "dark".into();
+    cfg.tour_seen = true;
+    cfg.fallback_git_name = "StowLock Test".into();
+    cfg.fallback_git_email = "test@example.invalid".into();
+    cfg.save(&paths).unwrap();
+    let sb = crate::fixtures::Sandbox::new(&d.path().join("sb")).unwrap();
+    // The first one's check takes a moment, so the second must wait its turn.
+    let slow = sb.zip(
+        "slow-one-v1.0.0.zip",
+        &[
+            ("main.py", b"print('hi')\n", 0o644),
+            (
+                "test_slow.py",
+                b"import time\n\ndef test_slow():\n    time.sleep(2)\n",
+                0o644,
+            ),
+        ],
+    );
+    let quick = sb.zip(
+        "quick-two-v2.0.0.zip",
+        &[("main.py", b"print('two')\n", 0o644)],
+    );
+
+    let p2 = paths.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 860.0))
+        .build_eframe(move |cc| App::new(cc, p2, Logger::new(None), None, None));
+    wait_until(&mut h, "start-up checks", |a| a.env.checked);
+    {
+        let a = h.state_mut();
+        a.env.git = true;
+        a.env.gh = true;
+        a.env.login = Some("selftest-user".into());
+        a.gh = Arc::new(crate::github::FakeGh::new(&d.path().join("gh")));
+        a.build_poll = (0, 1);
+    }
+    steps(&mut h, 2);
+
+    // Two zips: the second gets its own row, and the first keeps going.
+    h.state_mut().load_zip(slow.clone());
+    steps(&mut h, 2);
+    // The first project is still being checked when the second is staged
+    // (pretended here, so the test doesn't depend on the computer's speed:
+    // a fast one finishes the first check before the second click).
+    let first_id = h.state().slot_id;
+    click_button(&mut h, "Stage & check");
+    wait_until(&mut h, "the first check", |a| {
+        a.with_slot_ref(first_id, |s, busy| s.checks.is_some() && busy.is_none())
+    });
+    steps(&mut h, 2);
+    // Its pop-up (when its tests could run here): Later.
+    if h.query_all_by_label_contains("Review and push slow-one")
+        .count()
+        > 0
+    {
+        click_button(&mut h, "Later");
+    }
+    h.state_mut().load_zip(quick.clone());
+    steps(&mut h, 3);
+    assert_eq!(h.state().slot_views().len(), 2, "both are in the list");
+    assert_eq!(
+        h.state().session.slug,
+        "quick-two",
+        "the new one is on screen"
+    );
+    h.state_mut().pretend_checking(first_id, true);
+    // One check at a time: the second waits in line.
+    click_button(&mut h, "Stage & check");
+    assert!(
+        h.state().session.queued.is_some(),
+        "it should wait its turn"
+    );
+    assert!(h
+        .query_by_label_contains("Waiting: starts after slow-one")
+        .is_some());
+    // The list in the sidebar names both, with where each is.
+    assert!(h.query_all_by_label_contains("slow-one: Checking").count() > 0);
+    assert!(h.query_all_by_label_contains("quick-two: Waiting").count() > 0);
+    // The first one finishes: the second starts by itself.
+    h.state_mut().pretend_checking(first_id, false);
+    // When the first is done, the second starts by itself; both end ready.
+    wait_until(&mut h, "both checked", |a| {
+        a.slot_views()
+            .iter()
+            .all(|v| v.state == slots::SlotState::Ready)
+    });
+    // Both ready at once: one pop-up lists both.
+    h.state_mut().ready.insert(0, first_id);
+    steps(&mut h, 2);
+    assert!(
+        h.query_all_by_label_contains("2 projects are ready to push")
+            .count()
+            > 0,
+        "one pop-up for both"
+    );
+    click_button(&mut h, "Later");
+    assert!(h.state().ready.is_empty());
+    // Each project's log lines and runs are its own.
+    let log = h.state().log.clone();
+    assert!(log.entries().iter().any(|e| e.project == "slow-one"));
+    assert!(log.entries().iter().any(|e| e.project == "quick-two"));
+    assert!(log
+        .runs_for(Some("slow-one"))
+        .iter()
+        .all(|r| r.project != "quick-two"));
+    // Switching shows the other one; Alt+Down goes round the list.
+    let first = h.state().slot_views()[0].id;
+    h.state_mut().select_slot(first);
+    steps(&mut h, 2);
+    assert_eq!(h.state().session.slug, "slow-one");
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowDown);
+    steps(&mut h, 2);
+    assert_eq!(h.state().session.slug, "quick-two");
+    // Everything going on lists both.
+    h.state_mut().tab = Tab::Overview;
+    steps(&mut h, 2);
+    assert!(h.query_by_label_contains("2 projects").is_some());
+    // A newer zip of a checked project asks before replacing it.
+    h.state_mut().load_zip(slow.clone());
+    steps(&mut h, 2);
+    assert!(h
+        .query_by_label_contains("slow-one is already in the list")
+        .is_some());
+    click_button(&mut h, "Keep both");
+    assert_eq!(h.state().slot_views().len(), 3);
+    // Remove from list takes it off; nothing else changes.
+    let id = h.state().slot_id;
+    h.state_mut().remove_slot(id);
+    steps(&mut h, 2);
+    assert_eq!(h.state().slot_views().len(), 2);
+}
+
+#[test]
+fn builds_are_followed_again_after_a_restart() {
+    let _window = one_window();
+    let d = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(&d.path().join("app"));
+    paths.ensure().unwrap();
+    let mut cfg = Config::load(&paths);
+    cfg.check_for_updates = false;
+    cfg.tour_seen = true;
+    cfg.save(&paths).unwrap();
+    let saved = vec![slots::SavedWatch {
+        owner: "selftest-user".into(),
+        slug: "sluice".into(),
+        tag: Some("v0.13.1".into()),
+        commit: "abc123".into(),
+        local_passed: true,
+        saved_at: chrono::Local::now().timestamp(),
+    }];
+    util::write_json(&paths.state_dir.join("builds.json"), &saved).unwrap();
+    let p2 = paths.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 860.0))
+        .build_eframe(move |cc| App::new(cc, p2, Logger::new(None), None, None));
+    steps(&mut h, 3);
+    let rows = h.state().slot_views();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].slug, "sluice");
+    assert!(
+        !h.state().session.resumed,
+        "Stage starts empty, the build waits in the list"
+    );
 }

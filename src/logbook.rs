@@ -23,6 +23,9 @@ pub struct LogEntry {
     pub level: Level,
     pub stage: String,
     pub message: String,
+    /// The project the line is about ("" = StowLock itself).
+    #[serde(default)]
+    pub project: String,
 }
 
 impl LogEntry {
@@ -55,6 +58,9 @@ pub struct Step {
 /// One run of the pipeline (stage + push, or an Archive Only), for reports.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Run {
+    /// The project this run is for ("" = not tied to one).
+    #[serde(default)]
+    pub project: String,
     pub label: String,
     pub started: String,
     pub steps: Vec<Step>,
@@ -276,6 +282,8 @@ struct Inner {
 #[derive(Clone, Default)]
 pub struct Logger {
     inner: Arc<Mutex<Inner>>,
+    /// Lines and runs from this copy belong to this project.
+    project: Option<Arc<str>>,
 }
 
 const MAX_ENTRIES: usize = 3000;
@@ -288,12 +296,26 @@ impl Logger {
         l
     }
 
+    /// A copy whose lines and runs are marked as this project's, so two
+    /// projects checked at once don't mix in the log or in bug reports.
+    pub fn for_project(&self, slug: &str) -> Logger {
+        Logger {
+            inner: self.inner.clone(),
+            project: (!slug.is_empty()).then(|| Arc::from(slug)),
+        }
+    }
+
+    fn project(&self) -> String {
+        self.project.as_deref().unwrap_or("").to_string()
+    }
+
     pub fn log(&self, level: Level, stage: &str, message: &str) {
         let entry = LogEntry {
             time: chrono::Local::now().format("%H:%M:%S").to_string(),
             level,
             stage: stage.to_string(),
             message: redact_secrets(message),
+            project: self.project(),
         };
         let mut g = self.inner.lock().unwrap();
         if let Some(path) = g.file.clone() {
@@ -311,7 +333,12 @@ impl Logger {
                 use std::os::unix::fs::PermissionsExt;
                 let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
                 let date = chrono::Local::now().format("%Y-%m-%d");
-                let _ = writeln!(f, "{date} {}", entry.line());
+                let tag = if entry.project.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", entry.project)
+                };
+                let _ = writeln!(f, "{date} {}{tag}", entry.line());
             }
         }
         g.entries.push_back(entry);
@@ -398,8 +425,10 @@ impl Logger {
         let mut g = self.inner.lock().unwrap();
         // A run that never got a step (e.g. a stage that was replaced by a
         // push straight away) is reused instead of leaving an empty entry.
+        let me = self.project();
         if let Some(last) = g.runs.back_mut() {
             if last.steps.is_empty() {
+                last.project = me;
                 last.label = label.to_string();
                 last.started = chrono::Local::now().format("%H:%M").to_string();
                 g.failing_command = None;
@@ -407,6 +436,7 @@ impl Logger {
             }
         }
         g.runs.push_back(Run {
+            project: self.project(),
             label: label.to_string(),
             started: chrono::Local::now().format("%H:%M").to_string(),
             steps: Vec::new(),
@@ -419,7 +449,14 @@ impl Logger {
 
     /// Rename the current run (e.g. once a push adds a version).
     pub fn set_run_label(&self, label: &str) {
-        if let Some(r) = self.inner.lock().unwrap().runs.back_mut() {
+        let me = self.project();
+        let mut g = self.inner.lock().unwrap();
+        if let Some(r) = g
+            .runs
+            .iter_mut()
+            .rev()
+            .find(|r| r.project == me || me.is_empty())
+        {
             r.label = label.to_string();
         }
     }
@@ -428,12 +465,20 @@ impl Logger {
         let mut g = self.inner.lock().unwrap();
         if g.runs.is_empty() {
             g.runs.push_back(Run {
+                project: self.project(),
                 label: "Run".into(),
                 started: chrono::Local::now().format("%H:%M").to_string(),
                 steps: Vec::new(),
             });
         }
-        let run = g.runs.back_mut().unwrap();
+        // This project's latest run (another project's may have started since).
+        let me = self.project();
+        let i = g
+            .runs
+            .iter()
+            .rposition(|r| r.project == me || me.is_empty())
+            .unwrap_or(g.runs.len() - 1);
+        let run = &mut g.runs[i];
         if let Some(s) = run.steps.iter_mut().find(|s| s.name == name) {
             s.status = status;
             s.millis = millis;
@@ -466,16 +511,43 @@ impl Logger {
 
     /// Warnings and errors among the last `n` entries, and the latest lines.
     pub fn report_lines(&self, problems: usize, latest: usize) -> (Vec<String>, Vec<String>) {
+        self.report_lines_for(None, problems, latest)
+    }
+
+    /// The same, for one project's lines and StowLock's own (`only`), or
+    /// every line (None).
+    pub fn report_lines_for(
+        &self,
+        only: Option<&str>,
+        problems: usize,
+        latest: usize,
+    ) -> (Vec<String>, Vec<String>) {
         let g = self.inner.lock().unwrap();
-        let p: Vec<String> = g
+        let mine: Vec<&LogEntry> = g
             .entries
+            .iter()
+            .filter(|e| only.is_none_or(|p| e.project.is_empty() || e.project == p))
+            .collect();
+        let p: Vec<String> = mine
             .iter()
             .filter(|e| e.level != Level::Info)
             .map(|e| e.line())
             .collect();
         let p = p[p.len().saturating_sub(problems)..].to_vec();
-        let start = g.entries.len().saturating_sub(latest);
-        (p, g.entries.iter().skip(start).map(|e| e.line()).collect())
+        let start = mine.len().saturating_sub(latest);
+        (p, mine.iter().skip(start).map(|e| e.line()).collect())
+    }
+
+    /// The runs of one project (and runs not tied to one).
+    pub fn runs_for(&self, only: Option<&str>) -> Vec<Run> {
+        self.inner
+            .lock()
+            .unwrap()
+            .runs
+            .iter()
+            .filter(|r| only.is_none_or(|p| r.project.is_empty() || r.project == p))
+            .cloned()
+            .collect()
     }
 
     pub fn failing_command(&self) -> Option<(String, Option<i32>)> {

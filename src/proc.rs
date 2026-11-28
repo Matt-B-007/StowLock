@@ -71,39 +71,64 @@ pub struct Opts {
     pub live: bool,
 }
 
-/// The newest output lines of the command running with `live` (one check
-/// runs at a time), for showing progress while it runs.
-static LIVE: std::sync::Mutex<std::collections::VecDeque<String>> =
-    std::sync::Mutex::new(std::collections::VecDeque::new());
+/// The newest output lines of each running check, by project (several
+/// projects can be checked at once), for showing progress while it runs.
+type LiveMap<T> = std::sync::Mutex<Option<std::collections::HashMap<String, T>>>;
+static LIVE: LiveMap<std::collections::VecDeque<String>> = std::sync::Mutex::new(None);
 const LIVE_LINES: usize = 6;
+static LIVE_LABEL: LiveMap<String> = std::sync::Mutex::new(None);
 
-static LIVE_LABEL: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-
-/// Which step is running ("[test] Tests"), for the job rows.
-pub fn live_label() -> String {
-    LIVE_LABEL.lock().map(|l| l.clone()).unwrap_or_default()
+thread_local! {
+    /// The project the work on this thread is for ("" = none).
+    static LIVE_KEY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
-pub fn set_live_label(label: &str) {
-    if let Ok(mut l) = LIVE_LABEL.lock() {
-        *l = label.to_string();
-    }
+/// Say which project the work on this thread is for (at a job's start).
+pub fn set_live_key(project: &str) {
+    LIVE_KEY.with(|k| *k.borrow_mut() = project.to_string());
 }
 
-/// The newest lines of the running check's output.
-pub fn live_lines() -> Vec<String> {
-    LIVE.lock()
-        .map(|l| l.iter().cloned().collect())
+fn live_key() -> String {
+    LIVE_KEY.with(|k| k.borrow().clone())
+}
+
+/// Which step is running for a project ("[test] Tests"), for the job rows.
+pub fn live_label_of(project: &str) -> String {
+    LIVE_LABEL
+        .lock()
+        .ok()
+        .and_then(|m| m.as_ref().and_then(|m| m.get(project).cloned()))
         .unwrap_or_default()
 }
 
-fn live_clear() {
-    if let Ok(mut l) = LIVE.lock() {
-        l.clear();
+pub fn set_live_label(label: &str) {
+    let key = live_key();
+    if let Ok(mut m) = LIVE_LABEL.lock() {
+        m.get_or_insert_with(Default::default)
+            .insert(key, label.to_string());
     }
 }
 
-fn live_push(text: &str) {
+/// The newest lines of a project's running check.
+pub fn live_lines_of(project: &str) -> Vec<String> {
+    LIVE.lock()
+        .ok()
+        .and_then(|m| {
+            m.as_ref()
+                .and_then(|m| m.get(project).map(|l| l.iter().cloned().collect()))
+        })
+        .unwrap_or_default()
+}
+
+fn live_clear(key: &str) {
+    if let Ok(mut m) = LIVE.lock() {
+        if let Some(l) = m.get_or_insert_with(Default::default).get_mut(key) {
+            l.clear();
+        }
+    }
+}
+
+fn live_push(key: &str, text: &str) {
     let line = crate::util::strip_ansi(text);
     // A progress line rewritten with \r: keep its newest version.
     let line = line
@@ -115,7 +140,11 @@ fn live_push(text: &str) {
     if line.trim().is_empty() {
         return;
     }
-    if let Ok(mut l) = LIVE.lock() {
+    if let Ok(mut m) = LIVE.lock() {
+        let l = m
+            .get_or_insert_with(Default::default)
+            .entry(key.to_string())
+            .or_default();
         l.push_back(line);
         while l.len() > LIVE_LINES {
             l.pop_front();
@@ -124,7 +153,7 @@ fn live_push(text: &str) {
 }
 
 /// Read a pipe to the end; with `live`, also pass on each line as it comes.
-fn read_all(mut r: impl Read, live: bool) -> Vec<u8> {
+fn read_all(mut r: impl Read, live: bool, key: &str) -> Vec<u8> {
     let mut all = Vec::new();
     if !live {
         let _ = r.read_to_end(&mut all);
@@ -138,7 +167,7 @@ fn read_all(mut r: impl Read, live: bool) -> Vec<u8> {
             Ok(n) => {
                 all.extend_from_slice(&buf[..n]);
                 while let Some(i) = all[start..].iter().position(|b| *b == b'\n') {
-                    live_push(&String::from_utf8_lossy(&all[start..start + i]));
+                    live_push(key, &String::from_utf8_lossy(&all[start..start + i]));
                     start += i + 1;
                 }
             }
@@ -181,6 +210,58 @@ pub fn notify(title: &str, body: &str) {
         "notify-send",
         &["--app-name=StowLock", "--icon=stowlock", title, body],
         &Opts::default(),
+    );
+}
+
+/// A notification with one button; waits (up to 10 minutes) and says
+/// whether the button was pressed. Desktops without buttons just show it.
+pub fn notify_and_wait(title: &str, body: &str, button: &str) -> bool {
+    if which("notify-send").is_none() {
+        return false;
+    }
+    let action = format!("open={button}");
+    let o = run(
+        "notify-send",
+        &[
+            "--app-name=StowLock",
+            "--icon=stowlock",
+            "--action",
+            &action,
+            "--wait",
+            title,
+            body,
+        ],
+        &Opts::default_timeout().with_timeout(600),
+    );
+    o.stdout.trim() == "open"
+}
+
+/// Show a count and a progress bar on StowLock's taskbar icon (KDE and
+/// other desktops that follow the Unity launcher protocol). `progress` None
+/// hides the bar; a count of 0 hides the number.
+pub fn taskbar_progress(count: usize, progress: Option<f32>) {
+    if which("gdbus").is_none() {
+        return;
+    }
+    let props = format!(
+        "{{'count': <int64 {count}>, 'count-visible': <{}>, 'progress': <{:.3}>, 'progress-visible': <{}>}}",
+        count > 0,
+        progress.unwrap_or(0.0).clamp(0.0, 1.0),
+        progress.is_some()
+    );
+    let _ = run(
+        "gdbus",
+        &[
+            "emit",
+            "--session",
+            "--object-path",
+            "/com/stowlock/LauncherEntry",
+            "--signal",
+            "com.canonical.Unity.LauncherEntry.Update",
+            "'application://stowlock.desktop'",
+            &props,
+        ],
+        &Opts::default_timeout().with_timeout(5),
     );
 }
 
@@ -351,10 +432,11 @@ pub fn run(program: &str, args: &[&str], opts: &Opts) -> Output {
     let se = child.stderr.take().expect("piped");
     let live = opts.live;
     if live {
-        live_clear();
+        live_clear(&live_key());
     }
-    let t_out = std::thread::spawn(move || read_all(so, live));
-    let t_err = std::thread::spawn(move || read_all(se, live));
+    let (k1, k2) = (live_key(), live_key());
+    let t_out = std::thread::spawn(move || read_all(so, live, &k1));
+    let t_err = std::thread::spawn(move || read_all(se, live, &k2));
     // Check often at first (most commands finish in a few milliseconds),
     // then settle at every 25 ms for long ones.
     let mut pause = Duration::from_millis(1);
@@ -454,8 +536,8 @@ mod tests {
     #[test]
     fn live_output_keeps_the_whole_output_too() {
         let text = "one\ntwo\r50%\rthree\nfour (no newline)";
-        let plain = read_all(text.as_bytes(), false);
-        let live = read_all(text.as_bytes(), true);
+        let plain = read_all(text.as_bytes(), false, "");
+        let live = read_all(text.as_bytes(), true, "");
         assert_eq!(plain, live);
         assert_eq!(String::from_utf8(live).unwrap(), text);
     }

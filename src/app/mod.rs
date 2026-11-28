@@ -33,6 +33,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod action_bar;
+mod active_ui;
 mod after_push;
 mod bug_report;
 mod handle;
@@ -43,6 +44,7 @@ mod projects;
 mod report_ui;
 mod settings;
 mod sidebar;
+mod slots;
 mod stage;
 #[cfg(test)]
 mod ui_tests;
@@ -95,7 +97,7 @@ impl EnvStatus {
 enum Msg {
     Env(Box<EnvStatus>),
     Repos(String, Result<Vec<String>, String>),
-    Picked(Option<PathBuf>),
+    Picked(Vec<PathBuf>),
     Staged(Result<StageResult, String>),
     Checked(Checks),
     Pushed(Result<PushOutcome, String>),
@@ -129,6 +131,10 @@ enum Msg {
     Tools(Output),
     BugDownloaded(Result<Option<PathBuf>, String>),
     Done,
+    /// A message about one project in the list (by its slot id).
+    For(u64, Box<Msg>),
+    /// A desktop notification's Open button: show this project.
+    Show(u64),
 }
 
 #[derive(PartialEq, Clone, Copy, Debug)]
@@ -139,6 +145,8 @@ enum Tab {
     Health,
     Report,
     Settings,
+    /// Everything going on: every project in the list.
+    Overview,
 }
 
 enum UpdateState {
@@ -175,6 +183,17 @@ struct Session {
     rechecking: Vec<String>,
     /// The job running now and when it started (for its elapsed time).
     job_clock: Option<(String, Instant)>,
+    /// The next check runs without the sandbox (once).
+    no_sandbox_once: bool,
+    /// Waiting its turn for checks, and since when.
+    queued: Option<slots::Queued>,
+    queued_at: Option<Instant>,
+    /// When the running job started (for its time in the list).
+    busy_since: Option<Instant>,
+    /// The running job unpacks or checks (it counts towards checks at once).
+    heavy: bool,
+    /// A build followed again after StowLock restarted (no zip or checks).
+    resumed: bool,
     /// Show the Route and Details cards again after staging.
     edit_route: bool,
     slug: String,
@@ -239,6 +258,12 @@ impl Session {
             job_memo: Default::default(),
             rechecking: Vec::new(),
             job_clock: None,
+            no_sandbox_once: false,
+            queued: None,
+            queued_at: None,
+            busy_since: None,
+            heavy: false,
+            resumed: false,
             edit_route: false,
             slug: String::new(),
             owner: String::new(),
@@ -349,10 +374,39 @@ pub struct App {
     prev_tab: Tab,
     env: EnvStatus,
     session: Session,
+    /// Which project in the list is on screen (`session` and friends).
+    slot_id: u64,
+    next_slot: u64,
+    next_watch: u64,
+    /// The other projects in the list.
+    parked: Vec<slots::Slot>,
+    /// Handling a message for a project that isn't on screen.
+    in_background: bool,
+    /// "A newer zip of cachyplay is in the list: replace it?"
+    replace_ask: Option<(u64, Box<Session>)>,
+    /// Projects whose checks passed, for the "Ready to push" pop-up.
+    ready: Vec<u64>,
+    /// When you saw each finished project (it leaves the list after 10 min).
+    seen_done: std::collections::HashMap<u64, Instant>,
+    selftest_running: bool,
+    selftest_waiting: bool,
+    /// Closing with work still running: asking first.
+    quit_ask: bool,
+    quit_ok: bool,
+    ready_dont_show: bool,
+    /// The log drawer shows every project's lines, not just this one's.
+    log_all: bool,
+    /// Restart into the installed update once no work is running.
+    restart_when_idle: Option<PathBuf>,
+    /// What the taskbar shows now (sent again only when it changes).
+    taskbar: String,
     projects: Vec<ProjectInfo>,
     /// Earlier attempts StowLock set aside (Projects > Saved earlier attempts).
     attempts: Vec<crate::attempts::Attempt>,
     confirm_delete_attempt: Option<usize>,
+    confirm_clear_attempts: bool,
+    /// History: show pushes older than 90 days too.
+    history_all: bool,
     logo: Option<egui::TextureHandle>,
     history: History,
     health: HealthState,
@@ -377,7 +431,6 @@ pub struct App {
     show_log: bool,
     bug: BugForm,
     uninstall: UninstallUi,
-    selftest_online: bool,
     last_selftest: Option<(SelfTestReport, Option<PathBuf>)>,
     run_child: Option<std::process::Child>,
     crash_report: Option<PathBuf>,
@@ -473,10 +526,41 @@ impl App {
         if installed_version.as_deref() == Some(APP_VERSION) {
             installed = true;
         }
+        // This is the installed copy (perhaps just updated): make sure the
+        // desktop shows this version's icon and launcher entry.
+        if install::is_installed(&inst) && pacman_pkg.is_none() {
+            let inst2 = inst.clone();
+            let log2 = log.clone();
+            std::thread::spawn(move || {
+                let changed = install::refresh_desktop_files(&inst2);
+                if !changed.is_empty() {
+                    log2.info(
+                        "install",
+                        &format!("Updated the {} for this version", changed.join(" and ")),
+                    );
+                }
+            });
+        }
         let mut app = App {
             history: History::load(&paths),
             health: HealthState::load(&paths),
             session: Session::new(&config),
+            slot_id: 1,
+            next_slot: 1,
+            next_watch: 0,
+            parked: Vec::new(),
+            in_background: false,
+            replace_ask: None,
+            ready: Vec::new(),
+            seen_done: Default::default(),
+            selftest_running: false,
+            selftest_waiting: false,
+            quit_ask: false,
+            quit_ok: false,
+            ready_dont_show: false,
+            log_all: false,
+            restart_when_idle: None,
+            taskbar: String::new(),
             saved_config: config.clone(),
             config,
             log,
@@ -492,6 +576,8 @@ impl App {
             projects: Vec::new(),
             attempts: Vec::new(),
             confirm_delete_attempt: None,
+            confirm_clear_attempts: false,
+            history_all: false,
             logo: None,
             error: None,
             toast: None,
@@ -519,7 +605,8 @@ impl App {
                 created: chrono::Local::now(),
                 saved_to: None,
                 saving: false,
-                excluded: Vec::new(),
+                // The other projects in the list stay out unless you add them.
+                excluded: vec!["Other active projects".into()],
                 hide_input: String::new(),
             },
             uninstall: UninstallUi {
@@ -529,7 +616,6 @@ impl App {
                 plan: None,
                 result: None,
             },
-            selftest_online: false,
             last_selftest: None,
             run_child: None,
             crash_report,
@@ -566,6 +652,8 @@ impl App {
             .info("app", &format!("StowLock {APP_VERSION} started"));
         app.refresh_env();
         app.refresh_projects();
+        // GitHub builds that were running when StowLock last closed.
+        app.resume_watches();
         if let Some(z) = zip_arg {
             app.load_zip(z);
         }
@@ -646,8 +734,9 @@ fn nice_stamp(stamp: &str) -> String {
 }
 
 /// Report sections the user can leave out.
-const REPORT_SECTIONS: [&str; 5] = [
+const REPORT_SECTIONS: [&str; 6] = [
     "Current project",
+    "Other active projects",
     "Recent runs",
     "Health",
     "Warnings and errors",
@@ -701,48 +790,57 @@ fn save_file_dialog(start: &Path, default_name: &str) -> Option<PathBuf> {
 }
 
 /// File picker: KDE's dialog, then zenity, then the desktop portal.
-fn pick_file_dialog(start: &Path) -> Option<PathBuf> {
+/// Choose one or more zips (each becomes a row in the list).
+fn pick_file_dialog(start: &Path) -> Vec<PathBuf> {
     let s = start.display().to_string();
+    let lines = |o: &Output| -> Vec<PathBuf> {
+        if !o.ok() {
+            return Vec::new();
+        }
+        o.stdout
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(PathBuf::from)
+            .collect()
+    };
     if proc::which("kdialog").is_some() {
         let o = proc::run(
             "kdialog",
             &[
                 "--title",
-                "Choose a project zip",
+                "Choose project zips",
+                "--multiple",
+                "--separate-output",
                 "--getopenfilename",
                 &s,
                 "*.zip|Zip archives",
             ],
             &proc::Opts::default().with_timeout(3600),
         );
-        return if o.ok() && !o.stdout_trim().is_empty() {
-            Some(PathBuf::from(o.stdout_trim()))
-        } else {
-            None
-        };
+        return lines(&o);
     }
     if proc::which("zenity").is_some() {
         let o = proc::run(
             "zenity",
             &[
                 "--file-selection",
-                "--title=Choose a project zip",
+                "--multiple",
+                "--separator=\n",
+                "--title=Choose project zips",
                 "--file-filter=Zip archives | *.zip",
                 &format!("--filename={s}/"),
             ],
             &proc::Opts::default().with_timeout(3600),
         );
-        return if o.ok() && !o.stdout_trim().is_empty() {
-            Some(PathBuf::from(o.stdout_trim()))
-        } else {
-            None
-        };
+        return lines(&o);
     }
     rfd::FileDialog::new()
-        .set_title("Choose a project zip")
+        .set_title("Choose project zips")
         .add_filter("Zip archives", &["zip"])
         .set_directory(start)
-        .pick_file()
+        .pick_files()
+        .unwrap_or_default()
 }
 
 // ================================================================== drawing
@@ -793,7 +891,8 @@ impl eframe::App for App {
                 .filter(|p| !p.as_os_str().is_empty())
                 .collect()
         });
-        if let Some(z) = dropped.into_iter().find(|p| {
+        // Several zips at once: each gets its own row in the list.
+        for z in dropped.into_iter().filter(|p| {
             p.extension()
                 .map(|x| x.eq_ignore_ascii_case("zip"))
                 .unwrap_or(false)
@@ -864,12 +963,18 @@ impl eframe::App for App {
                         Tab::Health => self.health_screen(ui),
                         Tab::Report => self.report_screen(ui),
                         Tab::Settings => self.settings_screen(ui),
+                        Tab::Overview => self.overview_screen(ui),
                     }
                     ui.add_space(16.0);
                 });
             });
         self.windows(ctx);
         self.help_windows(ctx);
+        self.replace_window(ctx);
+        self.ready_window(ctx);
+        self.quit_window(ctx);
+        self.tidy_slots();
+        self.show_progress_outside(ctx);
         if let Some((t, at)) = &self.toast {
             let gap = if self.tab == Tab::Stage { 88.0 } else { 24.0 };
             if !ui::toast(ctx, t, at.elapsed().as_secs_f32(), gap) {

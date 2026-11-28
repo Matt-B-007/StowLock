@@ -80,22 +80,57 @@ impl App {
                 });
             }
             UpdateState::Working(t) => {
-                ui::banner(ui, ACCENT(), |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spinner();
-                        ui.label(format!("Downloading and checking StowLock {t}…"));
-                    });
-                });
+                let t = t.clone();
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(250));
+                ui::banner(ui, ACCENT(), |ui| update_progress(ui, &t));
             }
             UpdateState::Ready(t, p) => {
+                // Restarting stops checks and pushes: with work running, it
+                // waits for it (or stops it, if you say so).
+                let work = self.work_running();
+                let waiting = self.restart_when_idle.is_some();
                 ui::banner(ui, SUCCESS(), |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(format!("StowLock {t} is installed."));
-                        if ui.button(RichText::new("Restart now").strong()).clicked() {
-                            restart = Some(p.clone());
+                        if work.is_empty() {
+                            ui.label(format!("StowLock {t} is installed."));
+                            if ui.button(RichText::new("Restart now").strong()).clicked() {
+                                restart = Some(p.clone());
+                            }
+                        } else if waiting {
+                            ui.label(format!(
+                                "StowLock {t} is installed. It restarts by itself when {} finishes.",
+                                work.join(", ")
+                            ));
+                            if ui
+                                .button(format!("Restart now (stops {})", work.join(", ")))
+                                .clicked()
+                            {
+                                restart = Some(p.clone());
+                            }
+                        } else {
+                            ui.label(format!(
+                                "StowLock {t} is installed. Restarting now would stop {}.",
+                                work.join(", ")
+                            ));
+                            if ui
+                                .button(RichText::new("Restart when it's done").strong())
+                                .clicked()
+                            {
+                                self.restart_when_idle = Some(p.clone());
+                            }
+                            if ui
+                                .button(format!("Restart now (stops {})", work.join(", ")))
+                                .clicked()
+                            {
+                                restart = Some(p.clone());
+                            }
                         }
                     });
                 });
+                if waiting && work.is_empty() {
+                    restart = self.restart_when_idle.take();
+                }
             }
             UpdateState::Failed(e) => {
                 let e = e.clone();
@@ -274,19 +309,38 @@ impl App {
     pub(super) fn stage_tab(&mut self, ui: &mut egui::Ui, hovering: bool) {
         self.error_card(ui);
         self.rust_notice(ui);
-        let has_zip = self.session.zip.is_some() || self.session.stage.is_some();
+        let has_zip = slots::has_project(&self.session);
         let mut pick = false;
         let mut use_newer: Option<PathBuf> = None;
         if !has_zip {
+            // Other projects in the list: show them first, then the drop area.
+            if self.busy.is_none() && !self.slot_views().is_empty() {
+                self.overview_screen(ui);
+                ui.add_space(12.0);
+            }
             self.welcome(ui, hovering);
             self.log_drawer(ui);
             return;
         }
+        if self.session.resumed {
+            self.resumed_build(ui);
+            return;
+        }
         // ---- the project and where it is in the flow
+        let mut remove_me = false;
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                pick |=
-                    ui::button_enabled(ui, self.busy.is_none(), "", "Choose another…").clicked();
+                // Another zip is a new row; this one carries on.
+                pick |= ui::button(ui, "", "Add another zip…").clicked();
+                let idle = self.busy.is_none() && self.session.queued.is_none();
+                let listed = self.slot_views().len() > 1 || self.session.outcome.is_some();
+                if listed
+                    && ui::button_enabled(ui, idle, "", "Remove from list")
+                        .on_hover_text("Takes this project off the list. Nothing is deleted.")
+                        .clicked()
+                {
+                    remove_me = true;
+                }
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                     let title = if self.session.slug.is_empty() {
                         "New project".to_string()
@@ -406,7 +460,16 @@ impl App {
         if pick {
             self.pick_zip();
         }
+        if remove_me {
+            let id = self.slot_id;
+            self.remove_slot(id);
+            return;
+        }
         if let Some(z) = use_newer {
+            // The newer copy takes this one's place (not a new row).
+            if self.busy.is_none() {
+                self.session = Session::new(&self.config);
+            }
             self.load_zip(z);
         }
         // Reviewing: the whole push on one page, in place of the work.
@@ -611,7 +674,8 @@ impl App {
     /// on GitHub.
     fn job_lanes(&mut self, ui: &mut egui::Ui, dir: &Path) {
         if self.session.jobs.as_ref().is_none_or(|(d, _, _)| d != dir) {
-            let (here, only) = match crate::workflows::plan(dir) {
+            let containers = self.config.container_jobs && crate::preflight::containers_available();
+            let (here, only) = match crate::workflows::plan_with(dir, containers) {
                 Some(plan) => {
                     let mut here: Vec<String> = Vec::new();
                     for st in &plan.steps {
@@ -641,7 +705,7 @@ impl App {
             .as_ref()
             .is_some_and(|c| c.tests.status == TestStatus::Cancelled);
         let alone = self.session.rechecking.clone();
-        let live = proc::live_label();
+        let live = proc::live_label_of(&self.session.slug);
         let current = live
             .strip_prefix('[')
             .and_then(|r| r.split(']').next())
@@ -1533,7 +1597,7 @@ ui::named(cb.response, "License");
                     });
                     // The newest output, so a slow or stuck step is easy to see.
                     if self.busy.is_some() {
-                        let lines = proc::live_lines();
+                        let lines = proc::live_lines_of(&self.session.slug);
                         if !lines.is_empty() {
                             ui::inset(ui, |ui| {
                                 for l in &lines {
@@ -1755,6 +1819,25 @@ ui::named(cb.response, "License");
             });
         }
         if let Some(h) = &c.tests.hint {
+            // Python and Node tools: one click, into StowLock's tools folder.
+            let for_checks = h.starts_with("pip install ") || h.starts_with("npm install -g ");
+            if for_checks {
+                ui.horizontal_wrapped(|ui| {
+                    let label = format!(
+                        "Install {} for checks",
+                        h.split_whitespace().last().unwrap_or("it")
+                    );
+                    if ui::primary(ui, &label, !self.tools_busy && self.busy.is_none())
+                        .on_hover_text("Into StowLock's own tools folder: no password, nothing system-wide. Then the checks run again.")
+                        .clicked()
+                    {
+                        self.install_for_checks(h.clone());
+                    }
+                    if self.tools_busy {
+                        ui.spinner();
+                    }
+                });
+            }
             if is_command(h) {
                 ui.horizontal_wrapped(|ui| {
                     if c.tests.status == TestStatus::Passed || cant_run {
@@ -1772,7 +1855,36 @@ ui::named(cb.response, "License");
                 });
             }
         }
-        if failed || stopped {
+        let sandbox_stopped = failed && c.tests.summary.contains(crate::preflight::SANDBOX_BLOCKED);
+        if sandbox_stopped {
+            // Not the project's fault: no AI prompt, a way to check without it.
+            let mut again = false;
+            ui::banner(ui, WARNING(), |ui| {
+                ui.label(ui::semibold(
+                    "StowLock's sandbox blocked this, not your project",
+                    14.5,
+                ));
+                ui.add(egui::Label::new("A step tried to write somewhere the sandbox keeps read-only. GitHub's machine allows that, so it will most likely pass there. There's nothing to fix in the project.").wrap());
+                ui.horizontal_wrapped(|ui| {
+                    again = ui::primary(
+                        ui,
+                        &ui::with_icon(ui::icon::REFRESH, "Re-check without the sandbox"),
+                        self.busy.is_none(),
+                    )
+                    .on_hover_text(
+                        "Runs the checks once without the sandbox. The setting stays on.",
+                    )
+                    .clicked();
+                });
+                ui.checkbox(
+                    &mut self.session.override_tests,
+                    "Push anyway: it's the sandbox, not the project",
+                );
+            });
+            if again {
+                self.recheck_without_sandbox();
+            }
+        } else if failed || stopped {
             // Safer choices first; pushing anyway comes last.
             let mut pick = false;
             let mut recheck = false;
@@ -2015,4 +2127,80 @@ pub(super) fn is_command(hint: &str) -> bool {
     ];
     let h = hint.trim();
     !h.contains('\n') && STARTS.iter().any(|s| h.starts_with(s))
+}
+
+/// The update's progress: a bar with percent and time left while it
+/// downloads, then each step by name.
+fn update_progress(ui: &mut egui::Ui, tag: &str) {
+    let p = crate::updater::progress();
+    let step = p.as_ref().map(|p| p.step).unwrap_or(1).clamp(1, 4);
+    let name = crate::updater::STEPS[(step - 1) as usize];
+    ui.horizontal_wrapped(|ui| {
+        ui.spinner();
+        ui.label(ui::semibold(format!("Updating to StowLock {tag}"), 14.0));
+        ui.label(ui::muted(format!("Step {step} of 4: {name}…")));
+    });
+    let Some(p) = p else { return };
+    if step != 1 {
+        // The other steps take a second or two each: no made-up percent.
+        let shown = (step - 1) as f32 / 4.0;
+        ui.add(egui::ProgressBar::new(shown).desired_height(8.0));
+        return;
+    }
+    let mb = |b: u64| b as f64 / 1_048_576.0;
+    match p.fraction() {
+        Some(f) => {
+            let left = match p.secs_left() {
+                Some(s) if s >= 60 => format!(" · about {} min {} s left", s / 60, s % 60),
+                Some(s) => format!(" · about {s} s left"),
+                None => " · working out the time left".to_string(),
+            };
+            ui.add(
+                egui::ProgressBar::new(f * 0.25)
+                    .desired_height(8.0)
+                    .text(format!("{:.0}%", f * 100.0)),
+            );
+            ui.label(ui::muted(format!(
+                "{:.1} MB of {:.1} MB{left}",
+                mb(p.done),
+                mb(p.total.unwrap_or(0))
+            )));
+        }
+        None => {
+            ui.label(ui::muted(format!("{:.1} MB so far", mb(p.done))));
+        }
+    }
+}
+
+impl App {
+    /// A GitHub build followed again after StowLock restarted: there's no
+    /// zip or checks for it here, just the build.
+    fn resumed_build(&mut self, ui: &mut egui::Ui) {
+        let title = self.session.slug.clone();
+        let mut remove = false;
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                remove = ui::button(ui, "", "Remove from list").clicked();
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.add(egui::Label::new(ui::display(&title, 26.0).color(TEXT())).truncate());
+                    ui.horizontal_wrapped(|ui| {
+                        let tag = self.session.tag.trim().to_string();
+                        if !tag.is_empty() {
+                            ui.label(ui::mono(&tag).size(13.5));
+                        }
+                        ui::pill(ui, "PUSHED", SUCCESS(), false);
+                    });
+                    ui.label(ui::muted(
+                        "Pushed before StowLock was last closed. StowLock is following GitHub's build again.",
+                    ));
+                });
+            });
+        });
+        ui.add_space(8.0);
+        self.after_push_cards(ui);
+        if remove {
+            let id = self.slot_id;
+            self.remove_slot(id);
+        }
+    }
 }

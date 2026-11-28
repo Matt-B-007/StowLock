@@ -42,7 +42,8 @@ impl App {
                 ui.add_space(18.0);
                 let today = self.history.today().len();
                 let (broken, attn) = self.health.counts();
-                let saved = self.attempts.len();
+                // Only attempts you haven't looked at yet; opening Projects clears it.
+                let unseen = self.unseen_attempts();
                 let update = matches!(self.update, UpdateState::Available(_));
                 // GitHub's build countdown follows you to any screen.
                 let building = self.build_countdown();
@@ -54,7 +55,7 @@ impl App {
                         "Projects",
                         building
                             .clone()
-                            .or_else(|| (saved > 0).then(|| format!("{saved} saved"))),
+                            .or_else(|| (unseen > 0).then(|| format!("{unseen} new"))),
                     ),
                     (
                         Tab::History,
@@ -70,15 +71,24 @@ impl App {
                     ),
                 ];
                 ui.spacing_mut().item_spacing.y = 4.0;
+                // In the narrow sidebar the list is hidden: Stage shows how many.
+                let active = self.slot_views().len();
                 for (tab, icon, label, badge) in items {
-                    if ui::nav_item(ui, icon, label, self.tab == tab, badge.as_deref(), compact)
-                        .clicked()
-                    {
+                    let badge = if tab == Tab::Stage && compact && active > 0 {
+                        Some(active.to_string())
+                    } else {
+                        badge
+                    };
+                    let on = self.tab == tab || (tab == Tab::Stage && self.tab == Tab::Overview);
+                    if ui::nav_item(ui, icon, label, on, badge.as_deref(), compact).clicked() {
                         if tab == Tab::Projects {
                             self.refresh_attempts();
                         }
                         self.tab = tab;
                         self.scroll_top = true;
+                    }
+                    if tab == Tab::Stage {
+                        self.active_list(ui, compact);
                     }
                 }
                 // Bottom: your account, Settings, and Find anything.
@@ -168,9 +178,21 @@ impl App {
             });
             return;
         }
+        // The last 90 days; older pushes are kept and shown on request.
+        let cutoff = (chrono::Local::now() - chrono::Duration::days(90))
+            .format("%Y-%m-%d")
+            .to_string();
+        let older = pushes.iter().filter(|r| r.date() < cutoff.as_str()).count();
+        if !self.history_all {
+            pushes.retain(|r| r.date() >= cutoff.as_str());
+        }
         let mut last_date = String::new();
+        let mut toggle = false;
         ui::card(ui, |ui| {
-            for r in pushes.iter().take(200) {
+            if pushes.is_empty() {
+                ui.label(ui::muted("Nothing pushed in the last 90 days."));
+            }
+            for r in pushes.iter().take(500) {
                 if r.date() != last_date {
                     last_date = r.date().to_string();
                     if ui.cursor().top() > ui.min_rect().top() + 30.0 {
@@ -180,7 +202,22 @@ impl App {
                 }
                 self.today_row(ui, r);
             }
+            if older > 0 {
+                ui.add_space(6.0);
+                let label = if self.history_all {
+                    "Show only the last 90 days".to_string()
+                } else {
+                    format!(
+                        "Show older ({older} push{})",
+                        if older == 1 { "" } else { "es" }
+                    )
+                };
+                toggle = ui.button(label).clicked();
+            }
         });
+        if toggle {
+            self.history_all = !self.history_all;
+        }
     }
 
     // ------------------------------------------------------------ settings parts

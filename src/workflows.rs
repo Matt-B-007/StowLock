@@ -22,6 +22,9 @@ pub struct PlanStep {
     /// Installs Cargo tools (cargo-audit, say): run here into StowLock's own
     /// tools folder, skipping any tool this computer already has.
     pub cargo_tools: bool,
+    /// A whole job that runs in this container image on GitHub: `run` is the
+    /// job's steps as one script, run here with podman.
+    pub container: Option<String>,
 }
 
 /// A step only GitHub can run, and why.
@@ -290,7 +293,14 @@ pub fn publishes_releases(dir: &Path) -> bool {
 }
 
 /// Read the project's workflows. None when it has no workflow files.
+#[cfg(test)]
 pub fn plan(dir: &Path) -> Option<Plan> {
+    plan_with(dir, false)
+}
+
+/// The plan, with jobs that use a container run here too (`containers`:
+/// podman is installed and the setting is on).
+pub fn plan_with(dir: &Path, containers: bool) -> Option<Plan> {
     let wf_dir = dir.join(".github").join("workflows");
     let mut files: Vec<_> = std::fs::read_dir(&wf_dir)
         .ok()?
@@ -377,9 +387,29 @@ pub fn plan(dir: &Path) -> Option<Plan> {
                 skip_job("runs on Windows or macOS on GitHub", &mut plan);
                 continue;
             }
-            if job.get("container").is_some() {
+            if let Some(c) = job.get("container") {
+                let image = c
+                    .as_str()
+                    .or_else(|| c.get("image").and_then(s))
+                    .unwrap_or("")
+                    .to_string();
+                if containers && !image.is_empty() && !image.contains("${{") {
+                    let mut env = wf_env.clone();
+                    env.extend(env_of(job));
+                    plan.steps.push(PlanStep {
+                        job: job_name.clone(),
+                        name: format!("Every step, in a {image} container"),
+                        run: container_script(&steps, &mut plan.provided),
+                        env,
+                        workdir: None,
+                        python_deps: false,
+                        cargo_tools: false,
+                        container: Some(image),
+                    });
+                    continue;
+                }
                 skip_job(
-                    "runs in a container on GitHub (exact mode can run it)",
+                    "runs in a container on GitHub (turn on Settings › Checks › Containers to run it here)",
                     &mut plan,
                 );
                 continue;
@@ -447,6 +477,7 @@ pub fn plan(dir: &Path) -> Option<Plan> {
                             cargo_tools: true,
                             env: step_env.clone(),
                             workdir: None,
+                            container: None,
                         });
                     }
                     if pip_lines(run, &step_env).is_none() {
@@ -485,6 +516,7 @@ pub fn plan(dir: &Path) -> Option<Plan> {
                             cargo_tools: false,
                             env,
                             workdir: None,
+                            container: None,
                         });
                     }
                     continue;
@@ -518,6 +550,7 @@ pub fn plan(dir: &Path) -> Option<Plan> {
                     run: run.to_string(),
                     python_deps: is_python_install(run),
                     cargo_tools: false,
+                    container: None,
                     env,
                     workdir,
                 });
@@ -534,6 +567,64 @@ pub fn plan(dir: &Path) -> Option<Plan> {
 /// environment: "/tmp/tools/bin/pip install shellcheck-py==0.11.0.1" becomes
 /// "pip install shellcheck-py==0.11.0.1". None when there are none, or when
 /// they depend on GitHub's own values.
+/// A container job's steps as one script, each in its own subshell (as
+/// each GitHub step gets its own shell) and marked, so a failure names its
+/// step. GitHub Actions other than the ones this computer covers are left
+/// out with a note.
+pub fn container_script(steps: &[serde_yaml::Value], provided: &mut usize) -> String {
+    let mut out = String::from("set -e\nexport GITHUB_ENV=/tmp/stowlock-github-env GITHUB_PATH=/tmp/stowlock-github-path GITHUB_OUTPUT=/tmp/stowlock-github-output GITHUB_STEP_SUMMARY=/tmp/stowlock-github-summary\n");
+    for st in steps {
+        if let Some(uses) = st.get("uses").and_then(s) {
+            let base = uses.split('@').next().unwrap_or("").to_ascii_lowercase();
+            if PROVIDED.iter().any(|p| base == *p) {
+                *provided += 1;
+            } else {
+                out.push_str(&format!(
+                    "echo '{CONTAINER_MARK}{} (a GitHub Action: skipped here)'\n",
+                    first_line(uses).replace('\'', "")
+                ));
+            }
+            continue;
+        }
+        let Some(run) = st.get("run").and_then(s) else {
+            continue;
+        };
+        let name = st
+            .get("name")
+            .and_then(s)
+            .map(first_line)
+            .unwrap_or_else(|| first_line(run));
+        out.push_str(&format!(
+            "echo '{CONTAINER_MARK}{}'\n",
+            name.replace('\'', "")
+        ));
+        let cd = st
+            .get("working-directory")
+            .and_then(s)
+            .filter(|w| !w.contains(".."))
+            .map(|w| format!("cd '{}'\n", w.replace('\'', "")))
+            .unwrap_or_default();
+        let mut vars = String::new();
+        for (k, v) in env_of(st) {
+            vars.push_str(&format!("export {k}='{}'\n", v.replace('\'', "'\\''")));
+        }
+        out.push_str(&format!("(\n{vars}{cd}{run}\n)\n"));
+    }
+    out
+}
+
+/// The line a container job prints before each step.
+pub const CONTAINER_MARK: &str = "::stowlock-step:: ";
+
+/// The step a container job's output stopped in.
+pub fn container_step(output: &str) -> Option<String> {
+    output
+        .lines()
+        .rev()
+        .find_map(|l| l.trim().strip_prefix(CONTAINER_MARK.trim_end()))
+        .map(|n| n.trim().to_string())
+}
+
 pub fn pip_lines(run: &str, env: &[(String, String)]) -> Option<String> {
     let mut out = Vec::new();
     for line in run.lines() {
@@ -861,5 +952,50 @@ jobs:
         let arch_steps = p.skipped.iter().filter(|s| s.whole_job).count();
         assert!(arch_steps > 5);
         assert_eq!(p.total(), p.steps.len() + p.skipped.len() - arch_steps);
+    }
+
+    #[test]
+    fn a_container_job_runs_here_when_turned_on() {
+        let d = tempfile::tempdir().unwrap();
+        let wf = d.path().join(".github/workflows");
+        std::fs::create_dir_all(&wf).unwrap();
+        std::fs::write(
+            wf.join("ci.yml"),
+            "on: [push]\njobs:\n  arch:\n    name: Tests (Arch)\n    runs-on: ubuntu-latest\n    container: archlinux:latest\n    env:\n      CARGO_TERM_COLOR: always\n    steps:\n      - uses: actions/checkout@v4\n      - uses: some/action@v1\n      - name: Install\n        run: pacman -Syu --noconfirm rust\n      - name: Test\n        working-directory: app\n        run: cargo test\n",
+        )
+        .unwrap();
+        // Off: listed as GitHub-only.
+        let off = plan_with(d.path(), false).unwrap();
+        assert!(off.steps.is_empty());
+        assert!(off
+            .skipped
+            .iter()
+            .all(|s| s.whole_job && s.why.contains("container")));
+        // On: one step for the whole job, in the same image.
+        let on = plan_with(d.path(), true).unwrap();
+        assert_eq!(on.steps.len(), 1);
+        let st = &on.steps[0];
+        assert_eq!(st.container.as_deref(), Some("archlinux:latest"));
+        assert_eq!(st.job, "Tests (Arch)");
+        assert!(st
+            .env
+            .iter()
+            .any(|(k, v)| k == "CARGO_TERM_COLOR" && v == "always"));
+        assert!(st.run.contains("pacman -Syu --noconfirm rust"));
+        assert!(st.run.contains("cd 'app'\ncargo test"));
+        assert!(st
+            .run
+            .contains("some/action@v1 (a GitHub Action: skipped here)"));
+        // A failure names the step it stopped in.
+        let out =
+            format!("{CONTAINER_MARK}Install\nok\n{CONTAINER_MARK}Test\nerror: test failed\n");
+        assert_eq!(container_step(&out).as_deref(), Some("Test"));
+        // The script itself is valid shell.
+        let o = crate::proc::run(
+            "sh",
+            &["-n", "-c", &st.run],
+            &crate::proc::Opts::default_timeout(),
+        );
+        assert!(o.ok(), "{}", o.combined());
     }
 }

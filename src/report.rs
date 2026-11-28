@@ -122,6 +122,32 @@ fn replace_word(text: &str, needle: &str, with: &str) -> String {
 /// Words that are never redacted: the app's own name.
 const KEEP: [&str; 2] = ["StowLock", "stowlock"];
 
+/// GitHub owners of well-known public projects that tools fetch from.
+const PUBLIC_OWNERS: [&str; 22] = [
+    "rustsec",
+    "rust-lang",
+    "rust-lang-nursery",
+    "EmbarkStudios",
+    "actions",
+    "github",
+    "dtolnay",
+    "Swatinem",
+    "koalaman",
+    "astral-sh",
+    "pypa",
+    "python",
+    "nodejs",
+    "npm",
+    "golang",
+    "docker",
+    "archlinux",
+    "canonical",
+    "microsoft",
+    "jedisct1",
+    "cli",
+    "flathub",
+];
+
 pub fn redact(text: &str, rc: &RedactContext) -> String {
     let mut s = redact_secrets(text);
     // Paths first: workspace → project-relative, then home → ~. (Before the
@@ -183,6 +209,13 @@ pub fn redact(text: &str, rc: &RedactContext) -> String {
     url_owners.sort_by_key(|(o, r)| std::cmp::Reverse(o.len() + r.len()));
     url_owners.dedup();
     for (owner, repo) in &url_owners {
+        // Well-known public projects (the RustSec advisory database, GitHub's
+        // own actions) say nothing about you, and hiding them makes a report
+        // harder to read. Yours are hidden even if listed here.
+        let yours = rc.logins.iter().any(|l| l.eq_ignore_ascii_case(owner));
+        if !yours && PUBLIC_OWNERS.iter().any(|p| p.eq_ignore_ascii_case(owner)) {
+            continue;
+        }
         let is_org = rc.orgs.iter().any(|o| o.eq_ignore_ascii_case(owner));
         let owner_ph = if is_org {
             format!(
@@ -367,6 +400,8 @@ pub struct ReportInput {
     pub problem_lines: Vec<String>,
     pub log_lines: Vec<String>,
     pub panic: Option<String>,
+    /// The other projects in the list and where each is (when included).
+    pub others: Vec<String>,
 }
 
 /// Split "HH:MM:SS LEVEL [stage]   text" into its prefix and text.
@@ -665,6 +700,12 @@ pub fn build_report(input: &ReportInput, rc: &RedactContext) -> String {
             se.owner, se.slug, se.mode, se.channel, if se.tag.is_empty() { "none" } else { &se.tag }, se.stack
         ));
     }
+    if !input.others.is_empty() {
+        s.push_str("\n## Other active projects\n\n");
+        for o in &input.others {
+            s.push_str(&format!("- {o}\n"));
+        }
+    }
     let runs: Vec<crate::logbook::Run> = if input.runs.iter().any(|r| !r.steps.is_empty()) {
         input
             .runs
@@ -674,6 +715,7 @@ pub fn build_report(input: &ReportInput, rc: &RedactContext) -> String {
             .collect()
     } else if !input.steps.is_empty() {
         vec![crate::logbook::Run {
+            project: String::new(),
             label: "Last run".into(),
             started: String::new(),
             steps: input.steps.clone(),
@@ -775,7 +817,14 @@ pub fn build_report(input: &ReportInput, rc: &RedactContext) -> String {
         .iter()
         .skip(1)
         .any(|l| !split_line(l).1.trim().starts_with('['));
-    if !project_tests.is_empty() && latest_check_failed && has_output {
+    // The sandbox stopping a step isn't the project's fault: no prompt.
+    let sandbox = project_tests
+        .iter()
+        .any(|f| f.detail.contains(crate::preflight::SANDBOX_BLOCKED))
+        || last.iter().any(|l| crate::sandbox::blocked(l));
+    if sandbox && latest_check_failed {
+        s.push_str("\n## Note\n\nStowLock's sandbox stopped a step, not the project: there's nothing to fix in the project. Re-check without the sandbox, or push anyway.\n");
+    } else if !project_tests.is_empty() && latest_check_failed && has_output {
         s.push_str("\n## AI fix prompt (for your project)\n\n```text\n");
         let summary = project_tests
             .last()
@@ -1058,6 +1107,7 @@ mod tests {
                 .collect(),
             log_lines: lines,
             panic: None,
+            others: vec![],
         }
     }
 
@@ -1132,6 +1182,7 @@ mod tests {
         let mut i = input_with(lines.clone(), "");
         i.problem_lines = lines.clone();
         i.runs = vec![crate::logbook::Run {
+            project: String::new(),
             label: "Stage sluice".into(),
             started: "12:24".into(),
             steps: vec![Step {
@@ -1183,11 +1234,13 @@ mod tests {
         let mut i = input_with(vec![], "");
         i.runs = vec![
             crate::logbook::Run {
+                project: String::new(),
                 label: "Stage x".into(),
                 started: "11:14".into(),
                 steps: vec![],
             },
             crate::logbook::Run {
+                project: String::new(),
                 label: "Push x".into(),
                 started: "11:15".into(),
                 steps: vec![Step {
@@ -1201,6 +1254,21 @@ mod tests {
         let text = build_report(&i, &rc());
         assert!(!text.contains("No steps recorded"));
         assert!(text.contains("Recent runs (last 1)"));
+    }
+
+    #[test]
+    fn well_known_public_projects_stay_readable() {
+        let raw = "Fetching advisory database from `https://github.com/rustsec/advisory-db.git`\nuses https://github.com/actions/checkout and https://github.com/Matt-B-007/sluice.git";
+        let out = redact(raw, &rc());
+        assert!(
+            out.contains("https://github.com/rustsec/advisory-db.git"),
+            "{out}"
+        );
+        assert!(out.contains("actions/checkout"), "{out}");
+        assert!(
+            !out.contains("Matt-B-007") && !out.contains("sluice"),
+            "{out}"
+        );
     }
 
     #[test]

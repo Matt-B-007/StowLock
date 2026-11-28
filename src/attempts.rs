@@ -173,6 +173,52 @@ pub fn delete(a: &Attempt, trash: impl Fn(&Path) -> Res<String>) -> Res<String> 
     }
 }
 
+/// How many saved attempts to keep for each project.
+pub const KEEP_PER_PROJECT: usize = 3;
+
+/// The attempts the clean-up rules would remove: everything for a project
+/// pushed since (`pushed`: project and push time, YYYY-MM-DD-HHMMSS), all
+/// but the newest few per project, and any older than `max_days` (0 = no
+/// age limit). `now` is YYYY-MM-DD-HHMMSS too.
+pub fn to_clean(
+    all: &[Attempt],
+    pushed: &[(String, String)],
+    max_days: u32,
+    now: &str,
+) -> Vec<Attempt> {
+    let cutoff = (max_days > 0).then(|| stamp_days_before(now, max_days));
+    let mut per: std::collections::HashMap<String, usize> = Default::default();
+    let mut out = Vec::new();
+    // `all` is newest first.
+    for a in all {
+        let key = a.project.to_ascii_lowercase();
+        let n = per.entry(key.clone()).or_default();
+        *n += 1;
+        let superseded = pushed
+            .iter()
+            .any(|(p, at)| p.eq_ignore_ascii_case(&a.project) && at.as_str() > a.when.as_str());
+        let too_many = *n > KEEP_PER_PROJECT;
+        let too_old = cutoff.as_deref().is_some_and(|c| a.when.as_str() < c);
+        if superseded || too_many || too_old {
+            out.push(a.clone());
+        }
+    }
+    out
+}
+
+/// The YYYY-MM-DD-HHMMSS stamp `days` before `now`.
+fn stamp_days_before(now: &str, days: u32) -> String {
+    let parse = |s: &str| -> Option<chrono::NaiveDateTime> {
+        chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d-%H%M%S").ok()
+    };
+    match parse(now) {
+        Some(t) => (t - chrono::Duration::days(days as i64))
+            .format("%Y-%m-%d-%H%M%S")
+            .to_string(),
+        None => String::new(),
+    }
+}
+
 /// The newest saved attempt is identical to the one before it (the same zip
 /// staged again): drop the new copy, so retries don't pile up. True if dropped.
 pub fn drop_if_duplicate(dir: &Path) -> bool {
@@ -312,5 +358,41 @@ mod tests {
         })
         .unwrap();
         assert!(bin.exists() && list(ws).is_empty());
+    }
+
+    #[test]
+    fn saved_attempts_are_cleaned_up_by_the_rules() {
+        let a = |p: &str, when: &str| Attempt {
+            project: p.into(),
+            when: when.into(),
+            kept: Kept::Folder {
+                path: PathBuf::from(format!("/x/{p}-{when}")),
+            },
+        };
+        // Newest first, as list() gives them.
+        let all = vec![
+            a("gimbot", "2026-11-28-070000"),
+            a("gimbot", "2026-11-27-070000"),
+            a("gimbot", "2026-11-26-070000"),
+            a("gimbot", "2026-11-25-070000"),
+            a("sluice", "2026-11-20-070000"),
+            a("old-app", "2026-09-01-070000"),
+        ];
+        let pushed = vec![("Sluice".to_string(), "2026-11-21-090000".to_string())];
+        let gone = to_clean(&all, &pushed, 30, "2026-11-28-080000");
+        let names: Vec<String> = gone
+            .iter()
+            .map(|g| format!("{} {}", g.project, g.when))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "gimbot 2026-11-25-070000",  // more than 3 for gimbot
+                "sluice 2026-11-20-070000",  // a newer version was pushed
+                "old-app 2026-09-01-070000", // older than 30 days
+            ]
+        );
+        // 0 days keeps old ones (the per-project limit still applies).
+        assert_eq!(to_clean(&all, &[], 0, "2026-11-28-080000").len(), 1);
     }
 }

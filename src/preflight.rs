@@ -69,6 +69,13 @@ pub struct TestEnv<'a> {
     pub offline: bool,
     /// Run only these workflow jobs (empty = all): "Re-check this job".
     pub only_jobs: Vec<String>,
+    /// Run jobs that use a container here, with podman.
+    pub containers: bool,
+}
+
+/// Can container jobs run here (podman installed)?
+pub fn containers_available() -> bool {
+    proc::which("podman").is_some()
 }
 
 /// The workflow jobs that failed, from a result's step list ("Failed: [test] Tests").
@@ -90,6 +97,8 @@ pub fn failed_jobs(tail: &str) -> Vec<String> {
 pub const MACHINE_SPECIFIC: &str = "looks specific to this computer";
 /// Added to a test summary when the failures look like a font difference.
 pub const FONT_SPECIFIC: &str = "looks like a font difference";
+/// Added when StowLock's sandbox, not the project, stopped a step.
+pub const SANDBOX_BLOCKED: &str = "StowLock's sandbox stopped it";
 
 /// A font GitHub's Ubuntu machine also has: DejaVu Sans, Serif and Mono
 /// (fonts-dejavu-core), Liberation (fonts-liberation) and Noto Color Emoji
@@ -166,11 +175,21 @@ fn github_fonts_conf(dir: &Path, env: &TestEnv, system_fonts: &Path) -> Option<P
 
 /// Does the failure look like text or layout that depends on the font?
 fn font_related(output: &str) -> bool {
-    regex::Regex::new(
+    let re = regex::Regex::new(
         r"(?i)(text cut off|\bcut off\b|doesn't fit|does not fit|not enough (room|space)|\bglyph|\belided\b|font (not found|missing|fallback))",
     )
-    .unwrap()
-    .is_match(output)
+    .unwrap();
+    // Only what went wrong counts: a passing test's name ("every_glyph_is_in
+    // _the_fonts ... ok") says nothing about the failure.
+    output.lines().any(|l| {
+        let t = l.trim();
+        let passed = t.ends_with("... ok")
+            || t.ends_with(" PASSED")
+            || t.starts_with("PASSED")
+            || t.starts_with("ok ")
+            || t.starts_with('\u{2713}');
+        !passed && re.is_match(t)
+    })
 }
 
 /// The names of failed tests (cargo, pytest, go, jest), shortest form,
@@ -334,6 +353,41 @@ fn run_step_labelled(
     o
 }
 
+/// What in ~/.cargo a check may never change: its programs and settings.
+const CARGO_LOCKED: [&str; 6] = ["bin", "env", "env.fish", "env.nu", "config", "config.toml"];
+
+/// cargo's settings files that didn't exist before the checks are removed
+/// after them: a check mustn't leave settings behind (a `rustc-wrapper`
+/// would run with every later build).
+struct CargoSettingsGuard(Vec<PathBuf>);
+
+impl CargoSettingsGuard {
+    fn new(env: &TestEnv) -> Option<Self> {
+        if !sandboxed(env) {
+            return None;
+        }
+        let cargo_home = std::env::var_os("CARGO_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| crate::util::home_dir().join(".cargo"));
+        let missing = ["config", "config.toml"]
+            .iter()
+            .map(|f| cargo_home.join(f))
+            .filter(|p| !p.exists())
+            .collect();
+        Some(Self(missing))
+    }
+}
+
+impl Drop for CargoSettingsGuard {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            if p.is_file() {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+}
+
 /// Will steps run in the sandbox?
 fn sandboxed(env: &TestEnv) -> bool {
     env.sandbox && env.clean_home && env.build_cache.is_some() && crate::sandbox::available()
@@ -376,20 +430,17 @@ fn sandbox_for(env: &TestEnv, extra: &[(String, String)]) -> Option<crate::sandb
     let gopath = var("GOPATH", home.join("go"));
     let tmp = cache.join("stowlock-tmp");
     std::fs::create_dir_all(&tmp).ok()?;
-    // Download caches only. The tools themselves (~/.cargo/bin, rustup's
-    // toolchains, cargo's settings) are read-only, so a check can't swap a
-    // program you run later.
-    for d in ["registry", "git"] {
-        let _ = std::fs::create_dir_all(cargo_home.join(d));
-    }
+    // ~/.cargo can be written (download caches, cargo audit's and cargo
+    // deny's advisory databases and their lock files), but the programs in
+    // ~/.cargo/bin and cargo's settings stay read-only, so a check can't swap
+    // a program you run later. Rustup's toolchains are read-only too.
     let mut writable = vec![
         cache.clone(),
         cache
             .parent()
             .map(|p| p.join("stowlock-tools"))
             .unwrap_or_else(|| cache.join("stowlock-tools")),
-        cargo_home.join("registry"),
-        cargo_home.join("git"),
+        cargo_home.clone(),
         var("PIP_CACHE_DIR", home.join(".cache/pip")),
         var("npm_config_cache", home.join(".npm/_cacache")),
         gopath.join("pkg"),
@@ -429,6 +480,7 @@ fn sandbox_for(env: &TestEnv, extra: &[(String, String)]) -> Option<crate::sandb
         home,
         writable,
         readable,
+        locked: CARGO_LOCKED.iter().map(|f| cargo_home.join(f)).collect(),
         // A crates.io login stays private even though ~/.cargo is shared.
         hidden_files: vec![
             cargo_home.join("credentials.toml"),
@@ -692,11 +744,12 @@ fn missing_command(output: &str) -> Option<String> {
 
 /// How to get a missing tool on CachyOS / Arch.
 fn install_hint(tool: &str) -> String {
-    const PY: [&str; 8] = [
-        "pytest", "ruff", "black", "mypy", "flake8", "pylint", "tox", "isort",
-    ];
-    if PY.contains(&tool) {
-        format!("sudo pacman -S python-{tool}")
+    // Python and Node tools go into StowLock's own tools folder (one click,
+    // no password, nothing system-wide); the rest come from pacman.
+    if let Some(pkg) = crate::tools::python_tool(tool) {
+        format!("pip install {pkg}")
+    } else if let Some(pkg) = crate::tools::node_tool(tool) {
+        format!("npm install -g {pkg}")
     } else {
         format!("sudo pacman -S {tool}")
     }
@@ -765,6 +818,102 @@ struct StepFailure {
 }
 
 /// Run the project's GitHub workflow steps here, as GitHub would.
+/// Run a container job here with podman, as GitHub would: the project at
+/// /github/workspace, the job's steps as one script. The image is downloaded
+/// the first time (it can be large), with its progress shown live. Rootless
+/// podman: files the job writes belong to you, not root.
+fn run_in_container(
+    dir: &Path,
+    image: &str,
+    script: &str,
+    job_env: &[(String, String)],
+    env: &TestEnv,
+    label: &str,
+) -> proc::Output {
+    let opts = |secs: u64| {
+        let mut o = proc::Opts::in_dir(dir).with_timeout(secs);
+        o.cancel = Some(env.cancel.clone());
+        o.live = true;
+        o
+    };
+    let have = proc::run("podman", &["image", "exists", image], &opts(30));
+    if !have.ok() {
+        proc::set_live_label(&format!(
+            "{label} · downloading the {image} image (first time only)"
+        ));
+        env.log.info(
+            "tests",
+            &format!("Downloading the {image} container image (first time only; it can take a few minutes)"),
+        );
+        let pull = proc::run("podman", &["pull", image], &opts(3600));
+        env.log.command("tests", &pull);
+        if !pull.ok() {
+            return pull;
+        }
+    }
+    proc::set_live_label(label);
+    // The script lives beside the build cache, read-only inside.
+    let scripts = env
+        .build_cache
+        .clone()
+        .unwrap_or_else(|| std::env::temp_dir().join("stowlock"))
+        .join("stowlock-container");
+    let _ = std::fs::create_dir_all(&scripts);
+    let file = scripts.join("job.sh");
+    if std::fs::write(&file, script).is_err() {
+        return proc::run(
+            "sh",
+            &[
+                "-c",
+                "echo \"StowLock couldn't write the container job's script\" >&2; exit 1",
+            ],
+            &proc::Opts::default_timeout(),
+        );
+    }
+    let ws = format!("{}:/github/workspace", dir.display());
+    let sc = format!("{}:/stowlock:ro", scripts.display());
+    let mut args: Vec<String> = vec![
+        "run".into(),
+        "--rm".into(),
+        "--security-opt".into(),
+        "label=disable".into(),
+        "-v".into(),
+        ws,
+        "-v".into(),
+        sc,
+        "-w".into(),
+        "/github/workspace".into(),
+    ];
+    // ./target points at the build cache: the same path inside.
+    if let Some(c) = &env.build_cache {
+        args.extend(["-v".into(), format!("{0}:{0}", c.display())]);
+    }
+    if env.offline {
+        args.extend(["--network".into(), "none".into()]);
+    }
+    for (k, v) in [
+        ("CI", "true"),
+        ("GITHUB_ACTIONS", "true"),
+        ("GITHUB_WORKSPACE", "/github/workspace"),
+        ("HOME", "/github/home"),
+    ] {
+        args.extend(["-e".into(), format!("{k}={v}")]);
+    }
+    for (k, v) in job_env {
+        args.extend(["-e".into(), format!("{k}={v}")]);
+    }
+    args.push(image.into());
+    args.extend([
+        "sh".into(),
+        "-c".into(),
+        "mkdir -p /github/home; if command -v bash >/dev/null 2>&1; then exec bash -e /stowlock/job.sh; else exec sh -e /stowlock/job.sh; fi".into(),
+    ]);
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    let o = proc::run("podman", &a, &opts(env.timeout_secs.max(3600)));
+    env.log.command_as("tests", label, &o);
+    o
+}
+
 fn run_plan(dir: &Path, plan: &crate::workflows::Plan, env: &TestEnv) -> TestResult {
     let start = Instant::now();
     // What the earlier steps did, one line each; the failing step in full.
@@ -926,16 +1075,26 @@ fn run_plan(dir: &Path, plan: &crate::workflows::Plan, env: &TestEnv) -> TestRes
             .collect::<Vec<_>>()
             .join(":");
         step_env.push(("PATH".into(), path));
-        let o = run_step_labelled(
-            &wd,
-            "bash",
-            &["-e", "-o", "pipefail", "-c", &cmd],
-            env,
-            &step_env,
-            &session_vars,
-            Some(&label),
-            timeout,
-        );
+        let o = match &step.container {
+            Some(image) => run_in_container(dir, image, &step.run, &step.env, env, &label),
+            None => run_step_labelled(
+                &wd,
+                "bash",
+                &["-e", "-o", "pipefail", "-c", &cmd],
+                env,
+                &step_env,
+                &session_vars,
+                Some(&label),
+                timeout,
+            ),
+        };
+        // A container job names the step it stopped in.
+        let label = match (&step.container, o.ok()) {
+            (Some(_), false) => crate::workflows::container_step(&o.combined())
+                .map(|s| format!("[{}] {s}", step.job))
+                .unwrap_or(label),
+            _ => label,
+        };
         let out = crate::util::strip_ansi(&o.combined());
         let block = format!("$ {label}\n{out}\n");
         transcript.push_str(&block);
@@ -1082,7 +1241,7 @@ fn run_plan(dir: &Path, plan: &crate::workflows::Plan, env: &TestEnv) -> TestRes
             result_summary(&block).is_some_and(|c| some_passed(&c)) || real_failure(&block);
         let blocked = env.sandbox && env.clean_home && crate::sandbox::blocked(&block);
         let hint = if blocked {
-            Some("The sandbox may have stopped this: the step tried to write outside the project and StowLock's build folders, which checks can't do (GitHub's machine allows it). If the project really needs that, turn off Settings → Checks → Sandbox, or change the step to write inside the project.".to_string())
+            Some("StowLock's sandbox stopped this step, not your project: it tried to write somewhere the sandbox keeps read-only. GitHub's machine allows it, so it will most likely pass there. Re-check without the sandbox to be sure, or push anyway.".to_string())
         } else if fonts {
             Some("This looks like a font difference. StowLock ran it with only the fonts GitHub's machine has (DejaVu, Liberation and emoji), so it would fail on GitHub too. The project should bundle its fonts and load them at startup, and let text that might not fit shorten with a tooltip. Copy for AI asks for that.".to_string())
         } else if machine {
@@ -1095,7 +1254,9 @@ fn run_plan(dir: &Path, plan: &crate::workflows::Plan, env: &TestEnv) -> TestRes
                 )
             })
         };
-        let note = if fonts {
+        let note = if blocked {
+            format!(" · {SANDBOX_BLOCKED}")
+        } else if fonts {
             format!(" · {FONT_SPECIFIC}")
         } else if machine {
             format!(" · {MACHINE_SPECIFIC}")
@@ -1236,6 +1397,7 @@ fn run_with_act(dir: &Path, env: &TestEnv) -> Option<TestResult> {
         sandbox: false,
         offline: false,
         only_jobs: Vec::new(),
+        containers: false,
     };
     let o = run_step(dir, "act", &["push", "--rm"], &long);
     let transcript = format!("$ act push --rm\n{}\n", o.combined());
@@ -1283,11 +1445,13 @@ pub fn run_tests(dir: &Path, stack: Stack, env: &TestEnv) -> TestResult {
         sandbox: env.sandbox,
         offline: env.offline,
         only_jobs: env.only_jobs.clone(),
+        containers: env.containers,
     };
     let _link = local
         .build_cache
         .as_ref()
         .and_then(|c| TargetLink::make(dir, c));
+    let _settings = CargoSettingsGuard::new(&local);
     run_tests_inner(dir, stack, &local)
 }
 
@@ -1365,7 +1529,7 @@ fn run_tests_inner(dir: &Path, stack: Stack, env: &TestEnv) -> TestResult {
         }
     }
     if env.match_github {
-        let plan = crate::workflows::plan(dir);
+        let plan = crate::workflows::plan_with(dir, env.containers && containers_available());
         if let Some(plan) = &plan {
             if !plan.steps.is_empty() {
                 return run_plan(dir, plan, env);
@@ -1383,6 +1547,7 @@ fn run_tests_inner(dir: &Path, stack: Stack, env: &TestEnv) -> TestResult {
                 cargo_tools: false,
                 env: Vec::new(),
                 workdir: None,
+                container: None,
             });
             return run_plan(dir, &p, env);
         }
@@ -1565,6 +1730,7 @@ mod tests {
             sandbox: false,
             offline: false,
             only_jobs: Vec::new(),
+            containers: false,
         }
     }
 
@@ -1753,7 +1919,9 @@ mod tests {
             "{}",
             r.summary
         );
-        assert!(install_hint("pytest").contains("sudo pacman -S python-pytest"));
+        assert_eq!(install_hint("pytest"), "pip install pytest");
+        assert_eq!(install_hint("tsc"), "npm install -g typescript");
+        assert_eq!(install_hint("jq"), "sudo pacman -S jq");
     }
 
     #[test]
@@ -1808,6 +1976,13 @@ mod tests {
         ));
         assert!(!font_related("FAILED: self-test: the program wasn't built"));
         assert!(!font_related("test fonts::loads_bundled_inter ... ok"));
+        // A passing test with "glyph" in its name isn't a font failure.
+        assert!(!font_related(
+            "test ui::tests::every_glyph_is_in_the_fonts ... ok\ntest app::x ... FAILED\npanicked at src/app/ui_tests.rs:545:5"
+        ));
+        assert!(font_related(
+            "test ui::tests::label_fits ... FAILED\nthe text doesn't fit"
+        ));
         assert!(!font_related("warning: integer overflow"));
     }
 
@@ -2522,11 +2697,60 @@ mod tests {
         let cargo = std::env::var_os("CARGO_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".cargo"));
-        assert!(!sb.writable.contains(&cargo), "~/.cargo is writable");
+        // ~/.cargo can be written (cargo audit's database and lock file),
+        // but its programs and settings are locked.
+        assert!(sb.writable.contains(&cargo));
         assert!(!sb.writable.iter().any(|w| w.ends_with("bin")));
-        assert!(sb.writable.contains(&cargo.join("registry")));
-        assert!(sb.readable.contains(&cargo));
+        assert!(sb.locked.contains(&cargo.join("bin")));
+        assert!(sb.locked.contains(&cargo.join("config.toml")));
         assert!(!sb.writable.iter().any(|w| w.ends_with(".rustup")));
+    }
+
+    #[test]
+    fn cargo_audit_can_keep_its_database_but_not_change_tools() {
+        if !crate::sandbox::available() {
+            return;
+        }
+        let log = Logger::new(None);
+        let d = tempfile::tempdir().unwrap();
+        // A pretend ~/.cargo, so the real one is never touched.
+        let cargo = d.path().join("cargo-home");
+        std::fs::create_dir_all(cargo.join("bin")).unwrap();
+        std::fs::write(cargo.join("bin/tool"), "real").unwrap();
+        let project = d.path().join("p");
+        std::fs::create_dir_all(&project).unwrap();
+        let mut e = env(&log);
+        e.sandbox = true;
+        e.build_cache = Some(d.path().join("builds").join("p"));
+        let extra = vec![("CARGO_HOME".to_string(), cargo.display().to_string())];
+        let sb = sandbox_for(&e, &extra).expect("a sandbox");
+        // What cargo audit does: a database folder and a lock file beside it.
+        let script = format!(
+            "mkdir -p {c}/advisory-db && echo db > {c}/advisory-db/x && : > {c}/advisory-db.lock && echo ok; echo swapped > {c}/bin/tool 2>/dev/null || echo locked",
+            c = cargo.display()
+        );
+        let a = sb.wrap(&project, "sh", &["-c", &script]);
+        let args: Vec<&str> = a.iter().map(String::as_str).collect();
+        let o = proc::run("bwrap", &args, &proc::Opts::default_timeout());
+        assert!(o.stdout.contains("ok"), "{}", o.combined());
+        assert!(o.stdout.contains("locked"), "{}", o.combined());
+        assert!(cargo.join("advisory-db.lock").exists());
+        assert_eq!(
+            std::fs::read_to_string(cargo.join("bin/tool")).unwrap(),
+            "real"
+        );
+    }
+
+    #[test]
+    fn a_sandbox_refusal_is_recognised() {
+        for msg in [
+            "error: couldn't fetch advisory database: failed to obtain lock file\n  -> attempted to take an exclusive lock on a read-only path",
+            "touch: cannot touch '/x': Read-only file system",
+            "Error: EROFS: read-only file system, open '/a'",
+        ] {
+            assert!(crate::sandbox::blocked(msg), "{msg}");
+        }
+        assert!(!crate::sandbox::blocked("test result: FAILED. 1 failed"));
     }
 
     #[test]
@@ -2555,5 +2779,41 @@ mod tests {
         assert!(!dir.join("target").exists());
         let exclude = std::fs::read_to_string(dir.join(".git/info/exclude")).unwrap_or_default();
         assert!(!exclude.contains("/target"), "left behind: {exclude}");
+    }
+
+    #[test]
+    fn a_container_job_runs_with_podman() {
+        // Only where podman and a local test image are set up (not on GitHub).
+        let image = "localhost/stowlock-test:latest";
+        if !containers_available()
+            || !proc::run(
+                "podman",
+                &["image", "exists", image],
+                &proc::Opts::default_timeout(),
+            )
+            .ok()
+        {
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let wf = d.path().join(".github/workflows");
+        std::fs::create_dir_all(&wf).unwrap();
+        std::fs::write(
+            wf.join("ci.yml"),
+            format!("on: [push]\njobs:\n  box:\n    runs-on: ubuntu-latest\n    container: {image}\n    steps:\n      - uses: actions/checkout@v4\n      - name: Hello\n        run: echo hello from the box > made-inside.txt\n      - name: Breaks\n        run: echo about to fail; false\n"),
+        )
+        .unwrap();
+        let log = Logger::new(None);
+        let mut e = env(&log);
+        e.containers = true;
+        let r = run_tests(d.path(), Stack::Other, &e);
+        assert_eq!(r.status, TestStatus::Failed, "{}", r.tail);
+        assert!(r.tail.contains("Failed: [box] Breaks"), "{}", r.tail);
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("made-inside.txt"))
+                .unwrap()
+                .trim(),
+            "hello from the box"
+        );
     }
 }
