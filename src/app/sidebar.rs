@@ -351,6 +351,23 @@ impl App {
         self.jump_here(ui, "Appearance");
         ui::card(ui, |ui| {
             ui::section_title(ui, "APPEARANCE");
+            // Only matters on a Wayland desktop that has XWayland as well.
+            let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some()
+                && std::env::var_os("DISPLAY").is_some();
+            if wayland {
+                ui::switch(
+                    ui,
+                    &mut self.config.use_xwayland,
+                    "Open the window through XWayland, so zips can be dropped on it",
+                )
+                .on_hover_text("Native Wayland can't receive dropped files yet. Takes effect the next time StowLock starts.");
+                ui.add(egui::Label::new(ui::muted(if self.config.use_xwayland {
+                    "Takes effect the next time StowLock starts. If text looks soft with display scaling, turn on KDE's System Settings › Display & Monitor › Legacy applications (X11): \"Apply scaling themselves\"."
+                } else {
+                    "Native Wayland: sharp at any scaling, but dropping zips won't work (Ctrl+V, Choose a .zip and Downloads still do). Takes effect the next time StowLock starts."
+                }).size(12.5)).wrap());
+                ui.add_space(4.0);
+            }
             let sel = match self.config.theme.as_str() {
                 "light" => 1,
                 "dark" => 2,

@@ -225,6 +225,20 @@ fn unknown_option(args: &[String]) -> Option<&String> {
         .find(|a| a.starts_with('-') && a.len() > 1 && !OPTIONS.contains(&a.as_str()))
 }
 
+/// Open the window through XWayland? Only on a Wayland desktop that also
+/// has XWayland (DISPLAY set), and only when the setting is on.
+fn window_via_xwayland(setting: bool) -> bool {
+    xwayland_choice(
+        setting,
+        std::env::var_os("WAYLAND_DISPLAY").is_some(),
+        std::env::var_os("DISPLAY").is_some(),
+    )
+}
+
+fn xwayland_choice(setting: bool, wayland: bool, x11: bool) -> bool {
+    setting && wayland && x11
+}
+
 /// Why the window can't open, in plain words.
 fn window_problem(error: &str) -> String {
     let no_display =
@@ -457,7 +471,17 @@ fn main() {
         width: 128,
         height: 128,
     };
+    // Wayland can't hand a dropped file to the window yet (winit 0.30), so on
+    // a Wayland desktop the window opens through XWayland unless you've
+    // chosen native Wayland in Settings.
+    let x11 = window_via_xwayland(config.use_xwayland);
     let options = eframe::NativeOptions {
+        event_loop_builder: x11.then(|| -> eframe::EventLoopBuilderHook {
+            Box::new(|b| {
+                use winit::platform::x11::EventLoopBuilderExtX11;
+                b.with_x11();
+            })
+        }),
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("StowLock")
             .with_app_id("stowlock")
@@ -482,6 +506,23 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_uses_xwayland_only_on_wayland_with_xwayland() {
+        assert!(
+            xwayland_choice(true, true, true),
+            "Wayland desktop with XWayland"
+        );
+        assert!(!xwayland_choice(false, true, true), "native Wayland chosen");
+        assert!(
+            !xwayland_choice(true, true, false),
+            "no XWayland: stay on Wayland"
+        );
+        assert!(
+            !xwayland_choice(true, false, true),
+            "already an X11 desktop"
+        );
+    }
 
     #[test]
     fn a_mistyped_option_is_named() {

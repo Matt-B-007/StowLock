@@ -79,6 +79,26 @@ impl App {
         self.jump_here(ui, "Folders & defaults");
         ui::card(ui, |ui| {
             ui::section_title(ui, "FOLDERS & DEFAULTS");
+            ui::switch(
+                ui,
+                &mut self.config.watch_downloads,
+                "Offer new project zips that land in a folder",
+            );
+            if self.config.watch_downloads {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Folder");
+                    ui::named(
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.config.watch_folder)
+                                .hint_text("~/Downloads")
+                                .desired_width(260.0),
+                        ),
+                        "Folder to watch for new zips",
+                    );
+                    ui.label(ui::muted("Empty: your Downloads folder").size(12.5));
+                });
+            }
+            ui.add_space(4.0);
             egui::Grid::new("general")
                 .max_col_width((ui.available_width() - 130.0).max(160.0))
                 .num_columns(2)

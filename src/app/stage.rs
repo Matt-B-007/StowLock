@@ -4,6 +4,7 @@ use super::*;
 
 impl App {
     pub(super) fn banners(&mut self, ui: &mut egui::Ui) {
+        self.downloads_banner(ui);
         // Setup and install reminders belong to Stage, where work starts;
         // Settings has its own account panel. Updates and crashes show anywhere.
         let home = self.tab == Tab::Stage;
@@ -624,6 +625,12 @@ impl App {
                     ui.label(ui::muted("StowLock works out which project it belongs to from its name and version.").size(13.0));
                     ui.add_space(8.0);
                     pick |= ui::primary_glow(ui, "Choose a .zip…  Ctrl+O", self.busy.is_none()).clicked();
+                    ui.add_space(6.0);
+                    // Other ways in, for when dragging isn't handy.
+                    ui.label(ui::muted("Or copy a zip in your file manager and press Ctrl+V here, or right-click it in Dolphin › Open With › StowLock.").size(12.5));
+                    if self.config.watch_downloads {
+                        ui.label(ui::muted("New zips in your Downloads folder are offered at the top.").size(12.5));
+                    }
                 });
             });
         if pick {

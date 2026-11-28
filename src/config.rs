@@ -149,6 +149,13 @@ pub struct Config {
     /// Run workflow jobs that use a container (Arch, Fedora…) here, with
     /// podman or docker, instead of leaving them to GitHub.
     pub container_jobs: bool,
+    /// On a Wayland desktop, open the window through XWayland (dropping
+    /// files works there; native Wayland can't receive them yet).
+    pub use_xwayland: bool,
+    /// Offer new project zips that land in the watched folder.
+    pub watch_downloads: bool,
+    /// The folder to watch ("" = your Downloads folder).
+    pub watch_folder: String,
 }
 
 impl Default for Config {
@@ -188,6 +195,9 @@ impl Default for Config {
             checks_at_once: 1,
             ready_popup: true,
             container_jobs: false,
+            use_xwayland: true,
+            watch_downloads: true,
+            watch_folder: String::new(),
         }
     }
 }

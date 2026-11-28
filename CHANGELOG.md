@@ -4,6 +4,16 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.4.0-beta.2] - 2026-11-28
+
+### Fixed
+- **Dropping a zip on the window didn't work on Wayland desktops** (KDE on CachyOS, for one): the window library StowLock uses can't receive dropped files on Wayland yet. On a Wayland desktop the window now opens through XWayland, where dropping works. To switch back to native Wayland, go to Settings › Appearance; it's sharper with display scaling, but dropping won't work there. If text looks soft with scaling, KDE's "Legacy applications (X11): Apply scaling themselves" option fixes it.
+
+### New
+- **Paste a zip:** copy one or more zips in your file manager, then press Ctrl+V in StowLock. Each one gets its own row.
+- **New zips in your Downloads folder are offered** at the top of the window, with Load and Not now. StowLock waits until a download has finished. Settings › Folders & defaults turns this off or picks another folder.
+- Stage lists the ways to get a zip in: drop it, Choose a .zip, Ctrl+V, or Dolphin's right-click › Open With › StowLock.
+
 ## [0.4.0-beta.1] - 2026-11-28
 
 Several projects at once, container jobs, and fixes from your reports.

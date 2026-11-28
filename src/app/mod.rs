@@ -39,6 +39,7 @@ mod bug_report;
 mod handle;
 mod health_ui;
 mod help;
+mod intake_ui;
 mod jobs;
 mod projects;
 mod report_ui;
@@ -396,6 +397,8 @@ pub struct App {
     ready_dont_show: bool,
     /// The log drawer shows every project's lines, not just this one's.
     log_all: bool,
+    /// New zips in your Downloads folder.
+    watcher: intake_ui::Watcher,
     /// Restart into the installed update once no work is running.
     restart_when_idle: Option<PathBuf>,
     /// What the taskbar shows now (sent again only when it changes).
@@ -560,6 +563,7 @@ impl App {
             ready_dont_show: false,
             log_all: false,
             restart_when_idle: None,
+            watcher: Default::default(),
             taskbar: String::new(),
             saved_config: config.clone(),
             config,
@@ -898,6 +902,12 @@ impl eframe::App for App {
                 .unwrap_or(false)
         }) {
             self.load_zip(z);
+        }
+        // Pasted zips, and new ones in Downloads.
+        self.paste_zips(ctx);
+        self.watch_downloads();
+        if self.config.watch_downloads {
+            ctx.request_repaint_after(Duration::from_secs(3));
         }
         let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
         if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::O)) {
