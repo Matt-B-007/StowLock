@@ -1223,7 +1223,11 @@ impl App {
                             ui::named(r.response.clone(), "Existing repository");
                             opened = r.inner.is_some();
                             reload = ui
-                                .add_enabled(!loading, egui::Button::new(ui::icon::REFRESH).small())
+                                .add_enabled(
+                                    !loading,
+                                    egui::Button::new(ui::icon::REFRESH)
+                                        .min_size(egui::vec2(36.0, 36.0)),
+                                )
                                 .on_hover_text("Reload your repos from GitHub")
                                 .clicked();
                         });

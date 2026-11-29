@@ -4,6 +4,27 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.4.0-beta.5] - 2026-11-29
+
+### New
+- **Push several projects at once.** When two or more projects are ready, the ready pop-up's main button is **Review all**. It opens one page with a row for each project and a tick box on each, then one **Push N projects** button (Ctrl+Enter does the same). The Overview has **Push all ready** too, and so does the command palette.
+  - The pushes run one after another, and each row shows how its push went: waiting, pushing, pushed with a link, or the reason it didn't push. One that fails doesn't stop the rest.
+  - The same rules as the single review page apply: a project with a blocker can't be ticked, and a new public repo or an older version starts unticked and needs its own tick. The button waits half a second after the page opens, so a double-click can't push.
+  - Each row keeps a **Review** button for when you want to change one project first.
+- **A new logo without the dark tile.** The lock fills the square, so it's easier to recognise in the taskbar, and the gap under the lid and the keyhole are see-through, so it sits on any panel colour. The window icon, the sidebar and the app-menu icon all use it.
+
+### Fixed
+- **In Settings, Privacy, Help and About couldn't be reached from the list.** The page couldn't scroll far enough to bring them to the top, so clicking them did nothing you could see. Now any section comes to the top, and the one you clicked stays highlighted until you scroll.
+- The sidebar now shows when you're on Everything going on: the link is green like other links, and it's highlighted while you're there instead of Stage.
+
+### Tidied
+- Overview cards lead with the next step: **Stage & check** for a project not checked yet, **Review & push…** for one that's ready, **See what failed** for one that failed.
+- "Add zips…" on the Overview is now **Add another zip…**, as everywhere else.
+- In Settings, a setting with no line under its name sits level with its control (Theme beside its three-way switch).
+- The Bug report's tick boxes sit closer together.
+- The refresh button beside "Existing…" on the Route card matches the other buttons.
+- Removed two screenshots nothing used (`settings-light.png`, `projects-light.png`).
+
 ## [0.4.0-beta.4] - 2026-11-29
 
 A tidy-up of every screen, so StowLock looks like one app, plus a fix that stops a blocked push going ahead.

@@ -681,6 +681,68 @@ fn several_projects_at_once() {
     steps(&mut h, 2);
     assert_eq!(h.state().slot_views().len(), 2);
     assert_eq!(h.state().slot_count(), h.state().slot_views().len());
+
+    // Both ready: the pop-up's main button reviews them together, even when
+    // only one is new in the pop-up (Later was said to the other).
+    let ids: Vec<u64> = h.state().slot_views().iter().map(|v| v.id).collect();
+    h.state_mut().ready = vec![ids[1]];
+    steps(&mut h, 3);
+    assert!(h.query_by_label_contains("Review all and push").is_some());
+    // One with a blocker can't be ticked, and isn't counted.
+    let slow_id = ids[0];
+    h.state_mut()
+        .with_slot(slow_id, |a| a.session.tag = "not a version".into());
+    click_button(&mut h, "Review all and push");
+    assert_eq!(h.state().tab, Tab::PushAll);
+    assert_eq!(h.state().batch.rows.len(), 2);
+    let blocked = h
+        .state()
+        .batch
+        .rows
+        .iter()
+        .find(|r| r.slug == "slow-one")
+        .unwrap()
+        .clone();
+    assert!(
+        blocked.blocker.is_some() && !blocked.will_push(),
+        "{blocked:?}"
+    );
+    assert!(h.query_by_label_contains("Push 1 project").is_some());
+    // Back, unblock it, and open the page again (from the command palette's
+    // command): both now.
+    h.key_press(egui::Key::Escape);
+    steps(&mut h, 2);
+    assert_eq!(h.state().tab, Tab::Stage);
+    h.state_mut()
+        .with_slot(slow_id, |a| a.session.tag = "v1.0.0".into());
+    h.state_mut().run_cmd(help::Cmd::PushAll);
+    steps(&mut h, 2);
+    assert!(h.state().batch.rows.iter().all(|r| r.will_push()));
+    // The button waits half a second after the page opens.
+    h.state_mut().batch.opened = Some(Instant::now() - Duration::from_secs(1));
+    steps(&mut h, 2);
+    click_button(&mut h, "Push 2 projects");
+    wait_until(&mut h, "both pushed", |a| {
+        a.batch.finished() && !a.batch.running
+    });
+    for r in &h.state().batch.rows {
+        assert!(
+            matches!(r.state, Some(push_all::RowState::Done(_))),
+            "{} didn't push: {:?}",
+            r.slug,
+            r.state
+        );
+    }
+    // One after another, not at once: each is in History.
+    assert_eq!(
+        h.state()
+            .history
+            .pushes
+            .iter()
+            .filter(|r| r.slug == "slow-one" || r.slug == "quick-two")
+            .count(),
+        2
+    );
 }
 
 #[test]
@@ -714,4 +776,59 @@ fn builds_are_followed_again_after_a_restart() {
         !h.state().session.resumed,
         "Stage starts empty, the build waits in the list"
     );
+}
+
+#[test]
+fn every_settings_section_can_be_reached_from_the_list() {
+    use egui_kittest::kittest::NodeT;
+    let _window = one_window();
+    let d = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(&d.path().join("app"));
+    paths.ensure().unwrap();
+    let mut cfg = Config::load(&paths);
+    cfg.workspace_dir = d.path().join("ws").display().to_string();
+    cfg.check_for_updates = false;
+    cfg.tour_seen = true;
+    cfg.save(&paths).unwrap();
+    let p2 = paths.clone();
+    // The window size people have: the last sections used to be out of reach.
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1120.0, 800.0))
+        .build_eframe(move |cc| App::new(cc, p2, Logger::new(None), None, None));
+    wait_until(&mut h, "start-up checks", |a| a.env.checked);
+    h.state_mut().tab = Tab::Settings;
+    steps(&mut h, 4);
+    assert!(
+        h.state().settings_side,
+        "a wide window lists the sections down the side"
+    );
+    for (name, heading) in [
+        ("Updates", "UPDATES"),
+        ("Appearance", "APPEARANCE"),
+        ("GitHub account", "GITHUB ACCOUNT"),
+        ("Folders & defaults", "FOLDERS & DEFAULTS"),
+        ("Checks", "CHECKS BEFORE PUSHING"),
+        ("Privacy", "PRIVACY"),
+        ("Help", "HELP"),
+        ("About", "ABOUT"),
+    ] {
+        h.get_by_role_and_label(egui::accesskit::Role::Button, name)
+            .click_accesskit();
+        // Scrolling there is animated.
+        for _ in 0..40 {
+            h.step();
+        }
+        assert_eq!(
+            h.state().settings_seen,
+            name,
+            "{name} isn't lit after clicking it"
+        );
+        let top = h
+            .get_by_label(heading)
+            .accesskit_node()
+            .bounding_box()
+            .map(|r| r.y0)
+            .unwrap_or(f64::MAX);
+        assert!(top < 200.0, "{name} didn't come to the top (at {top})");
+    }
 }

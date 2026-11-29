@@ -16,10 +16,12 @@ pub(super) enum Cmd {
     Switch(u64),
     /// Everything going on.
     Overview,
+    /// Push every project that's ready, from one page.
+    PushAll,
 }
 
 /// Every command: (what it's called, its shortcut, what it does).
-pub(super) const COMMANDS: [(&str, &str, Cmd); 15] = [
+pub(super) const COMMANDS: [(&str, &str, Cmd); 16] = [
     ("Open a project zip", "Ctrl+O", Cmd::OpenZip),
     ("Go to Stage", "Ctrl+1", Cmd::Go(Tab::Stage)),
     ("Go to Projects", "Ctrl+2", Cmd::Go(Tab::Projects)),
@@ -33,6 +35,7 @@ pub(super) const COMMANDS: [(&str, &str, Cmd); 15] = [
     ("Take the tour", "", Cmd::Tour),
     ("Push (on the review screen)", "Ctrl+Enter", Cmd::Shortcuts),
     ("Everything going on", "", Cmd::Overview),
+    ("Push all ready projects", "", Cmd::PushAll),
     ("Next project in the list", "Alt+Down", Cmd::Shortcuts),
     ("Previous project in the list", "Alt+Up", Cmd::Shortcuts),
 ];
@@ -119,6 +122,7 @@ impl App {
                 self.tab = Tab::Overview;
                 self.scroll_top = true;
             }
+            Cmd::PushAll => self.open_push_all(),
         }
     }
 

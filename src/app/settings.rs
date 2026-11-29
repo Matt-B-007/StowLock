@@ -26,7 +26,11 @@ impl App {
             ui.scroll_to_cursor(Some(egui::Align::TOP));
             self.settings_jump = None;
         }
-        if ui.cursor().top() <= ui.clip_rect().top() + 80.0 || self.settings_seen.is_empty() {
+        if let Some(p) = self.settings_picked {
+            // The section you clicked stays lit until you scroll yourself.
+            self.settings_seen = p;
+        } else if ui.cursor().top() <= ui.clip_rect().top() + 80.0 || self.settings_seen.is_empty()
+        {
             self.settings_seen = name;
         }
     }
@@ -55,7 +59,12 @@ impl App {
             let r = ui.add(b);
             if r.clicked() {
                 self.settings_jump = Some(s);
+                self.settings_picked = Some(s);
             }
+        }
+        // Scrolling by hand: the highlight follows the page again.
+        if ui.ctx().input(|i| i.smooth_scroll_delta.y != 0.0) && self.settings_jump.is_none() {
+            self.settings_picked = None;
         }
     }
 
@@ -120,6 +129,9 @@ impl App {
         self.help_card(ui);
         ui.add_space(8.0);
         self.about_card(ui);
+        // Room below the last card, so any section can scroll to the top
+        // when it's picked from the list (Help and About couldn't).
+        ui.add_space((ui.clip_rect().height() - 260.0).max(0.0));
     }
 
     fn folders_card(&mut self, ui: &mut egui::Ui) {

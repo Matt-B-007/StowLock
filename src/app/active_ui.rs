@@ -33,11 +33,25 @@ impl App {
                     } else {
                         "Everything going on".to_string()
                     };
-                    if ui
-                        .add(
-                            egui::Label::new(ui::muted(label).size(ui::SMALL))
-                                .sense(egui::Sense::click()),
-                        )
+                    // A link while elsewhere; lit like a row while you're on it.
+                    let on = self.tab == Tab::Overview;
+                    let text = if on {
+                        ui::semibold(format!("{label}  {}", ui::icon::CHEVRON), ui::SMALL)
+                            .color(ACCENT())
+                    } else {
+                        RichText::new(format!("{label}  {}", ui::icon::CHEVRON))
+                            .size(ui::SMALL)
+                            .color(ACCENT())
+                    };
+                    let b = egui::Button::new(text)
+                        .fill(if on {
+                            ui::ACCENT_SOFT()
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        })
+                        .stroke(egui::Stroke::NONE)
+                        .min_size(egui::vec2(ui.available_width(), 28.0));
+                    if ui::named(ui.add(b), &label)
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked()
                     {
@@ -130,8 +144,13 @@ impl App {
             }
             ui::title(ui, "Everything going on", &parts.join(" · "));
         }
+        let ready_n = rows.iter().filter(|v| v.state == SlotState::Ready).count();
+        let mut push_all = false;
         ui.horizontal_wrapped(|ui| {
-            add = ui::button(ui, ui::icon::UPLOAD, "Add zips…").clicked();
+            if ready_n > 1 {
+                push_all = ui::primary(ui, &format!("Push all ready ({ready_n})…"), true).clicked();
+            }
+            add = ui::button(ui, ui::icon::PLUS, "Add another zip…").clicked();
         });
         ui.add_space(8.0);
         if rows.is_empty() {
@@ -144,6 +163,7 @@ impl App {
         let mut open: Option<u64> = None;
         let mut remove: Option<u64> = None;
         let mut cancel: Option<u64> = None;
+        let mut check: Option<u64> = None;
         let cols = if ui.available_width() > 860.0 { 2 } else { 1 };
         let cw = (ui.available_width() - 12.0 * (cols as f32 - 1.0)) / cols as f32;
         egui::Grid::new("overview")
@@ -174,12 +194,42 @@ impl App {
                                 ui.add(egui::ProgressBar::new(f).desired_height(6.0));
                             }
                             ui.horizontal_wrapped(|ui| {
-                                let label = match v.state {
-                                    SlotState::Ready => "Review & push…",
-                                    SlotState::ChecksFailed | SlotState::BuildFailed => "See why",
-                                    _ => "Open",
-                                };
-                                if ui::button(ui, "", label).clicked() {
+                                // The card's next step first, in green when it's
+                                // waiting on you.
+                                match v.state {
+                                    SlotState::Loaded | SlotState::Stopped => {
+                                        // Always clickable: another project being
+                                        // busy only means this one waits its turn.
+                                        let b = ui::primary(ui, "Stage & check", true);
+                                        if ui::named(b, &format!("Stage and check {}", v.slug))
+                                            .clicked()
+                                        {
+                                            check = Some(v.id);
+                                        }
+                                    }
+                                    SlotState::Ready => {
+                                        let b = ui::primary(ui, "Review & push…", true);
+                                        if ui::named(b, &format!("Review and push {}", v.slug))
+                                            .clicked()
+                                        {
+                                            open = Some(v.id);
+                                        }
+                                    }
+                                    SlotState::ChecksFailed | SlotState::BuildFailed => {
+                                        let b = ui::button(ui, ui::icon::SEARCH, "See what failed");
+                                        if b.clicked() {
+                                            open = Some(v.id);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                                if !matches!(
+                                    v.state,
+                                    SlotState::Ready
+                                        | SlotState::ChecksFailed
+                                        | SlotState::BuildFailed
+                                ) && ui::button(ui, "", "Open").clicked()
+                                {
                                     open = Some(v.id);
                                 }
                                 match v.state {
@@ -218,6 +268,14 @@ impl App {
             if ready {
                 self.open_review();
             }
+        }
+        if push_all {
+            self.open_push_all();
+            return;
+        }
+        if let Some(id) = check {
+            self.select_slot(id);
+            self.stage();
         }
         if let Some(id) = cancel {
             self.with_slot(id, |a| a.cancel_current());
@@ -284,7 +342,12 @@ impl App {
             return;
         }
         let mut review: Option<u64> = None;
+        let mut review_all = false;
         let mut later = false;
+        // "Review all" whenever two or more are ready, including ones you
+        // said Later to before.
+        let all_ready = views.iter().filter(|v| v.state == SlotState::Ready).count();
+        let several = all_ready > 1;
         let modal = egui::Modal::new(egui::Id::unique("ready_to_push"))
             .backdrop_color(ui::BACKDROP())
             .show(ctx, |ui| {
@@ -329,7 +392,11 @@ impl App {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    let b = if i == 0 {
+                                    // Several: each row can still be reviewed on
+                                    // its own; the main button pushes them together.
+                                    let b = if several {
+                                        ui::small_btn(ui, "Review")
+                                    } else if i == 0 {
                                         ui::primary(ui, "Review & push…", true)
                                     } else {
                                         ui::button(ui, "", "Review & push…")
@@ -352,10 +419,18 @@ impl App {
                         "Don't show this; the list is enough",
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if several {
+                            let b = ui::primary(ui, &format!("Review all ({all_ready})…"), true);
+                            review_all = ui::named(b, "Review all and push").clicked();
+                        }
                         later = ui::button(ui, "", "Later").clicked();
                     });
                 });
             });
+        if review_all {
+            self.open_push_all();
+            return;
+        }
         if modal.should_close() {
             later = true;
         }

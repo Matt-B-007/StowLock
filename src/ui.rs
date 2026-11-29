@@ -621,6 +621,7 @@ pub fn setting<R>(ui: &mut Ui, label: &str, help: &str, control: impl FnOnce(&mu
     // Each row's label is its key, so labels must differ within a screen
     // (two rows with one label would fight over the width; tests catch it).
     let id = egui::Id::unique(("setting", label));
+    let hid = id.with("h");
     #[cfg(debug_assertions)]
     {
         let pass = ui.ctx().cumulative_pass_nr();
@@ -650,6 +651,12 @@ pub fn setting<R>(ui: &mut Ui, label: &str, help: &str, control: impl FnOnce(&mu
                 .layout(egui::Layout::top_down(egui::Align::Min)),
             |ui| {
                 ui.set_width(text_w);
+                // A name with no line under it sits level with a taller
+                // control (Theme beside its three-way switch).
+                if help.is_empty() {
+                    let ctrl_h: f32 = ui.data(|d| d.get_temp(hid)).unwrap_or(0.0);
+                    ui.add_space(((ctrl_h - 20.0) / 2.0).max(0.0));
+                }
                 ui.add(
                     egui::Label::new(semibold(label, BODY).color(if enabled {
                         TEXT()
@@ -677,6 +684,12 @@ pub fn setting<R>(ui: &mut Ui, label: &str, help: &str, control: impl FnOnce(&mu
         control,
     );
     let used_w = ctrl.response.rect.width();
+    let used_h = ctrl.response.rect.height();
+    if help.is_empty() && (ui.data(|d| d.get_temp::<f32>(hid)).unwrap_or(0.0) - used_h).abs() > 0.5
+    {
+        ui.data_mut(|d| d.insert_temp(hid, used_h));
+        ui.ctx().request_repaint();
+    }
     if (used_w - ctrl_w).abs() > 0.5 {
         ui.data_mut(|d| d.insert_temp(id, used_w));
         ui.ctx().request_repaint();

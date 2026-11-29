@@ -52,6 +52,10 @@ impl App {
             ui.add_space(8.0);
             ui::card(ui, |ui| {
                 ui::section_title(ui, "Include");
+                // Tick boxes close together (buttons are taller than these
+                // need to be).
+                ui.spacing_mut().interact_size.y = 24.0;
+                ui.spacing_mut().item_spacing.y = 4.0;
                 for sec in REPORT_SECTIONS {
                     let mut on = !this.excluded(sec);
                     if ui.checkbox(&mut on, sec).changed() {

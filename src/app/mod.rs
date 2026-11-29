@@ -42,6 +42,7 @@ mod help;
 mod intake_ui;
 mod jobs;
 mod projects;
+mod push_all;
 mod report_ui;
 mod settings;
 mod sidebar;
@@ -133,6 +134,8 @@ enum Tab {
     Settings,
     /// Everything going on: every project in the list.
     Overview,
+    /// Push several projects at once.
+    PushAll,
 }
 
 enum UpdateState {
@@ -446,6 +449,10 @@ pub struct App {
     settings_side: bool,
     /// The Settings section at the top of the page, for the list's highlight.
     settings_seen: &'static str,
+    /// The section last picked from the list, lit until you scroll.
+    settings_picked: Option<&'static str>,
+    /// The "Push several projects" page.
+    batch: push_all::Batch,
     /// Version of the installed copy when the running copy isn't it.
     installed_version: Option<String>,
     /// Set when pacman installed StowLock (the AUR package): updates go through paru/yay.
@@ -638,6 +645,8 @@ impl App {
             really_installed: installed,
             settings_side: false,
             settings_seen: "",
+            settings_picked: None,
+            batch: Default::default(),
             installed_version,
             pacman_pkg,
             build: None,
@@ -878,6 +887,8 @@ impl eframe::App for App {
         while let Ok(m) = self.rx.try_recv() {
             self.handle(m);
         }
+        // Push several at once: the next push when the last one finished.
+        self.pump_batch();
         // Workers and the watcher wake the window when something happens; a
         // slow heartbeat keeps "5 min ago" times and list tidying current.
         ctx.request_repaint_after(Duration::from_secs(30));
@@ -939,6 +950,9 @@ impl eframe::App for App {
         self.sidebar(root);
         if self.tab == Tab::Stage {
             self.action_bar(root);
+        }
+        if self.tab == Tab::PushAll {
+            self.push_all_bar(root);
         }
         egui::CentralPanel::default()
             .frame(
@@ -1005,6 +1019,7 @@ impl eframe::App for App {
                         Tab::Report => self.report_screen(ui),
                         Tab::Settings => self.settings_screen(ui),
                         Tab::Overview => self.overview_screen(ui),
+                        Tab::PushAll => self.push_all_screen(ui),
                     }
                     ui.add_space(16.0);
                 });

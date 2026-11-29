@@ -30,7 +30,8 @@ impl App {
             .show(root, |ui| {
                 ui.horizontal(|ui| {
                     ui.add_space(6.0);
-                    ui.add(egui::Image::new(&logo).fit_to_exact_size(egui::vec2(30.0, 30.0)));
+                    // No tile now, so a little smaller to sit evenly beside the name.
+                    ui.add(egui::Image::new(&logo).fit_to_exact_size(egui::vec2(26.0, 26.0)));
                     if !compact {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
@@ -76,7 +77,7 @@ impl App {
                     } else {
                         badge
                     };
-                    let on = self.tab == tab || (tab == Tab::Stage && self.tab == Tab::Overview);
+                    let on = self.tab == tab;
                     if ui::nav_item(ui, icon, label, on, badge.as_deref(), compact).clicked() {
                         if tab == Tab::Projects {
                             self.refresh_attempts();

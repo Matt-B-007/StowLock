@@ -2,13 +2,12 @@
 //! The window icon, drawn in code from the same shapes as
 //! `assets/stowlock.svg` (so no image libraries are needed).
 
-const BG: [u8; 3] = [0x0C, 0x10, 0x16];
-/// The edge: the accent at 35 % over the background (House Standard v1.3).
-const EDGE: [u8; 3] = [0x1A, 0x54, 0x44];
-/// The lock's body: a deeper emerald, so the whole symbol is in StowLock's
-/// accent (House Standard v1.3) and the lid still reads apart from it.
+/// The lock's body: a deeper emerald, so the lid still reads apart from it.
 const BODY: [u8; 3] = [0x05, 0x96, 0x69];
 const EMERALD: [u8; 3] = [0x34, 0xD3, 0x99];
+/// The lock is drawn larger than in the 256-px design's own coordinates, so
+/// with no tile behind it, it fills the square (about 88 % of its width).
+const SCALE: f32 = 1.28;
 
 fn in_rrect(x: f32, y: f32, rx: f32, ry: f32, w: f32, h: f32, r: f32) -> bool {
     if x < rx || x > rx + w || y < ry || y > ry + h {
@@ -17,10 +16,6 @@ fn in_rrect(x: f32, y: f32, rx: f32, ry: f32, w: f32, h: f32, r: f32) -> bool {
     let cx = x.clamp(rx + r, rx + w - r);
     let cy = y.clamp(ry + r, ry + h - r);
     (x - cx).powi(2) + (y - cy).powi(2) <= r * r
-}
-
-fn in_rect(x: f32, y: f32, rx: f32, ry: f32, w: f32, h: f32) -> bool {
-    x >= rx && x <= rx + w && y >= ry && y <= ry + h
 }
 
 /// The keyhole: bold enough to still read at 16 px.
@@ -36,24 +31,23 @@ fn in_keyhole(x: f32, y: f32) -> bool {
     false
 }
 
-/// Colour at a point in the 256×256 design (same shapes as
-/// `assets/stowlock.svg`), or None for transparent.
+/// Colour at a point in the 256×256 icon (same shapes as
+/// `assets/stowlock.svg`), or None for transparent: there's no background,
+/// and the gap under the lid and the keyhole are holes.
 fn sample(x: f32, y: f32) -> Option<[u8; 3]> {
-    if !in_rrect(x, y, 0.0, 0.0, 256.0, 256.0, 56.0) {
+    // Back to the design's own coordinates (the lock is centred and scaled up).
+    let x = (x - 128.0) / SCALE + 128.0;
+    let y = (y - 128.0) / SCALE + 130.0;
+    if !in_rrect(x, y, 40.0, 44.0, 176.0, 172.0, 28.0) {
         return None;
     }
-    // A thin edge (1 px at 64 px and up; it stays visible when small).
-    if !in_rrect(x, y, 4.0, 4.0, 248.0, 248.0, 52.0) {
-        return Some(EDGE);
+    if y < 96.0 {
+        return Some(EMERALD);
     }
-    if in_rrect(x, y, 40.0, 44.0, 176.0, 172.0, 28.0) {
-        let dark = in_rect(x, y, 40.0, 96.0, 176.0, 12.0) || in_keyhole(x, y);
-        if dark {
-            return Some(BG);
-        }
-        return Some(if y < 96.0 { EMERALD } else { BODY });
+    if y < 108.0 || in_keyhole(x, y) {
+        return None;
     }
-    Some(BG)
+    Some(BODY)
 }
 
 /// RGBA pixels at the given square size.
@@ -102,10 +96,14 @@ mod tests {
     fn draws_expected_colours() {
         let px = rgba(256);
         let at = |x: usize, y: usize| &px[(y * 256 + x) * 4..(y * 256 + x) * 4 + 4];
-        assert_eq!(&at(128, 70)[..3], &EMERALD, "lid");
-        assert_eq!(&at(70, 180)[..3], &BODY, "body");
-        assert_eq!(&at(128, 150)[..3], &BG, "keyhole");
-        assert_eq!(at(1, 1)[3], 0, "rounded corner is transparent");
+        assert_eq!(&at(128, 40)[..3], &EMERALD, "lid");
+        assert_eq!(&at(60, 190)[..3], &BODY, "body");
+        assert_eq!(at(128, 152)[3], 0, "the keyhole is a hole");
+        assert_eq!(at(128, 98)[3], 0, "the gap under the lid is a hole");
+        assert_eq!(at(1, 1)[3], 0, "no background");
+        assert_eq!(at(128, 3)[3], 0, "a thin margin at the top");
+        // It fills the square: lock at 16 px in from each side, not 40.
+        assert_eq!(at(20, 190)[3], 255, "the lock reaches near the edge");
     }
 
     /// Writes previews at 16, 32 and 128 px when STOWLOCK_ICON_PREVIEW names

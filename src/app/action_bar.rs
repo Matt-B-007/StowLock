@@ -279,7 +279,7 @@ impl App {
     }
 
     /// Is the version older than a release, and is this a new public repo?
-    fn review_facts(&self) -> (Option<String>, bool) {
+    pub(super) fn review_facts(&self) -> (Option<String>, bool) {
         let s = &self.session;
         let older =
             version::newer_existing(s.tag.trim(), &self.config.tag_prefix, &self.existing_tags());
