@@ -36,7 +36,7 @@ impl App {
                             Some(l) => format!("GitHub is building {} · {l} left, about", w.slug),
                             None => format!("GitHub is building {}", w.slug),
                         },
-                        14.0,
+                        ui::BODY,
                     ));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         show |= ui.button("Show").clicked();
@@ -83,11 +83,11 @@ impl App {
         let mut trash: Option<ProjectInfo> = None;
         // (Opening an active project from here: handled after the list.)
         let mut keep: Option<String> = None;
-        let saved = ProjectsState::load(&self.paths);
+        let saved = self.saved_projects();
         let active = self.slot_views();
         let mut show: Option<u64> = None;
-        for p in self.projects.clone() {
-            let gone = self.gone_from_github(&p) && !saved.get(&p.slug).keep_without_github;
+        for p in self.projects.clone().iter() {
+            let gone = self.gone_from_github(p) && !saved.get(&p.slug).keep_without_github;
             // In the list on Stage now: say where it is, with a way there.
             let here = active
                 .iter()
@@ -101,15 +101,17 @@ impl App {
                             RichText::new(format!("Active: {}", v.state.words()))
                                 .color(v.state.color()),
                         );
-                        if ui.small_button("Open on Stage").clicked() {
+                        if ui::small_btn(ui, "Open on Stage").clicked() {
                             show = Some(v.id);
                         }
                     });
                 }
                 ui.horizontal_wrapped(|ui| {
                     ui.add(
-                        egui::Label::new(ui::mono(&p.slug).strong().size(15.0).color(TEXT()))
-                            .truncate(),
+                        egui::Label::new(
+                            ui::mono(&p.slug).strong().size(ui::HEADING).color(TEXT()),
+                        )
+                        .truncate(),
                     )
                     .on_hover_text(&p.slug);
                     ui::badge(ui, p.stack.name(), ACCENT());
@@ -140,8 +142,11 @@ impl App {
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        ui::semibold(format!("Move {} to the Trash", p.slug), 13.5)
-                                            .color(ui::CARD()),
+                                        ui::semibold(
+                                            format!("Move {} to the Trash", p.slug),
+                                            ui::BODY,
+                                        )
+                                        .color(ui::CARD()),
                                     )
                                     .fill(ERROR()),
                                 )
@@ -278,7 +283,7 @@ impl App {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    ui::semibold("Clear them all", 13.5).color(ui::CARD()),
+                                    ui::semibold("Clear them all", ui::BODY).color(ui::CARD()),
                                 )
                                 .fill(ERROR()),
                             )
@@ -289,7 +294,7 @@ impl App {
                         if ui::button(ui, "", "Keep").clicked() {
                             self.confirm_clear_attempts = false;
                         }
-                    } else if ui::button(ui, ui::icon::TRASH, "Clear all…").clicked() {
+                    } else if ui::danger(ui, ui::icon::TRASH, "Clear all…").clicked() {
                         self.confirm_clear_attempts = true;
                     }
                 });
@@ -301,7 +306,7 @@ impl App {
                         crate::attempts::KEEP_PER_PROJECT,
                         self.config.attempt_days
                     ))
-                    .size(13.0),
+                    .size(ui::SMALL),
                 )
                 .wrap(),
             );
@@ -311,10 +316,10 @@ impl App {
                     ui.horizontal_wrapped(|ui| {
                         ui.vertical(|ui| {
                             ui.set_max_width((ui.available_width() - 260.0).max(200.0));
-                            ui.add(egui::Label::new(ui::semibold(&a.project, 14.0)).truncate());
+                            ui.add(egui::Label::new(ui::semibold(&a.project, ui::BODY)).truncate());
                             ui.label(
                                 ui::muted(format!("{} · {}", nice_stamp(&a.when), a.where_kept()))
-                                    .size(12.5),
+                                    .size(ui::SMALL),
                             );
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -323,7 +328,7 @@ impl App {
                                 if ui
                                     .add(
                                         egui::Button::new(
-                                            ui::semibold("Delete it", 13.5).color(ui::CARD()),
+                                            ui::semibold("Delete it", ui::BODY).color(ui::CARD()),
                                         )
                                         .fill(ERROR()),
                                     )
@@ -394,7 +399,10 @@ impl App {
     pub(super) fn today_row(&mut self, ui: &mut egui::Ui, r: &PushRecord) {
         ui.horizontal_wrapped(|ui| {
             ui.label(ui::mono(r.time()).color(MUTED()));
-            if ui.link(RichText::new(&r.slug).monospace()).clicked() {
+            if ui
+                .link(RichText::new(&r.slug).monospace().color(ACCENT()))
+                .clicked()
+            {
                 let _ = proc::xdg_open(&r.github_url);
             }
             if let Some(t) = &r.tag {
@@ -423,10 +431,11 @@ impl App {
                         Some(Build::None) => ("", MUTED()),
                     };
                     if !txt.is_empty() {
-                        ui.label(RichText::new(txt).size(12.5).color(col));
+                        ui.label(RichText::new(txt).size(ui::SMALL).color(col));
                     }
                 }
-                if self.deleting_release.is_none() && ui.small_button("Delete release…").clicked()
+                if self.deleting_release.is_none()
+                    && ui::danger_small(ui, "Delete release…").clicked()
                 {
                     self.deleting_release =
                         Some((r.owner.clone(), r.slug.clone(), t.clone(), String::new()));
@@ -451,7 +460,7 @@ impl App {
                             .add_enabled(
                                 ok,
                                 egui::Button::new(
-                                    ui::semibold("Delete release", 13.5).color(ui::CARD()),
+                                    ui::semibold("Delete release", ui::BODY).color(ui::CARD()),
                                 )
                                 .fill(ERROR()),
                             )

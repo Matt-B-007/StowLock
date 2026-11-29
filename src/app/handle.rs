@@ -55,7 +55,7 @@ impl App {
                 self.health = HealthState::load(&self.paths);
                 if rebuild_report {
                     // Sign-in details and account names arrived: refresh the preview.
-                    self.bug.preview = self.build_bug_report();
+                    self.refresh_bug_preview();
                 }
                 if first && self.config.check_for_updates && updater::check_due(&self.paths) {
                     self.check_updates(false);
@@ -116,6 +116,14 @@ impl App {
                     self.load_zip(p);
                 }
             }
+            Msg::Pending(list) => {
+                for p in list {
+                    self.load_zip(p);
+                }
+                self.egui_ctx
+                    .send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+            Msg::Offers(found) => self.take_offers(found),
             Msg::Staged(r) => match r {
                 Ok(st) => {
                     self.session.run_cmd = st.run_command.clone();
@@ -125,7 +133,7 @@ impl App {
                     if self.session.tag.is_empty() && self.session.mode == Mode::Update {
                         self.session.tag = String::new();
                     }
-                    self.session.stage = Some(st);
+                    self.session.stage = Some(Arc::new(st));
                     self.session.jobs = None;
                     // Unpacked; the checks run next.
                     if self.busy.is_some() {
@@ -215,8 +223,11 @@ impl App {
             Msg::Checked(c) => {
                 let ready =
                     c.tests.status == TestStatus::Passed && c.secrets.is_empty() && !c.partial;
-                self.session.checks = Some(c);
+                self.session.checks = Some(Arc::new(c));
                 self.record_health(self.session.mode == Mode::Update);
+                // Ready means pushable: a passing check with a blocker (the
+                // tag already exists, say) shows the blocker instead.
+                let ready = ready && self.push_blockers_now().is_empty();
                 if ready && self.session.review_when_ready && self.config.ready_popup {
                     // The pop-up (or a corner notice) says so, for whichever
                     // project it is.
@@ -293,7 +304,7 @@ impl App {
                 self.refresh_projects();
             }
             Msg::Projects(p) => {
-                self.projects = p;
+                self.projects = Arc::new(p);
                 self.refresh_attempts();
             }
             Msg::SelfTest(r, path) => {

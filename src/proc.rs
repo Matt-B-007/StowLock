@@ -329,6 +329,25 @@ pub fn which(program: &str) -> Option<PathBuf> {
     None
 }
 
+/// Is `program` installed? Like `which`, but the answer is kept for a few
+/// seconds, for screens that ask on every frame.
+pub fn have(program: &str) -> bool {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static SEEN: Mutex<Option<HashMap<String, (Instant, bool)>>> = Mutex::new(None);
+    let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let map = g.get_or_insert_with(HashMap::new);
+    if let Some((at, ok)) = map.get(program) {
+        if at.elapsed() < Duration::from_secs(5) {
+            return *ok;
+        }
+    }
+    let ok = which(program).is_some();
+    map.insert(program.to_string(), (Instant::now(), ok));
+    ok
+}
+
 /// Build a Command with our PATH and environment rules applied.
 pub fn command(program: &str, args: &[&str], opts: &Opts) -> Command {
     let mut cmd = Command::new(program);
@@ -637,5 +656,13 @@ mod tests {
         let o = run("true", &[], &Opts::default_timeout());
         assert!(o.ok());
         assert!(o.duration < Duration::from_millis(20), "{:?}", o.duration);
+    }
+
+    #[test]
+    fn have_agrees_with_which() {
+        assert_eq!(have("sh"), which("sh").is_some());
+        assert!(!have("surely-not-a-real-program-xyz"));
+        // Asked again: the kept answer.
+        assert!(!have("surely-not-a-real-program-xyz"));
     }
 }

@@ -157,19 +157,16 @@ impl App {
 
     // ------------------------------------------------------------ actions
 
+    /// The file chooser; it takes several zips at once.
     pub(super) fn pick_zip(&mut self) {
         let start = dirs::download_dir().unwrap_or_else(util::home_dir);
         self.spawn_bg(move || Msg::Picked(pick_file_dialog(&start)));
     }
 
-    /// The same chooser; it takes several zips at once.
-    pub(super) fn pick_zips(&mut self) {
-        self.pick_zip();
-    }
-
     /// Load a zip: into an empty Stage, or as a new row in the list (work on
     /// other projects carries on).
     pub(super) fn load_zip(&mut self, zip: PathBuf) {
+        self.offers.retain(|o| *o != zip);
         if !zip
             .extension()
             .map(|x| x.eq_ignore_ascii_case("zip"))
@@ -280,7 +277,7 @@ impl App {
         };
         s.run_cmd = st.run_command.clone();
         s.pass_env = ProjectsState::load(&self.paths).get(&p.slug).pass_env;
-        s.stage = Some(st);
+        s.stage = Some(Arc::new(st));
         // The folder is the project itself: it takes over its row in the list
         // (no "replace?" question), unless that row is busy.
         let same = self
@@ -307,7 +304,7 @@ impl App {
         }
         self.recompute_mode();
         if self.session.mode == Mode::Update {
-            if let Some(st) = self.session.stage.as_mut() {
+            if let Some(st) = self.session.stage.as_mut().map(Arc::make_mut) {
                 st.changes = Some(git::changes(&p.dir));
             }
         }
@@ -537,7 +534,7 @@ impl App {
                 &jobs,
             ))
         });
-        if let Some(st) = self.session.stage.as_mut() {
+        if let Some(st) = self.session.stage.as_mut().map(Arc::make_mut) {
             let files = git::files_to_commit(&st.dir);
             let (w, b) = crate::cleanup::size_check(&st.dir, &files);
             st.warn_files = w;
@@ -682,7 +679,7 @@ impl App {
         }
         if self.tools_busy {
             ui.horizontal(|ui| {
-                ui.spinner();
+                ui::spinner(ui);
                 ui.label("Installing (approve the password prompt)…");
             });
             return;
@@ -760,7 +757,7 @@ impl App {
         ui::banner(ui, ACCENT(), |ui| {
             if self.rust_busy {
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    ui::spinner(ui);
                     ui.label("Updating Rust with rustup (a minute or two)…");
                 });
                 return;

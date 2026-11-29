@@ -72,13 +72,8 @@ pub(super) struct Palette {
     pub(super) selected: usize,
 }
 
-/// Commands whose name contains every word typed (any order, any case).
-#[cfg(test)]
-pub(super) fn matching(query: &str) -> Vec<(String, String, Cmd)> {
-    matching_with(query, Vec::new())
-}
-
-/// The commands, plus "Switch to …" for each project in the list.
+/// Commands whose name contains every word typed (any order, any case),
+/// plus "Switch to …" for each project in the list.
 pub(super) fn matching_with(
     query: &str,
     extra: Vec<(String, String, Cmd)>,
@@ -253,8 +248,8 @@ impl App {
                 .anchor(egui::Align2::RIGHT_BOTTOM, [-24.0, -lift])
                 .show(ctx, |ui| {
                     ui.set_width(400.0_f32.min(ctx.content_rect().width() - 80.0));
-                    ui.label(ui::muted(format!("{} of {}", step + 1, TOUR.len())).size(12.0));
-                    ui.label(ui::semibold(title, 17.0));
+                    ui.label(ui::muted(format!("{} of {}", step + 1, TOUR.len())).size(ui::SMALL));
+                    ui.label(ui::semibold(title, ui::HEADING));
                     ui.allocate_ui_with_layout(
                         egui::vec2(ui.available_width(), 96.0),
                         egui::Layout::top_down(egui::Align::Min),
@@ -355,7 +350,9 @@ impl App {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    ui.label(ui::mono(keys.as_str()).color(MUTED()).size(12.0));
+                                    ui.label(
+                                        ui::mono(keys.as_str()).color(MUTED()).size(ui::SMALL),
+                                    );
                                 },
                             );
                         }
@@ -384,7 +381,7 @@ mod tests {
     #[test]
     fn the_palette_finds_commands_by_any_words() {
         let names = |q: &str| {
-            matching(q)
+            matching_with(q, Vec::new())
                 .into_iter()
                 .map(|c| c.0)
                 .collect::<Vec<String>>()

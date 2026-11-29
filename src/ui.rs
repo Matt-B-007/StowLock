@@ -5,7 +5,6 @@
 //! tracker and toasts.
 #![allow(non_snake_case)]
 
-use crate::logbook::{Step, StepStatus};
 use eframe::egui::{
     self, Color32, CornerRadius, FontFamily, FontId, Margin, RichText, Stroke, Ui, Vec2,
 };
@@ -122,6 +121,10 @@ pub fn ON_ACCENT() -> Color32 {
 pub fn ACCENT_SOFT() -> Color32 {
     pal().accent_soft
 }
+/// What dims the screen behind a pop-up that asks something.
+pub fn BACKDROP() -> Color32 {
+    Color32::from_black_alpha(if is_light() { 90 } else { 150 })
+}
 pub fn SUCCESS() -> Color32 {
     pal().success
 }
@@ -145,7 +148,9 @@ pub fn INFO() -> Color32 {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Mark {
     Hollow,
-    Spinning,
+    /// Working: a dot in a ring. Steady, so the screen has one spinner (in
+    /// the card doing the work); the time beside it still counts up.
+    Busy,
     Filled,
     Tick,
     Cross,
@@ -185,18 +190,12 @@ pub fn mark(ui: &mut Ui, m: Mark, color: Color32) -> egui::Response {
             p.line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], thin);
             p.line_segment([c + Vec2::new(-d, d), c + Vec2::new(d, -d)], thin);
         }
-        Mark::Spinning => {
-            let t = ui.input(|i| i.time) as f32;
-            let start = t * 4.0;
-            let pts: Vec<egui::Pos2> = (0..=20)
-                .map(|k| {
-                    let a = start + k as f32 / 20.0 * std::f32::consts::TAU * 0.7;
-                    c + Vec2::new(a.cos(), a.sin()) * 5.5
-                })
-                .collect();
-            p.add(egui::Shape::line(pts, Stroke::new(2.0_f32, color)));
+        Mark::Busy => {
+            p.circle_stroke(c, 6.0, thin);
+            p.circle_filled(c, 3.0, color);
+            // The clock beside it moves once a second.
             ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(50));
+                .request_repaint_after(std::time::Duration::from_secs(1));
         }
         Mark::Ring(f) => {
             p.circle_stroke(c, 5.5, Stroke::new(2.0_f32, BORDER()));
@@ -335,17 +334,53 @@ pub fn install_fonts(ctx: &egui::Context) {
 /// A faint dot grid (4 % of the text colour), drawn behind a screen's cards
 /// so it only shows in the empty areas.
 pub fn dot_grid(p: &egui::Painter, r: egui::Rect) {
-    let c = TEXT().gamma_multiply(0.04);
-    let step = 24.0;
-    let mut y = (r.top() / step).ceil() * step;
-    while y < r.bottom() {
-        let mut x = (r.left() / step).ceil() * step;
-        while x < r.right() {
-            p.circle_filled(egui::pos2(x, y), 1.0, c);
-            x += step;
-        }
-        y += step;
+    const STEP: f32 = 24.0;
+    let tex = dot_texture(p.ctx());
+    // One rectangle with a repeating one-dot picture, instead of a circle
+    // per dot (about 1,600 of them in a normal window, more on 4K).
+    let uv = egui::Rect::from_min_max(
+        egui::pos2(r.left() / STEP + 0.5, r.top() / STEP + 0.5),
+        egui::pos2(r.right() / STEP + 0.5, r.bottom() / STEP + 0.5),
+    );
+    let mut mesh = egui::Mesh::with_texture(tex.id());
+    mesh.add_rect_with_uv(r, uv, TEXT().gamma_multiply(0.04));
+    p.add(egui::Shape::mesh(mesh));
+}
+
+/// The dot picture for `dot_grid`: 24×24 with a soft dot in the middle,
+/// made once and kept by egui.
+fn dot_texture(ctx: &egui::Context) -> egui::TextureHandle {
+    let id = egui::Id::unique("stowlock-dot-grid");
+    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return t;
     }
+    let n = 24;
+    let mut px = vec![0u8; n * n * 4];
+    // A 1-point dot with soft edges, as the drawn circles had.
+    for (dx, dy, a) in [
+        (0i32, 0i32, 255u8),
+        (-1, 0, 110),
+        (1, 0, 110),
+        (0, -1, 110),
+        (0, 1, 110),
+        (-1, -1, 40),
+        (1, -1, 40),
+        (-1, 1, 40),
+        (1, 1, 40),
+    ] {
+        let x = (12 + dx) as usize;
+        let y = (12 + dy) as usize;
+        let i = (y * n + x) * 4;
+        px[i..i + 4].copy_from_slice(&[255, 255, 255, a]);
+    }
+    let img = egui::ColorImage::from_rgba_unmultiplied([n, n], &px);
+    let opts = egui::TextureOptions {
+        wrap_mode: egui::TextureWrapMode::Repeat,
+        ..egui::TextureOptions::LINEAR
+    };
+    let t = ctx.load_texture("dot-grid", img, opts);
+    ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+    t
 }
 
 /// A large title in Space Grotesk.
@@ -362,12 +397,22 @@ pub fn semibold(text: impl Into<String>, size: f32) -> RichText {
         .size(size)
 }
 
+/// The app's four text sizes. Every label uses one of these (code and
+/// icons aside), so screens look like one app.
+pub const TITLE: f32 = 26.0;
+/// Card headings, pop-up titles, names that stand out.
+pub const HEADING: f32 = 16.0;
+/// Normal text and buttons.
+pub const BODY: f32 = 14.0;
+/// Help lines, details, badges.
+pub const SMALL: f32 = 12.5;
+
 /// A screen's title.
 pub fn title(ui: &mut Ui, text: &str, subtitle: &str) {
-    ui.label(display(text, 26.0).color(TEXT()));
+    ui.label(display(text, TITLE).color(TEXT()));
     if !subtitle.is_empty() {
         ui.add_space(-4.0);
-        ui.label(RichText::new(subtitle).size(14.0).color(MUTED()));
+        ui.label(RichText::new(subtitle).size(BODY).color(MUTED()));
     }
 }
 
@@ -432,18 +477,22 @@ pub fn apply_theme(ctx: &egui::Context, light: bool) {
     ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = Vec2::new(8.0, 8.0);
         s.spacing.button_padding = Vec2::new(14.0, 7.0);
-        s.spacing.interact_size.y = 34.0;
+        // egui's own buttons the same height as ours.
+        s.spacing.interact_size.y = 36.0;
         s.spacing.window_margin = Margin::same(20);
         s.text_styles.insert(
             egui::TextStyle::Heading,
-            FontId::new(20.0, FontFamily::Name("semibold".into())),
+            FontId::new(HEADING, FontFamily::Name("semibold".into())),
         );
         s.text_styles
-            .insert(egui::TextStyle::Body, FontId::proportional(14.5));
+            .insert(egui::TextStyle::Body, FontId::proportional(BODY));
+        // Every button's text in SemiBold, so egui's own buttons match ours.
+        s.text_styles.insert(
+            egui::TextStyle::Button,
+            FontId::new(BODY, FontFamily::Name("semibold".into())),
+        );
         s.text_styles
-            .insert(egui::TextStyle::Button, FontId::proportional(14.5));
-        s.text_styles
-            .insert(egui::TextStyle::Small, FontId::proportional(12.5));
+            .insert(egui::TextStyle::Small, FontId::proportional(SMALL));
         s.text_styles
             .insert(egui::TextStyle::Monospace, FontId::monospace(13.0));
     });
@@ -462,63 +511,52 @@ pub fn accent_alpha(strength: f32) -> Color32 {
 }
 
 /// A card. Its edge is the accent at low strength (like the logo's edge);
-/// when it's the active card, or holds the focused control, small accent
-/// brackets mark its corners (the family's sci-fi detail).
+/// the card where things are happening gets a stronger accent edge.
 pub fn card_active<R>(ui: &mut Ui, active: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let out = egui::Frame::new()
+    let edge = if active { 0.55 } else { 0.18 };
+    egui::Frame::new()
         .fill(CARD())
-        .stroke(Stroke::new(1.0_f32, accent_alpha(0.18)))
+        .stroke(Stroke::new(1.0_f32, accent_alpha(edge)))
         .corner_radius(CornerRadius::same(16))
         .inner_margin(Margin::same(20))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui)
-        });
-    let rect = out.response.rect;
-    let ctx = ui.ctx().clone();
-    let focused_inside = ctx
-        .memory(|m| m.focused())
-        .and_then(|id| ctx.read_response(id))
-        .is_some_and(|r| r.layer_id == ui.layer_id() && rect.contains_rect(r.rect));
-    if active || focused_inside {
-        corner_brackets(ui.painter(), rect);
-    }
-    out.inner
-}
-
-/// Four small L-shaped brackets just inside a card's rounded corners.
-fn corner_brackets(p: &egui::Painter, r: egui::Rect) {
-    let s = Stroke::new(2.0_f32, ACCENT());
-    let (inset, len) = (5.0, 14.0);
-    let r = r.shrink(inset);
-    for (corner, dx, dy) in [
-        (r.left_top(), 1.0, 1.0),
-        (r.right_top(), -1.0, 1.0),
-        (r.left_bottom(), 1.0, -1.0),
-        (r.right_bottom(), -1.0, -1.0),
-    ] {
-        p.line_segment([corner, corner + Vec2::new(dx * len, 0.0)], s);
-        p.line_segment([corner, corner + Vec2::new(0.0, dy * len)], s);
-    }
+        })
+        .inner
 }
 
 /// An on/off switch with its label (one control: clicking either part
 /// flips it). Long labels wrap.
 pub fn switch(ui: &mut Ui, on: &mut bool, text: &str) -> egui::Response {
+    switch_impl(ui, on, text, true)
+}
+
+/// Just the switch, with `name` for screen readers and tests (the label is
+/// drawn beside it by `setting_switch`).
+pub fn switch_bare(ui: &mut Ui, on: &mut bool, name: &str) -> egui::Response {
+    switch_impl(ui, on, name, false)
+}
+
+fn switch_impl(ui: &mut Ui, on: &mut bool, text: &str, show_text: bool) -> egui::Response {
     let track = Vec2::new(34.0, 20.0);
     let gap = 10.0;
     let wrap = (ui.available_width() - track.x - gap).max(80.0);
     let color = if ui.is_enabled() { TEXT() } else { MUTED() };
     let galley = ui.painter().layout(
         text.to_string(),
-        egui::FontId::proportional(14.0),
+        egui::FontId::proportional(BODY),
         color,
         wrap,
     );
-    let size = Vec2::new(
-        track.x + gap + galley.size().x,
-        galley.size().y.max(track.y) + 4.0,
-    );
+    let size = if show_text {
+        Vec2::new(
+            track.x + gap + galley.size().x,
+            galley.size().y.max(track.y) + 4.0,
+        )
+    } else {
+        track + Vec2::new(0.0, 4.0)
+    };
     let (rect, mut resp) = ui.allocate_exact_size(size, egui::Sense::click());
     if resp.clicked() {
         *on = !*on;
@@ -553,16 +591,174 @@ pub fn switch(ui: &mut Ui, on: &mut bool, text: &str) -> egui::Response {
                 egui::StrokeKind::Outside,
             );
         }
-        p.galley(
-            egui::pos2(
-                tr.right() + gap,
-                rect.top() + 2.0 + (track.y - 18.0).max(0.0) / 2.0,
-            ),
-            galley,
-            color,
-        );
+        if show_text {
+            p.galley(
+                egui::pos2(
+                    tr.right() + gap,
+                    rect.top() + 2.0 + (track.y - 18.0).max(0.0) / 2.0,
+                ),
+                galley,
+                color,
+            );
+        }
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// One setting: its name, and a grey line saying what it does, on the left;
+/// its control on the right. A faint line separates it from the one above.
+pub fn setting<R>(ui: &mut Ui, label: &str, help: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
+    let top = ui.cursor().top() - ui.spacing().item_spacing.y / 2.0;
+    let r = ui.max_rect();
+    ui.painter().line_segment(
+        [egui::pos2(r.left(), top), egui::pos2(r.right(), top)],
+        Stroke::new(1.0_f32, BORDER().gamma_multiply(0.6)),
+    );
+    ui.add_space(4.0);
+    // The control's width from the last frame decides where the text stops;
+    // the control is laid out left to right (so a segmented switch keeps
+    // its order) at the right edge.
+    // Each row's label is its key, so labels must differ within a screen
+    // (two rows with one label would fight over the width; tests catch it).
+    let id = egui::Id::unique(("setting", label));
+    #[cfg(debug_assertions)]
+    {
+        let pass = ui.ctx().cumulative_pass_nr();
+        let seen_id = egui::Id::unique("setting-labels-this-pass");
+        let dup = ui.data_mut(|d| {
+            let seen = d.get_temp_mut_or_default::<(u64, Vec<egui::Id>)>(seen_id);
+            if seen.0 != pass {
+                *seen = (pass, Vec::new());
+            }
+            let dup = seen.1.contains(&id);
+            seen.1.push(id);
+            dup
+        });
+        debug_assert!(!dup, "two settings rows are labelled {label:?}");
+    }
+    let ctrl_w: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
+    let full = ui.available_rect_before_wrap();
+    let text_w = (full.width() - ctrl_w - 16.0).max(140.0);
+    let enabled = ui.is_enabled();
+    let text = ui
+        .scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(egui::Rect::from_min_size(
+                    full.min,
+                    egui::vec2(text_w, f32::INFINITY),
+                ))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+            |ui| {
+                ui.set_width(text_w);
+                ui.add(
+                    egui::Label::new(semibold(label, BODY).color(if enabled {
+                        TEXT()
+                    } else {
+                        MUTED()
+                    }))
+                    .wrap(),
+                );
+                if !help.is_empty() {
+                    ui.add_space(-4.0);
+                    ui.add(egui::Label::new(muted(help).size(SMALL)).wrap());
+                }
+            },
+        )
+        .response
+        .rect;
+    let row_h = text.height().max(ui.spacing().interact_size.y);
+    let ctrl = ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(egui::Rect::from_min_size(
+                egui::pos2(full.right() - ctrl_w, full.top()),
+                egui::vec2(ctrl_w.max(1.0), row_h),
+            ))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        control,
+    );
+    let used_w = ctrl.response.rect.width();
+    if (used_w - ctrl_w).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(id, used_w));
+        ui.ctx().request_repaint();
+    }
+    let h = row_h.max(ctrl.response.rect.height());
+    ui.allocate_rect(
+        egui::Rect::from_min_size(full.min, egui::vec2(full.width(), h)),
+        egui::Sense::hover(),
+    );
+    ui.add_space(4.0);
+    ctrl.inner
+}
+
+/// A setting that's on or off: the switch on the right, named after the
+/// setting.
+pub fn setting_switch(ui: &mut Ui, on: &mut bool, label: &str, help: &str) -> egui::Response {
+    setting(ui, label, help, |ui| switch_bare(ui, on, label))
+}
+
+/// A number in a box with its unit after it ("300 seconds"), kept between
+/// `min` and `max`. Typing a number that's out of range puts it back in
+/// range when the box loses focus.
+pub fn number_field<T>(
+    ui: &mut Ui,
+    value: &mut T,
+    min: T,
+    max: T,
+    unit: &str,
+    name: &str,
+) -> egui::Response
+where
+    T: Copy + PartialOrd + std::str::FromStr + std::fmt::Display,
+{
+    let id = ui.make_persistent_id(("number", name));
+    let mut text: String = ui
+        .data_mut(|d| d.get_temp::<String>(id))
+        .unwrap_or_else(|| value.to_string());
+    let out = egui::Frame::new()
+        .fill(CONTROL())
+        .stroke(Stroke::new(1.0_f32, BORDER()))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().interact_size.y = 24.0;
+                let r = named(
+                    ui.add_sized(
+                        [48.0, 24.0],
+                        egui::TextEdit::singleline(&mut text)
+                            .frame(egui::Frame::NONE)
+                            .font(egui::TextStyle::Monospace)
+                            .align(egui::Align2::RIGHT_CENTER),
+                    ),
+                    name,
+                );
+                ui.label(muted(unit).size(SMALL));
+                r
+            })
+            .inner
+        })
+        .inner;
+    if out.changed() {
+        if let Ok(v) = text.trim().parse::<T>() {
+            if v >= min && v <= max {
+                *value = v;
+            }
+        }
+    }
+    if out.lost_focus() || !out.has_focus() {
+        let v = match text.trim().parse::<T>() {
+            Ok(v) if v < min => min,
+            Ok(v) if v > max => max,
+            Ok(v) => v,
+            Err(_) => *value,
+        };
+        *value = v;
+        ui.data_mut(|d| d.remove::<String>(id));
+    } else {
+        ui.data_mut(|d| d.insert_temp(id, text));
+    }
+    out
 }
 
 /// A quieter inset panel inside a card.
@@ -593,9 +789,39 @@ pub fn banner<R>(ui: &mut Ui, color: Color32, add: impl FnOnce(&mut Ui) -> R) ->
         .inner
 }
 
-/// The small uppercase label at the top of a card.
+/// A one-line notice (a new zip in Downloads): like `banner`, thinner.
+pub fn slim_banner<R>(ui: &mut Ui, color: Color32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::Frame::new()
+        .fill(color.linear_multiply(if is_light() { 0.06 } else { 0.08 }))
+        .stroke(Stroke::new(1.0_f32, color.linear_multiply(0.4)))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(14, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        })
+        .inner
+}
+
+/// The small capitals heading at the top of a card: the one heading style
+/// for cards. Versions, paths and names with digits keep their case
+/// ("GITHUB IS BUILDING v0.2.0-beta.1").
 pub fn section_title(ui: &mut Ui, text: &str) {
-    ui.label(semibold(text.to_uppercase(), 12.0).color(MUTED()));
+    ui.label(semibold(heading_case(text), SMALL).color(MUTED()));
+}
+
+/// Capitals for a heading, leaving words with digits or slashes alone.
+pub fn heading_case(text: &str) -> String {
+    text.split(' ')
+        .map(|w| {
+            if w.chars().any(|c| c.is_ascii_digit() || c == '/') {
+                w.to_string()
+            } else {
+                w.to_uppercase()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// A small pill such as NEW REPO / UPDATE / BETA.
@@ -605,7 +831,7 @@ pub fn badge(ui: &mut Ui, text: &str, color: Color32) {
         .corner_radius(CornerRadius::same(255))
         .inner_margin(Margin::symmetric(10, 3))
         .show(ui, |ui| {
-            ui.label(semibold(text, 12.0).color(color));
+            ui.label(semibold(text, SMALL).color(color));
         });
 }
 
@@ -620,7 +846,7 @@ pub fn pill(ui: &mut Ui, text: &str, color: Color32, filled: bool) {
         f.stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.45)))
     };
     f.show(ui, |ui| {
-        ui.label(semibold(text, 11.5).color(color));
+        ui.label(semibold(text, SMALL).color(color));
     });
 }
 
@@ -694,7 +920,7 @@ pub fn step_rail(ui: &mut Ui, steps: &[(&str, Flow)]) {
                     p.circle_stroke(r.center(), 9.5, Stroke::new(1.0_f32, BORDER()));
                 }
             }
-            let t = RichText::new(*name).size(13.0).color(col);
+            let t = RichText::new(*name).size(SMALL).color(col);
             ui.label(if *st == Flow::Active { t.strong() } else { t });
         }
     });
@@ -739,8 +965,7 @@ pub fn job_lane(ui: &mut Ui, name: &str, detail: &str, lane: Lane, right: &str) 
                     let glow = 0.25 + 0.15 * (t * 3.0).sin().abs();
                     p.circle_filled(r.center(), 8.0, ACCENT().gamma_multiply(glow));
                     p.circle_filled(r.center(), 5.0, ACCENT());
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_millis(100));
+                    ui.ctx().request_repaint_after(SLOW_FRAME);
                 }
                 Lane::Passed => {
                     p.text(
@@ -788,7 +1013,7 @@ pub fn job_lane(ui: &mut Ui, name: &str, detail: &str, lane: Lane, right: &str) 
                 // Room is kept for the status on the right, so a long job
                 // name shortens with … instead of running under it.
                 ui.set_max_width((ui.available_width() - 190.0).max(80.0));
-                let n = semibold(name, 14.0);
+                let n = semibold(name, BODY);
                 ui.add(
                     egui::Label::new(if lane == Lane::GitHubOnly {
                         n.color(MUTED())
@@ -799,7 +1024,7 @@ pub fn job_lane(ui: &mut Ui, name: &str, detail: &str, lane: Lane, right: &str) 
                 )
                 .on_hover_text(name);
                 if !detail.is_empty() {
-                    ui.add(egui::Label::new(muted(detail).size(12.5)).truncate());
+                    ui.add(egui::Label::new(muted(detail).size(SMALL)).truncate());
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -815,7 +1040,7 @@ pub fn job_lane(ui: &mut Ui, name: &str, detail: &str, lane: Lane, right: &str) 
                     Lane::NotRun => ("Not run", MUTED()),
                 };
                 if !right.is_empty() {
-                    ui.label(mono(right).size(12.5).color(MUTED()));
+                    ui.label(mono(right).size(SMALL).color(MUTED()));
                 }
                 if running {
                     // An indeterminate bar: a band sweeping across.
@@ -834,7 +1059,7 @@ pub fn job_lane(ui: &mut Ui, name: &str, detail: &str, lane: Lane, right: &str) 
                         p.rect_filled(band, CornerRadius::same(3), ACCENT());
                     }
                 } else {
-                    ui.label(RichText::new(word).size(12.5).color(col));
+                    ui.label(RichText::new(word).size(SMALL).color(col));
                 }
             });
         });
@@ -870,7 +1095,7 @@ pub fn ring(ui: &mut Ui, diameter: f32, fraction: f32, big: &str, small: &str) {
         c + Vec2::new(0.0, diameter * 0.16),
         egui::Align2::CENTER_CENTER,
         small,
-        egui::FontId::proportional(12.0),
+        egui::FontId::proportional(SMALL),
         MUTED(),
     );
 }
@@ -895,7 +1120,7 @@ pub fn with_icon(icon: &str, text: &str) -> String {
 /// The main action button (filled emerald).
 pub fn primary(ui: &mut Ui, text: &str, enabled: bool) -> egui::Response {
     let btn =
-        egui::Button::new(semibold(text, 14.5).color(if enabled { ON_ACCENT() } else { MUTED() }))
+        egui::Button::new(semibold(text, BODY).color(if enabled { ON_ACCENT() } else { MUTED() }))
             .fill(if enabled { ACCENT_BTN() } else { CONTROL() })
             .stroke(Stroke::NONE)
             .corner_radius(CornerRadius::same(8))
@@ -921,10 +1146,35 @@ pub fn primary_glow(ui: &mut Ui, text: &str, enabled: bool) -> egui::Response {
     r
 }
 
-/// A normal outlined button with an optional icon.
+/// A normal outlined button with an optional icon (the second of the two
+/// button styles; `primary` is the first).
 pub fn button(ui: &mut Ui, icon: &str, text: &str) -> egui::Response {
     ui.add(
-        egui::Button::new(semibold(with_icon(icon, text), 14.0).color(TEXT()))
+        egui::Button::new(semibold(with_icon(icon, text), BODY).color(TEXT()))
+            .min_size(Vec2::new(0.0, 36.0)),
+    )
+}
+
+/// A compact outlined button for actions inside a row or list (Copy,
+/// Open, Not now): the same style as `button`, shorter.
+pub fn small_btn(ui: &mut Ui, text: &str) -> egui::Response {
+    ui.add(egui::Button::new(semibold(text, SMALL).color(TEXT())).min_size(Vec2::new(0.0, 28.0)))
+}
+
+/// The compact red button, for a row in a list.
+pub fn danger_small(ui: &mut Ui, text: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(semibold(text, SMALL).color(ERROR()))
+            .stroke(Stroke::new(1.0_f32, ERROR().gamma_multiply(0.5)))
+            .min_size(Vec2::new(0.0, 28.0)),
+    )
+}
+
+/// A button that deletes or clears something: outlined, in red.
+pub fn danger(ui: &mut Ui, icon: &str, text: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(semibold(with_icon(icon, text), BODY).color(ERROR()))
+            .stroke(Stroke::new(1.0_f32, ERROR().gamma_multiply(0.5)))
             .min_size(Vec2::new(0.0, 36.0)),
     )
 }
@@ -933,7 +1183,7 @@ pub fn button(ui: &mut Ui, icon: &str, text: &str) -> egui::Response {
 pub fn button_enabled(ui: &mut Ui, enabled: bool, icon: &str, text: &str) -> egui::Response {
     ui.add_enabled(
         enabled,
-        egui::Button::new(semibold(with_icon(icon, text), 14.0)).min_size(Vec2::new(0.0, 36.0)),
+        egui::Button::new(semibold(with_icon(icon, text), BODY)).min_size(Vec2::new(0.0, 36.0)),
     )
 }
 
@@ -953,7 +1203,7 @@ pub fn segmented(ui: &mut Ui, options: &[&str], selected: usize, width: f32) -> 
                     / options.len() as f32;
                 for (i, o) in options.iter().enumerate() {
                     let on = i == selected;
-                    let b = egui::Button::new(semibold(*o, 13.0).color(if on {
+                    let b = egui::Button::new(semibold(*o, SMALL).color(if on {
                         TEXT()
                     } else {
                         MUTED()
@@ -1021,12 +1271,12 @@ pub fn nav_item(
             egui::pos2(rect.left() + 44.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             label,
-            FontId::new(14.5, FontFamily::Name("semibold".into())),
+            FontId::new(BODY, FontFamily::Name("semibold".into())),
             c,
         );
         if let Some(b) = badge {
             let galley =
-                painter.layout_no_wrap(b.to_string(), FontId::proportional(11.5), ACCENT());
+                painter.layout_no_wrap(b.to_string(), FontId::proportional(SMALL), ACCENT());
             let bw = galley.size().x + 14.0;
             let br = egui::Rect::from_center_size(
                 egui::pos2(rect.right() - 10.0 - bw / 2.0, rect.center().y),
@@ -1044,111 +1294,6 @@ pub fn nav_item(
     } else {
         resp
     }
-}
-
-fn duration(ms: u128) -> String {
-    if ms >= 1000 {
-        format!("{:.1} s", ms as f64 / 1000.0)
-    } else {
-        format!("{ms} ms")
-    }
-}
-
-/// The step tracker: one tile per step, in a grid (3 across when there's
-/// room), each with a status icon, the step's name and a short detail.
-pub fn stepper(ui: &mut Ui, names: &[&str], steps: &[Step], waiting: &[&str]) {
-    let cols = if ui.available_width() > 640.0 {
-        3
-    } else if ui.available_width() > 400.0 {
-        2
-    } else {
-        1
-    };
-    egui::Grid::new(("stepper", names.len()))
-        .num_columns(cols)
-        .spacing([10.0, 10.0])
-        .min_col_width((ui.available_width() - 10.0 * (cols as f32 - 1.0)) / cols as f32)
-        .max_col_width((ui.available_width() - 10.0 * (cols as f32 - 1.0)) / cols as f32)
-        .show(ui, |ui| {
-            for (i, name) in names.iter().enumerate() {
-                let st = steps.iter().find(|s| s.name == *name);
-                inset(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let (r, _) =
-                            ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::hover());
-                        let p = ui.painter_at(r);
-                        match st.map(|s| s.status) {
-                            Some(StepStatus::Passed) => {
-                                p.circle_filled(r.center(), 13.0, ACCENT_BTN());
-                                p.text(
-                                    r.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    icon::CHECK,
-                                    FontId::proportional(14.0),
-                                    ON_ACCENT(),
-                                );
-                            }
-                            Some(StepStatus::Failed) => {
-                                p.circle_filled(r.center(), 13.0, ERROR());
-                                p.text(
-                                    r.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    icon::X,
-                                    FontId::proportional(14.0),
-                                    CARD(),
-                                );
-                            }
-                            Some(StepStatus::Skipped) => {
-                                p.circle_stroke(r.center(), 11.0, Stroke::new(2.0_f32, BORDER()));
-                                p.text(
-                                    r.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    "–",
-                                    FontId::proportional(13.0),
-                                    MUTED(),
-                                );
-                            }
-                            Some(StepStatus::Running) => {
-                                ui.put(r, egui::Spinner::new().size(20.0).color(ACCENT()));
-                            }
-                            None => {
-                                p.circle_stroke(r.center(), 11.0, Stroke::new(2.0_f32, BORDER()));
-                            }
-                        }
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            ui.add(egui::Label::new(semibold(*name, 14.0)).truncate());
-                            let detail = match st {
-                                Some(s) if s.status == StepStatus::Running => {
-                                    "Running…".to_string()
-                                }
-                                Some(s) => {
-                                    let d = s.detail.lines().next().unwrap_or("").trim();
-                                    let t = if s.millis > 0 {
-                                        duration(s.millis)
-                                    } else {
-                                        String::new()
-                                    };
-                                    match (d.is_empty(), t.is_empty()) {
-                                        (true, _) => t,
-                                        (false, true) => d.to_string(),
-                                        (false, false) => format!("{d} · {t}"),
-                                    }
-                                }
-                                None => waiting.get(i).copied().unwrap_or("Waiting").to_string(),
-                            };
-                            ui.add(
-                                egui::Label::new(RichText::new(detail).size(12.5).color(MUTED()))
-                                    .truncate(),
-                            );
-                        });
-                    });
-                });
-                if (i + 1) % cols == 0 {
-                    ui.end_row();
-                }
-            }
-        });
 }
 
 /// Draw a toast in the bottom-right corner. Returns false once it's gone.
@@ -1179,12 +1324,51 @@ pub fn toast(ctx: &egui::Context, text: &str, age_secs: f32, bottom_gap: f32) ->
                     ui.set_max_width(380.0);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(icon::CIRCLE_CHECK).size(18.0).color(ACCENT()));
-                        ui.add(egui::Label::new(RichText::new(text).size(14.0)).wrap());
+                        ui.add(egui::Label::new(RichText::new(text).size(BODY)).wrap());
                     });
                 });
         });
-    ctx.request_repaint();
+    // Redraw only to start the fade and while fading, not every frame.
+    let fade_at = SHOW - 0.4;
+    ctx.request_repaint_after(if age_secs < fade_at {
+        std::time::Duration::from_secs_f32(fade_at - age_secs)
+    } else {
+        SPIN_FRAME
+    });
     true
+}
+
+/// How often a spinner moves: 15 times a second looks smooth enough and
+/// costs a quarter of drawing every frame (egui's own spinner does that).
+pub const SPIN_FRAME: std::time::Duration = std::time::Duration::from_millis(66);
+/// For slow glows and pulses.
+pub const SLOW_FRAME: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Draw a turning arc around `c`, and ask for the next frame in SPIN_FRAME.
+/// Every spinner on screen shares that one timer.
+pub fn paint_spinner(ui: &egui::Ui, c: egui::Pos2, radius: f32, width: f32, color: Color32) {
+    let t = ui.input(|i| i.time) as f32;
+    let start = t * 4.0;
+    let pts: Vec<egui::Pos2> = (0..=20)
+        .map(|k| {
+            let a = start + k as f32 / 20.0 * std::f32::consts::TAU * 0.7;
+            c + Vec2::new(a.cos(), a.sin()) * radius
+        })
+        .collect();
+    ui.painter()
+        .add(egui::Shape::line(pts, Stroke::new(width, color)));
+    ui.ctx().request_repaint_after(SPIN_FRAME);
+}
+
+/// A spinner in the layout, in place of egui's (which redraws every frame).
+pub fn spinner(ui: &mut egui::Ui) -> egui::Response {
+    let size = 20.0;
+    let (r, resp) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+    if ui.is_rect_visible(r) {
+        let color = ui.visuals().strong_text_color();
+        paint_spinner(ui, r.center(), size / 2.0 - 2.0, 2.5, color);
+    }
+    resp
 }
 
 #[cfg(test)]

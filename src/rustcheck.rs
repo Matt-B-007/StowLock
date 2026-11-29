@@ -75,7 +75,7 @@ fn first_version(text: &str) -> Option<String> {
 ///   stable-x86_64-unknown-linux-gnu - Up to date : 1.100.0 (… 2026-11-09)
 pub fn parse_check(output: &str) -> Option<RustState> {
     let text = crate::util::strip_ansi(output);
-    let ver = regex::Regex::new(r"\b(\d+\.\d+\.\d+)\b").unwrap();
+    let ver = crate::re!(r"\b(\d+\.\d+\.\d+)\b");
     let line = text.lines().find(|l| {
         let l = l.to_ascii_lowercase();
         l.contains("stable") && (l.contains("up to date") || l.contains("update available"))

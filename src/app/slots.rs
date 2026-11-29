@@ -86,7 +86,7 @@ impl SlotState {
     pub fn mark(&self) -> ui::Mark {
         match self {
             SlotState::Loaded | SlotState::Waiting => ui::Mark::Hollow,
-            SlotState::Working { .. } => ui::Mark::Spinning,
+            SlotState::Working { .. } => ui::Mark::Busy,
             SlotState::ChecksFailed | SlotState::BuildFailed | SlotState::Problem(_) => {
                 ui::Mark::Cross
             }
@@ -340,6 +340,18 @@ impl App {
     }
 
     /// Every project in the list, in the order they were added.
+    /// How many projects are in the list (what `slot_views().len()` gives,
+    /// without building the list).
+    pub(super) fn slot_count(&self) -> usize {
+        let listed = |s: &Session, busy: &Option<String>| has_project(s) || busy.is_some();
+        usize::from(listed(&self.session, &self.busy))
+            + self
+                .parked
+                .iter()
+                .filter(|s| listed(&s.session, &s.busy))
+                .count()
+    }
+
     pub(super) fn slot_views(&self) -> Vec<SlotView> {
         let mut v: Vec<SlotView> = Vec::new();
         let mut add = |id: u64,

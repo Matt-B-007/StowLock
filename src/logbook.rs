@@ -274,6 +274,9 @@ pub fn shorten(text: &str) -> Vec<String> {
 #[derive(Default)]
 struct Inner {
     entries: VecDeque<LogEntry>,
+    /// Goes up whenever the entries change (so the window can tell when to
+    /// redo the lines it shows).
+    version: u64,
     file: Option<PathBuf>,
     runs: VecDeque<Run>,
     failing_command: Option<(String, Option<i32>)>,
@@ -342,6 +345,7 @@ impl Logger {
             }
         }
         g.entries.push_back(entry);
+        g.version += 1;
         while g.entries.len() > MAX_ENTRIES {
             g.entries.pop_front();
         }
@@ -400,6 +404,26 @@ impl Logger {
         self.inner.lock().unwrap().entries.iter().cloned().collect()
     }
 
+    /// Changes whenever a line is added or the log is cleared.
+    pub fn version(&self) -> u64 {
+        self.inner.lock().unwrap().version
+    }
+
+    /// The last `n` entries that pass `keep`, oldest first (copies only those).
+    pub fn recent(&self, n: usize, keep: impl Fn(&LogEntry) -> bool) -> Vec<LogEntry> {
+        let g = self.inner.lock().unwrap();
+        let mut v: Vec<LogEntry> = g
+            .entries
+            .iter()
+            .rev()
+            .filter(|e| keep(e))
+            .take(n)
+            .cloned()
+            .collect();
+        v.reverse();
+        v
+    }
+
     pub fn last_lines(&self, n: usize) -> Vec<String> {
         let g = self.inner.lock().unwrap();
         let start = g.entries.len().saturating_sub(n);
@@ -415,7 +439,9 @@ impl Logger {
     }
 
     pub fn clear(&self) {
-        self.inner.lock().unwrap().entries.clear();
+        let mut g = self.inner.lock().unwrap();
+        g.entries.clear();
+        g.version += 1;
     }
 
     // ----- step timeline of the latest run -----
@@ -662,5 +688,27 @@ mod tests {
             "results kept"
         );
         assert_eq!(shorten("a\nb").len(), 2);
+    }
+
+    #[test]
+    fn recent_copies_only_the_lines_asked_for() {
+        let l = Logger::new(None);
+        let v0 = l.version();
+        for n in 0..10 {
+            l.for_project(if n % 2 == 0 { "a" } else { "b" })
+                .info("t", &format!("line {n}"));
+        }
+        assert!(l.version() > v0, "adding lines changes the version");
+        let got = l.recent(3, |e| e.project == "a");
+        let msgs: Vec<&str> = got.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(
+            msgs,
+            ["line 4", "line 6", "line 8"],
+            "newest three, oldest first"
+        );
+        let before = l.version();
+        l.clear();
+        assert_ne!(l.version(), before, "clearing changes the version");
+        assert!(l.recent(5, |_| true).is_empty());
     }
 }

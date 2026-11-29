@@ -156,6 +156,9 @@ pub struct Config {
     pub watch_downloads: bool,
     /// The folder to watch ("" = your Downloads folder).
     pub watch_folder: String,
+    /// The "StowLock isn't installed" notice was dismissed (Settings ›
+    /// About still offers to install).
+    pub install_notice_dismissed: bool,
 }
 
 impl Default for Config {
@@ -198,6 +201,7 @@ impl Default for Config {
             use_xwayland: true,
             watch_downloads: true,
             watch_folder: String::new(),
+            install_notice_dismissed: false,
         }
     }
 }

@@ -29,7 +29,7 @@ use eframe::egui::{self, RichText};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 mod action_bar;
@@ -49,25 +49,6 @@ mod slots;
 mod stage;
 #[cfg(test)]
 mod ui_tests;
-
-/// What each step tile says before it runs.
-const WAITING: [&str; 6] = [
-    "Waiting",
-    "Waiting",
-    "Waiting",
-    "After checks pass",
-    "After push",
-    "After release",
-];
-
-const STEPS: [&str; 6] = [
-    "Extract & clean",
-    "Pre-flight tests",
-    "Secret scan",
-    "Commit & push",
-    "Tag & release",
-    "Archive zip",
-];
 
 #[derive(Default, Clone)]
 struct EnvStatus {
@@ -99,6 +80,10 @@ enum Msg {
     Env(Box<EnvStatus>),
     Repos(String, Result<Vec<String>, String>),
     Picked(Vec<PathBuf>),
+    /// Zips handed over by another launch of StowLock.
+    Pending(Vec<PathBuf>),
+    /// New zips in the watched folder.
+    Offers(Vec<PathBuf>),
     Staged(Result<StageResult, String>),
     Checked(Checks),
     Pushed(Result<PushOutcome, String>),
@@ -220,8 +205,10 @@ struct Session {
     commit_edited: bool,
     archive_after: bool,
     archive_move: bool,
-    stage: Option<StageResult>,
-    checks: Option<Checks>,
+    /// Shared, so copying a Session (done while drawing) doesn't copy the
+    /// file lists and test output.
+    stage: Option<Arc<StageResult>>,
+    checks: Option<Arc<Checks>>,
     override_tests: bool,
     run_cmd: String,
     pass_env: bool,
@@ -337,6 +324,10 @@ struct BugForm {
     include_public: bool,
     include_username: bool,
     preview: String,
+    /// How many details the preview hides (counted when it's rebuilt).
+    hidden: usize,
+    /// Crash reports saved (counted when the report is opened or rebuilt).
+    crashes: usize,
     confirm_issue: bool,
     /// The repo the issue goes to is private (only the owner sees it).
     issue_private: Option<bool>,
@@ -397,13 +388,21 @@ pub struct App {
     ready_dont_show: bool,
     /// The log drawer shows every project's lines, not just this one's.
     log_all: bool,
-    /// New zips in your Downloads folder.
-    watcher: intake_ui::Watcher,
+    /// The log drawer's lines, kept until the log or its filter changes.
+    #[allow(clippy::type_complexity)]
+    log_view: Option<((u64, Option<String>), Vec<(Level, String)>)>,
+    /// New zips in your Downloads folder, to offer.
+    offers: Vec<PathBuf>,
+    /// What the background watcher looks at.
+    watch_want: intake_ui::WatchWant,
     /// Restart into the installed update once no work is running.
     restart_when_idle: Option<PathBuf>,
     /// What the taskbar shows now (sent again only when it changes).
     taskbar: String,
-    projects: Vec<ProjectInfo>,
+    /// Shared, so screens can walk it without copying it each frame.
+    projects: Arc<Vec<ProjectInfo>>,
+    /// projects.json as last read, and when it was last changed on disk.
+    saved_cache: Option<(Option<std::time::SystemTime>, Arc<ProjectsState>)>,
     /// Earlier attempts StowLock set aside (Projects > Saved earlier attempts).
     attempts: Vec<crate::attempts::Attempt>,
     confirm_delete_attempt: Option<usize>,
@@ -440,6 +439,13 @@ pub struct App {
     /// A version to go back to, offered after this one crashed.
     rollback_offer: Option<String>,
     installed: bool,
+    /// This copy is the installed one (`installed` also turns true when the
+    /// install notice is dismissed).
+    really_installed: bool,
+    /// Settings shows its sections down the left (a wide window).
+    settings_side: bool,
+    /// The Settings section at the top of the page, for the list's highlight.
+    settings_seen: &'static str,
     /// Version of the installed copy when the running copy isn't it.
     installed_version: Option<String>,
     /// Set when pacman installed StowLock (the AUR package): updates go through paru/yay.
@@ -479,7 +485,6 @@ pub struct App {
     /// The running check was started with Check now (so say the result).
     update_manual: bool,
     install_inst: InstallPaths,
-    last_pending_poll: Instant,
     archive_note_seen: bool,
     _guard: Option<instance::InstanceGuard>,
 }
@@ -562,8 +567,10 @@ impl App {
             quit_ok: false,
             ready_dont_show: false,
             log_all: false,
+            log_view: None,
             restart_when_idle: None,
-            watcher: Default::default(),
+            offers: Vec::new(),
+            watch_want: Arc::new(Mutex::new((false, String::new()))),
             taskbar: String::new(),
             saved_config: config.clone(),
             config,
@@ -577,7 +584,8 @@ impl App {
             tab: Tab::Stage,
             prev_tab: Tab::Stage,
             env: EnvStatus::default(),
-            projects: Vec::new(),
+            projects: Arc::new(Vec::new()),
+            saved_cache: None,
             attempts: Vec::new(),
             confirm_delete_attempt: None,
             confirm_clear_attempts: false,
@@ -604,6 +612,8 @@ impl App {
                 include_public: false,
                 include_username: false,
                 preview: String::new(),
+                hidden: 0,
+                crashes: 0,
                 confirm_issue: false,
                 issue_private: None,
                 created: chrono::Local::now(),
@@ -625,6 +635,9 @@ impl App {
             crash_report,
             rollback_offer,
             installed,
+            really_installed: installed,
+            settings_side: false,
+            settings_seen: "",
             installed_version,
             pacman_pkg,
             build: None,
@@ -647,7 +660,6 @@ impl App {
             update_note: None,
             update_manual: false,
             install_inst: inst,
-            last_pending_poll: Instant::now(),
             archive_note_seen: false,
             paths,
             _guard: guard,
@@ -658,6 +670,15 @@ impl App {
         app.refresh_projects();
         // GitHub builds that were running when StowLock last closed.
         app.resume_watches();
+        // Zips from other launches and from the Downloads folder, found on a
+        // thread of their own so an idle window doesn't redraw.
+        app.watch_downloads();
+        intake_ui::start_watcher(
+            app.paths.clone(),
+            &app.watch_want,
+            app.tx.clone(),
+            app.egui_ctx.clone(),
+        );
         if let Some(z) = zip_arg {
             app.load_zip(z);
         }
@@ -726,8 +747,10 @@ fn wants_light(choice: &str, system: Option<egui::Theme>) -> bool {
 fn count_hidden(text: &str) -> usize {
     // Every placeholder the report writes in place of something private,
     // and each home-folder path shortened to "~/…".
-    let re = regex::Regex::new(r"<(account|repo|org|user|host|email|hidden|workspace|ip|mac|secret|steamid)(-\d+)?>|\[removed\]|\[REDACTED[^\]]*\]|left out\]|(^|[\s\x22'=(:\[])~/").unwrap();
-    re.find_iter(text).count()
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"<(account|repo|org|user|host|email|hidden|workspace|ip|mac|secret|steamid)(-\d+)?>|\[removed\]|\[REDACTED[^\]]*\]|left out\]|(^|[\s\x22'=(:\[])~/").unwrap()
+    });
+    RE.find_iter(text).count()
 }
 
 /// "2026-11-23-111459" -> "Nov 23, 11:14".
@@ -855,14 +878,9 @@ impl eframe::App for App {
         while let Ok(m) = self.rx.try_recv() {
             self.handle(m);
         }
-        if self.last_pending_poll.elapsed() > Duration::from_secs(1) {
-            self.last_pending_poll = Instant::now();
-            if let Some(z) = instance::take_pending(&self.paths).into_iter().last() {
-                self.load_zip(z);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            }
-        }
-        ctx.request_repaint_after(Duration::from_secs(1));
+        // Workers and the watcher wake the window when something happens; a
+        // slow heartbeat keeps "5 min ago" times and list tidying current.
+        ctx.request_repaint_after(Duration::from_secs(30));
         // Back in front: GitHub may have changed meanwhile (a repo deleted, say).
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         if focused && !self.was_focused && self.env.login.is_some() {
@@ -906,9 +924,6 @@ impl eframe::App for App {
         // Pasted zips, and new ones in Downloads.
         self.paste_zips(ctx);
         self.watch_downloads();
-        if self.config.watch_downloads {
-            ctx.request_repaint_after(Duration::from_secs(3));
-        }
         let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
         if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::O)) {
             self.pick_zip();
@@ -940,6 +955,22 @@ impl eframe::App for App {
                 // A faint dot grid behind empty areas (House Standard v1.3).
                 if !self.config.plain_look {
                     ui::dot_grid(ui.painter(), ui.max_rect());
+                }
+                // Settings: its sections down the left in a wide window,
+                // staying put while the page scrolls.
+                self.settings_side = self.tab == Tab::Settings && ui.available_width() >= 820.0;
+                if self.settings_side {
+                    egui::Panel::left("settings_nav")
+                        .resizable(false)
+                        .exact_size(190.0)
+                        .show_separator_line(false)
+                        .frame(egui::Frame::new().inner_margin(egui::Margin {
+                            left: 0,
+                            right: 24,
+                            top: 0,
+                            bottom: 0,
+                        }))
+                        .show(ui, |ui| self.settings_nav(ui));
                 }
                 // Sideways scrolling only when the window is narrower than
                 // the screens can be: text never wraps a letter per line.

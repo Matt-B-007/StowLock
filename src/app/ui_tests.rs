@@ -37,12 +37,22 @@ fn steps(h: &mut Harness<'_, App>, n: usize) {
 /// Click the button whose name contains `text`.
 fn click_button(h: &mut Harness<'_, App>, text: &str) {
     let n = h
-        .get_all_by_label_contains(text)
+        .query_all_by_label_contains(text)
         .find(|n| {
             n.accesskit_node().role() == egui::accesskit::Role::Button
                 || n.accesskit_node().role() == egui::accesskit::Role::CheckBox
         })
-        .unwrap_or_else(|| panic!("no button named like \"{text}\""));
+        .unwrap_or_else(|| {
+            let st = h.state();
+            panic!(
+                "no button named like \"{text}\" (ready {:?}, confirm {}, typing {}, palette {}, tour {:?})",
+                st.ready,
+                st.session.confirm,
+                h.ctx.egui_wants_keyboard_input(),
+                st.palette.is_some(),
+                st.tour_step
+            )
+        });
     n.click_accesskit();
     steps(h, 2);
 }
@@ -173,6 +183,54 @@ fn click_through_the_app() {
         h.get_all_by_label_contains("Ready to push").count() > 0,
         "no ready-to-push pop-up"
     );
+    // A passing check that can't be pushed (here, a version that isn't
+    // valid) isn't "ready": no pop-up, and the review page can't push.
+    {
+        let c = (*h.state().session.checks.clone().unwrap()).clone();
+        let a = h.state_mut();
+        a.session.tag = "not a version".into();
+        a.ready.clear();
+        a.session.review_when_ready = true;
+        a.handle(Msg::Checked(c));
+        assert!(a.ready.is_empty(), "a blocked project got the ready pop-up");
+        assert!(!a.push_blockers_now().is_empty());
+        a.session.confirm = true; // the review page, opened another way
+                                  // Nothing else holding the button back.
+        a.session.public_ack = true;
+        a.session.older_ack = true;
+    }
+    steps(&mut h, 3);
+    let push = h
+        .query_all_by_label_contains("Push not a version")
+        .next()
+        .expect("the review page's push button");
+    assert!(
+        egui_kittest::kittest::NodeT::accesskit_node(&push).is_disabled(),
+        "the review page could push past a blocker"
+    );
+    assert!(h.query_by_label_contains("Blocked:").is_some());
+    {
+        let a = h.state_mut();
+        a.session.confirm = false;
+        a.session.tag = "v0.2.0".into();
+        a.session.review_when_ready = false;
+        a.session.public_ack = false;
+        a.session.older_ack = false;
+    }
+    steps(&mut h, 2);
+    // The checks' result arrives a moment before the job ends. A frame
+    // drawn in between must not lose the pop-up.
+    {
+        let c = (*h.state().session.checks.clone().unwrap()).clone();
+        let a = h.state_mut();
+        a.ready.clear();
+        a.busy = Some("Checking demo-app".into());
+        a.session.review_when_ready = true;
+        a.handle(Msg::Checked(c));
+    }
+    steps(&mut h, 3);
+    h.state_mut().handle(Msg::Done);
+    steps(&mut h, 2);
     click_button(&mut h, "Review and push demo-app");
     assert!(h.state().session.confirm, "the review page didn't open");
     assert!(
@@ -237,7 +295,7 @@ fn click_through_the_app() {
 
     // Finished state: no "already exists" warning, the next steps instead.
     assert!(h.query_by_label_contains("View on GitHub").is_some());
-    assert!(h.query_by_label_contains("Stage another zip").is_some());
+    assert!(h.query_by_label_contains("Add another zip").is_some());
     assert!(h.query_by_label_contains("already exists").is_none());
     assert!(
         d.path().join("gh").exists(),
@@ -550,6 +608,7 @@ fn several_projects_at_once() {
     h.state_mut().load_zip(quick.clone());
     steps(&mut h, 3);
     assert_eq!(h.state().slot_views().len(), 2, "both are in the list");
+    assert_eq!(h.state().slot_count(), h.state().slot_views().len());
     assert_eq!(
         h.state().session.slug,
         "quick-two",
@@ -615,11 +674,13 @@ fn several_projects_at_once() {
         .is_some());
     click_button(&mut h, "Keep both");
     assert_eq!(h.state().slot_views().len(), 3);
+    assert_eq!(h.state().slot_count(), h.state().slot_views().len());
     // Remove from list takes it off; nothing else changes.
     let id = h.state().slot_id;
     h.state_mut().remove_slot(id);
     steps(&mut h, 2);
     assert_eq!(h.state().slot_views().len(), 2);
+    assert_eq!(h.state().slot_count(), h.state().slot_views().len());
 }
 
 #[test]

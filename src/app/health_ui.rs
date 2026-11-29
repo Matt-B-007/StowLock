@@ -10,51 +10,73 @@ impl App {
             self.survey_tools();
         }
         let tools = self.tools.clone().unwrap_or_default();
+        let missing = crate::tools::missing_packages(&tools);
+        let mut install: Option<Vec<String>> = None;
         ui::card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(ui::semibold("Your tools", 15.0));
-                if ui.small_button("Check again").clicked() {
-                    self.survey_tools();
-                }
+                ui::section_title(ui, "Your tools");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui::button(ui, ui::icon::REFRESH, "Check again").clicked() {
+                        self.survey_tools();
+                    }
+                    if missing.len() > 1 && !self.tools_busy {
+                        let label = format!("Install all missing ({})", missing.len());
+                        if ui::button_enabled(ui, self.busy.is_none(), ui::icon::DOWNLOAD, &label)
+                            .on_hover_text(format!(
+                                "Runs {} after you approve your password prompt",
+                                crate::tools::pacman_command(&missing)
+                            ))
+                            .clicked()
+                        {
+                            install = Some(missing.clone());
+                        }
+                    }
+                });
             });
-            ui.label(ui::muted("What checks use on this computer. Missing ones mean some checks can't run here (GitHub still runs them).").size(12.5));
+            ui.add(egui::Label::new(ui::muted("What checks use on this computer. A missing one means some checks can't run here; GitHub still runs them.").size(ui::SMALL)).wrap());
+            if self.tools_busy {
+                ui.horizontal(|ui| {
+                    ui::spinner(ui);
+                    ui.label("Installing (approve the password prompt)…");
+                });
+            }
             if tools.is_empty() {
                 ui.label(ui::muted("Looking…"));
                 return;
             }
-            egui::Grid::new("tools")
-                .num_columns(3)
-                .spacing([14.0, 4.0])
-                .show(ui, |ui| {
-                    for t in &tools {
-                        ui.label(t.name);
-                        match (&t.version, t.other_fix) {
-                            (Some(v), _) => ui.label(
-                                RichText::new(format!("{} {v}", ui::icon::CHECK)).color(SUCCESS()),
-                            ),
-                            (None, Some(fix)) => {
-                                ui.label(RichText::new(format!("needs: {fix}")).color(WARNING()))
-                            }
-                            (None, None) => ui.label(RichText::new("missing").color(WARNING())),
-                        };
-                        ui.label(ui::muted(t.why).size(12.5));
-                        ui.end_row();
+            let idle = self.busy.is_none() && !self.tools_busy;
+            for t in &tools {
+                ui::setting(ui, t.name, t.why, |ui| match (&t.version, t.other_fix) {
+                    (Some(v), _) => {
+                        ui.label(
+                            RichText::new(format!("{} {v}", ui::icon::CHECK)).color(SUCCESS()),
+                        );
+                    }
+                    (None, Some(fix)) => {
+                        ui.label(ui::mono(fix).size(ui::SMALL).color(WARNING()));
+                        if ui::small_btn(ui, "Copy").clicked() {
+                            ui.ctx().copy_text(fix.to_string());
+                            self.toast("Copied.");
+                        }
+                    }
+                    (None, None) => {
+                        ui.label(RichText::new("Missing").color(WARNING()));
+                        if !t.package.is_empty()
+                            && ui::named(
+                                ui.add_enabled(idle, egui::Button::new("Install")),
+                                &format!("Install {}", t.name),
+                            )
+                            .clicked()
+                        {
+                            install = Some(vec![t.package.to_string()]);
+                        }
                     }
                 });
-            let missing = crate::tools::missing_packages(&tools);
-            ui.horizontal_wrapped(|ui| {
-                self.install_button(ui, &missing, false);
-                if let Some(fix) = tools
-                    .iter()
-                    .find_map(|t| t.version.is_none().then_some(t.other_fix).flatten())
-                {
-                    ui.label(ui::mono(fix));
-                    if ui.small_button("Copy").clicked() {
-                        ui.ctx().copy_text(fix.to_string());
-                    }
-                }
-            });
+            }
         });
+        if let Some(p) = install {
+            self.install_tools(p, false);
+        }
         ui.add_space(8.0);
     }
 
@@ -66,24 +88,25 @@ impl App {
         let testing = self.selftest_running;
         ui::card_active(ui, testing, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(ui::semibold("Self-test", 15.0));
+                ui::section_title(ui, "Self-test");
                 if testing {
-                    ui.spinner();
+                    ui::spinner(ui);
                     ui.label(ui::muted("Running… about a minute."));
                 } else if self.selftest_waiting {
-                    ui.spinner();
+                    ui::spinner(ui);
                     ui.label(ui::muted("Waiting for the checks running now to finish."));
                 }
             });
-            ui.add(egui::Label::new(ui::muted("Tries every part of StowLock in a sandbox. It never touches your projects and never writes to GitHub; when you're signed in it also checks your sign-in, read-only.").size(12.5)).wrap());
+            ui.add(egui::Label::new(ui::muted("Tries every part of StowLock in a sandbox. It never touches your projects and never writes to GitHub; when you're signed in it also checks your sign-in, read-only.").size(ui::SMALL)).wrap());
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add_enabled(
-                        !self.selftest_running && !self.selftest_waiting,
-                        egui::Button::new(RichText::new("Run self-test").strong()),
-                    )
-                    .clicked()
+                if ui::button_enabled(
+                    ui,
+                    !self.selftest_running && !self.selftest_waiting,
+                    ui::icon::PLAY,
+                    "Run self-test",
+                )
+                .clicked()
                 {
                     run = true;
                 }
@@ -113,22 +136,23 @@ impl App {
                         egui::Label::new(
                             RichText::new(format!("{word}: {} {} — {}", c.id, c.name, c.detail))
                                 .color(col)
-                                .size(12.5),
+                                .size(ui::SMALL),
                         )
                         .wrap(),
                     );
                 }
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Copy summary").clicked() {
+                    if ui::button(ui, ui::icon::COPY, "Copy summary").clicked() {
                         let text = report::redact(&r.to_markdown(), &self.redact_ctx());
                         ui.ctx().copy_text(text);
                     }
-                    if failed > 0 && ui.button("Copy AI fix prompt").clicked() {
+                    if failed > 0 && ui::button(ui, ui::icon::COPY, "Copy AI fix prompt").clicked()
+                    {
                         ui.ctx()
                             .copy_text(report::redact(&r.ai_prompts(), &self.redact_ctx()));
                     }
                     if let Some(p) = path {
-                        if ui.button("Open report").clicked() {
+                        if ui::button(ui, ui::icon::FILE_TEXT, "Open report").clicked() {
                             let _ = proc::xdg_open(&p.display().to_string());
                         }
                     }
@@ -137,8 +161,8 @@ impl App {
         });
         ui.add_space(8.0);
         self.tools_card(ui);
-        ui.label(ui::semibold("From your own use", 15.0));
-        ui.add(egui::Label::new(ui::muted("How each part did the last time you used it. \"Needs attention\" means the last try didn't finish; it clears when that part next works.").size(12.5)).wrap());
+        ui::section_title(ui, "From your own use");
+        ui.add(egui::Label::new(ui::muted("How each part did the last time you used it. \"Needs attention\" means the last try didn't finish; it clears when that part next works.").size(ui::SMALL)).wrap());
         ui.add_space(4.0);
         let cols = if ui.available_width() > 900.0 {
             4
@@ -170,7 +194,7 @@ impl App {
                                     egui::Sense::hover(),
                                 );
                                 ui.painter().circle_filled(r.center(), 4.0, col);
-                                ui.add(egui::Label::new(ui::semibold(*a, 14.0)).truncate());
+                                ui.add(egui::Label::new(ui::semibold(*a, ui::BODY)).truncate());
                             });
                             let note = if s.status == Health::NotUsed {
                                 "Not used yet".to_string()
@@ -179,7 +203,7 @@ impl App {
                             } else {
                                 format!("{} · {}", s.status.label(), s.hint)
                             };
-                            ui.add(egui::Label::new(ui::muted(&note).size(12.5)).truncate())
+                            ui.add(egui::Label::new(ui::muted(&note).size(ui::SMALL)).truncate())
                                 .on_hover_text(format!("{note}\n{} · {}", s.source, s.checked_at));
                         })
                     });

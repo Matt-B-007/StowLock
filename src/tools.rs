@@ -26,7 +26,7 @@ fn version_of(program: &str, args: &[&str]) -> Option<String> {
         return None;
     }
     let text = o.combined();
-    let re = regex::Regex::new(r"\b(\d+\.\d+(?:\.\d+)?)\b").unwrap();
+    let re = crate::re!(r"\b(\d+\.\d+(?:\.\d+)?)\b");
     re.captures(&text).map(|c| c[1].to_string())
 }
 

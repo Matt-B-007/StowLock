@@ -418,8 +418,7 @@ fn split_line(l: &str) -> (&str, &str) {
 /// kept. Each command gets one short note of what was left out, at its end.
 pub fn privacy_filter(lines: &[String]) -> Vec<String> {
     let file_line =
-        Regex::new(r"^\s*(create|delete) mode \d+ |^\s*mode change \d+|^\s*rename .+ \(\d+%\)$")
-            .unwrap();
+        crate::re!(r"^\s*(create|delete) mode \d+ |^\s*mode change \d+|^\s*rename .+ \(\d+%\)$");
     let bodies: Vec<&str> = lines.iter().map(|l| split_line(l).1.trim_start()).collect();
     let keep = crate::logbook::mark_important(&bodies);
     let mut out: Vec<String> = Vec::new();
@@ -553,8 +552,7 @@ pub fn fold_repeats(lines: &[String]) -> Vec<String> {
             .map(|l| {
                 let t = split_line(l).1.trim().to_string();
                 // Thread ids and timings differ between runs.
-                Regex::new(r"\(\d+\)|finished in [\d.]+s|\d+ ms")
-                    .unwrap()
+                crate::re!(r"\(\d+\)|finished in [\d.]+s|\d+ ms")
                     .replace_all(&t, "")
                     .to_string()
             })

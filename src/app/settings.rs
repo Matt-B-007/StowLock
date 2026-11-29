@@ -14,12 +14,48 @@ const SETTINGS_SECTIONS: [&str; 8] = [
     "About",
 ];
 
+/// Text boxes in Settings are all this wide, so they line up.
+const FIELD_W: f32 = 300.0;
+
 impl App {
-    /// Scroll to this place when its section was picked from the list.
-    pub(super) fn jump_here(&mut self, ui: &mut egui::Ui, name: &str) {
+    /// Scroll to this place when its section was picked from the list, and
+    /// note which section is at the top of the page (for the list's
+    /// highlight).
+    pub(super) fn jump_here(&mut self, ui: &mut egui::Ui, name: &'static str) {
         if self.settings_jump == Some(name) {
             ui.scroll_to_cursor(Some(egui::Align::TOP));
             self.settings_jump = None;
+        }
+        if ui.cursor().top() <= ui.clip_rect().top() + 80.0 || self.settings_seen.is_empty() {
+            self.settings_seen = name;
+        }
+    }
+
+    /// The Settings sections down the left, beside the page (in a wide
+    /// window).
+    pub(super) fn settings_nav(&mut self, ui: &mut egui::Ui) {
+        ui::title(ui, "Settings", "");
+        ui.label(ui::muted("Saved as you change them").size(ui::SMALL));
+        ui.add_space(14.0);
+        for s in SETTINGS_SECTIONS {
+            let on = self.settings_seen == s;
+            let text = if on {
+                ui::semibold(s, ui::BODY).color(TEXT())
+            } else {
+                RichText::new(s).size(ui::BODY).color(MUTED())
+            };
+            let b = egui::Button::new(text)
+                .fill(if on {
+                    ui::CONTROL()
+                } else {
+                    egui::Color32::TRANSPARENT
+                })
+                .stroke(egui::Stroke::NONE)
+                .min_size(egui::vec2(ui.available_width(), 34.0));
+            let r = ui.add(b);
+            if r.clicked() {
+                self.settings_jump = Some(s);
+            }
         }
     }
 
@@ -28,7 +64,7 @@ impl App {
         self.jump_here(ui, "Help");
         let mut cmd = None;
         ui::card(ui, |ui| {
-            ui::section_title(ui, "HELP");
+            ui::section_title(ui, "Help");
             ui.horizontal_wrapped(|ui| {
                 if ui::button(ui, ui::icon::SEARCH, "Find a command  Ctrl+K").clicked() {
                     self.palette = Some(help::Palette::default());
@@ -56,306 +92,422 @@ impl App {
     }
 
     pub(super) fn settings_screen(&mut self, ui: &mut egui::Ui) {
-        ui::title(
-            ui,
-            "Settings",
-            "Saved as you change them · Ctrl+, opens this page",
-        );
-        ui.add_space(6.0);
-        // The sections, to jump straight to one.
-        ui.horizontal_wrapped(|ui| {
-            for s in SETTINGS_SECTIONS {
-                if ui.selectable_label(false, s).clicked() {
-                    self.settings_jump = Some(s);
+        // In a narrow window the sections are a row of links at the top;
+        // otherwise they're down the left (drawn by the window).
+        if !self.settings_side {
+            ui::title(ui, "Settings", "Saved as you change them");
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                for s in SETTINGS_SECTIONS {
+                    if ui.selectable_label(false, s).clicked() {
+                        self.settings_jump = Some(s);
+                    }
                 }
-            }
-        });
-        ui.add_space(8.0);
+            });
+            ui.add_space(8.0);
+        }
         self.appearance_and_updates(ui);
         ui.add_space(8.0);
         self.jump_here(ui, "GitHub account");
         ui::card(ui, |ui| self.account_panel(ui));
         ui.add_space(8.0);
+        self.folders_card(ui);
+        ui.add_space(8.0);
+        self.checks_cards(ui);
+        ui.add_space(8.0);
+        self.privacy_card(ui);
+        ui.add_space(8.0);
+        self.help_card(ui);
+        ui.add_space(8.0);
+        self.about_card(ui);
+    }
+
+    fn folders_card(&mut self, ui: &mut egui::Ui) {
         self.jump_here(ui, "Folders & defaults");
         ui::card(ui, |ui| {
-            ui::section_title(ui, "FOLDERS & DEFAULTS");
-            ui::switch(
+            ui::section_title(ui, "Folders & defaults");
+            ui::setting(
                 ui,
-                &mut self.config.watch_downloads,
-                "Offer new project zips that land in a folder",
-            );
-            if self.config.watch_downloads {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Folder");
+                "Workspace folder",
+                "Where projects are unpacked and kept.",
+                |ui| {
                     ui::named(
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.config.watch_folder)
-                                .hint_text("~/Downloads")
-                                .desired_width(260.0),
-                        ),
-                        "Folder to watch for new zips",
-                    );
-                    ui.label(ui::muted("Empty: your Downloads folder").size(12.5));
-                });
-            }
-            ui.add_space(4.0);
-            egui::Grid::new("general")
-                .max_col_width((ui.available_width() - 130.0).max(160.0))
-                .num_columns(2)
-                .spacing([12.0, 8.0])
-                .show(ui, |ui| {
-                    ui.label("Workspace folder");
-                    ui::named(
-                        ui.add(
+                        ui.add_sized(
+                            [FIELD_W, 32.0],
                             egui::TextEdit::singleline(&mut self.config.workspace_dir)
-                                .font(egui::TextStyle::Monospace)
-                                .desired_width(300.0),
+                                .font(egui::TextStyle::Monospace),
                         ),
                         "Workspace folder",
                     );
-                    ui.end_row();
-                    ui.label("New repos");
-                    ui::switch(ui, &mut self.config.default_private, "Private by default");
-                    ui.end_row();
-                    ui.label("Default license");
+                },
+            );
+            ui::setting_switch(
+                ui,
+                &mut self.config.watch_downloads,
+                "Offer new zips from a folder",
+                "A zip that finishes downloading there is offered at the top of Stage.",
+            );
+            if self.config.watch_downloads {
+                ui::setting(
+                    ui,
+                    "Folder to watch",
+                    "Empty: your Downloads folder.",
+                    |ui| {
+                        ui::named(
+                            ui.add_sized(
+                                [FIELD_W, 32.0],
+                                egui::TextEdit::singleline(&mut self.config.watch_folder)
+                                    .hint_text("~/Downloads"),
+                            ),
+                            "Folder to watch for new zips",
+                        );
+                    },
+                );
+            }
+            ui::setting_switch(
+                ui,
+                &mut self.config.default_private,
+                "New repos are private",
+                "You can still change it for each push.",
+            );
+            ui::setting(
+                ui,
+                "Default license",
+                "Added to new projects that have none.",
+                |ui| {
                     let cb = egui::ComboBox::from_id_salt("deflic")
+                        .width(FIELD_W - 8.0)
                         .selected_text(self.config.default_license.clone())
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut self.config.default_license,
-                                "none".to_string(),
-                                "none",
-                            );
-                            ui.selectable_value(
-                                &mut self.config.default_license,
-                                "MIT".to_string(),
-                                "MIT",
-                            );
-                            ui.selectable_value(
-                                &mut self.config.default_license,
-                                "GPL-3.0".to_string(),
-                                "GPL-3.0",
-                            );
+                            for l in ["none", "MIT", "GPL-3.0"] {
+                                ui.selectable_value(
+                                    &mut self.config.default_license,
+                                    l.to_string(),
+                                    l,
+                                );
+                            }
                         });
                     ui::named(cb.response, "Default license");
-                    ui.end_row();
-                    ui.label("License holder");
+                },
+            );
+            ui::setting(
+                ui,
+                "License holder",
+                "The name in new license files.",
+                |ui| {
                     ui::named(
-                        ui.add(
+                        ui.add_sized(
+                            [FIELD_W, 32.0],
                             egui::TextEdit::singleline(&mut self.config.license_holder)
-                                .hint_text("Your name")
-                                .desired_width(300.0),
+                                .hint_text("Your name"),
                         ),
                         "License holder",
                     );
-                    ui.end_row();
-                    ui.label("After push");
-                    ui.horizontal_wrapped(|ui| {
-                        ui::switch(ui, &mut self.config.archive_after_push, "Archive the zip");
-                        ui.radio_value(&mut self.config.archive_mode, "move".to_string(), "Move");
-                        ui.radio_value(&mut self.config.archive_mode, "copy".to_string(), "Copy");
-                    });
-                    ui.end_row();
-                    ui.label("Tag prefix");
+                },
+            );
+            ui::setting_switch(
+                ui,
+                &mut self.config.archive_after_push,
+                "Archive the zip after pushing",
+                "Kept in the workspace's _archive folder.",
+            );
+            if self.config.archive_after_push {
+                ui::setting(
+                    ui,
+                    "Archive by",
+                    "Move takes the zip out of Downloads; Copy leaves it there.",
+                    |ui| {
+                        let sel = usize::from(self.config.archive_mode == "copy");
+                        if let Some(i) = ui::segmented(ui, &["Move", "Copy"], sel, 160.0) {
+                            self.config.archive_mode = ["move", "copy"][i].to_string();
+                        }
+                    },
+                );
+            }
+            ui::setting(
+                ui,
+                "Tag prefix",
+                "Put before the version in tags, as in v1.2.0.",
+                |ui| {
                     ui::named(
-                        ui.add(
+                        ui.add_sized(
+                            [FIELD_W, 32.0],
                             egui::TextEdit::singleline(&mut self.config.tag_prefix)
-                                .desired_width(60.0),
+                                .font(egui::TextStyle::Monospace),
                         ),
                         "Tag prefix",
                     );
-                    ui.end_row();
-                });
+                },
+            );
         });
-        ui.add_space(8.0);
+    }
+
+    fn checks_cards(&mut self, ui: &mut egui::Ui) {
         self.jump_here(ui, "Checks");
         ui::card(ui, |ui| {
-            ui::section_title(ui, "CHECKS");
-            ui::switch(
+            ui::section_title(ui, "Checks before pushing");
+            ui::setting_switch(
                 ui,
                 &mut self.config.run_tests_before_push,
-                "Run tests before pushing",
+                "Run tests",
+                "Checks the project before anything goes to GitHub.",
             );
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Projects checked at the same time");
-                let sel = usize::from(self.config.checks_at_once >= 2);
-                if let Some(i) = ui::segmented(ui, &["One", "Two"], sel, 160.0) {
-                    self.config.checks_at_once = if i == 1 { 2 } else { 1 };
-                }
-            });
-            ui.add(egui::Label::new(ui::muted("With several zips, the others wait their turn. One at a time runs each at full speed; two at once suits a fast computer.").size(12.5)).wrap());
-            ui::switch(
+            ui::setting(
+                ui,
+                "Projects checked at once",
+                "Others wait their turn. Two suits a fast computer.",
+                |ui| {
+                    let sel = usize::from(self.config.checks_at_once >= 2);
+                    if let Some(i) = ui::segmented(ui, &["One", "Two"], sel, 160.0) {
+                        self.config.checks_at_once = if i == 1 { 2 } else { 1 };
+                    }
+                },
+            );
+            ui::setting(
+                ui,
+                "Test time limit",
+                "A check that runs longer is stopped.",
+                |ui| {
+                    ui::number_field(
+                        ui,
+                        &mut self.config.test_timeout_secs,
+                        30,
+                        3600,
+                        "seconds",
+                        "Test time limit",
+                    );
+                },
+            );
+            ui::setting_switch(
                 ui,
                 &mut self.config.ready_popup,
-                "Show a pop-up when a project is ready to push",
-            )
-            .on_hover_text("Off: the list under Stage shows it, and a desktop notification when StowLock isn't in front.");
-            ui::switch(
+                "Pop-up when ready to push",
+                "Off: the list under Stage still shows it, and a desktop notification when StowLock isn't in front.",
+            );
+        });
+        ui.add_space(8.0);
+        ui::card(ui, |ui| {
+            ui::section_title(ui, "Match GitHub");
+            ui::setting_switch(
                 ui,
-                &mut self.config.container_jobs,
-                "Run container jobs here too (an Arch or Fedora job, say), with podman",
-            )
-            .on_hover_text("Jobs that GitHub runs in a container image run here in the same image, instead of only on GitHub.");
-            if self.config.container_jobs {
-                if crate::preflight::containers_available() {
-                    ui.add(egui::Label::new(ui::muted("The first time, the job's image is downloaded once (an Arch image is about 500 MB); after that it's reused.").size(12.5)).wrap());
-                } else {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("podman isn't installed, so container jobs still run only on GitHub.").color(WARNING()));
-                        self.install_button(ui, &["podman".to_string()], false);
-                    });
-                }
-            }
-            ui::switch(ui, &mut self.config.match_github_checks, "Match GitHub's checks: run the project's own GitHub workflow steps")
-            .on_hover_text("Uses the same commands and settings as the project's .github/workflows files, and lists the steps only GitHub can run.");
-            ui::switch(ui, &mut self.config.clean_test_home, "Like GitHub's clean machine: a fresh home folder, without your desktop session")
-            .on_hover_text("Tests don't see your settings, app data or running desktop, as on GitHub. Tool caches are kept, so it stays fast.");
-            ui::switch(ui, &mut self.config.github_fonts, "Only GitHub's fonts: run checks with just the fonts GitHub's machine has (DejaVu, Liberation, emoji)")
-            .on_hover_text("Text that only fits with your own fonts fails here too, before you push. Fonts a project bundles and loads itself still work.");
+                &mut self.config.match_github_checks,
+                "Use the project's workflow steps",
+                "Runs the same commands as its .github/workflows files.",
+            );
+            ui::setting_switch(
+                ui,
+                &mut self.config.clean_test_home,
+                "Clean home folder",
+                "Tests don't see your settings, app data or desktop session. Tool caches are kept.",
+            );
+            ui::setting_switch(
+                ui,
+                &mut self.config.github_fonts,
+                "GitHub's fonts only",
+                "DejaVu, Liberation and emoji, as on GitHub's machine.",
+            );
             let bwrap = crate::sandbox::available();
             ui.add_enabled_ui(bwrap && self.config.clean_test_home, |ui| {
-                ui::switch(ui, &mut self.config.sandbox_checks, "Sandbox: checks can't see your home folder, keys or running apps (bubblewrap)")
-                .on_hover_text("The project's scripts and tests see only the project, the build tools and a fresh home, like GitHub's machine. Stopping a check stops everything in it.");
+                ui::setting_switch(
+                    ui,
+                    &mut self.config.sandbox_checks,
+                    "Sandbox",
+                    if bwrap {
+                        "Checks can't see your home folder, keys or running apps."
+                    } else {
+                        "Needs bubblewrap: sudo pacman -S bubblewrap (or Install missing tools in Health)."
+                    },
+                );
                 ui.add_enabled_ui(self.config.sandbox_checks, |ui| {
-                    ui::switch(ui, &mut self.config.offline_checks, "Offline: no network during checks (finds steps that quietly download)");
+                    ui.indent("offline", |ui| {
+                        ui::setting_switch(
+                            ui,
+                            &mut self.config.offline_checks,
+                            "Offline",
+                            "No network, to find steps that quietly download.",
+                        );
+                    });
                 });
             });
-            if !bwrap {
-                ui.add(
-                    egui::Label::new(
-                        ui::muted("The sandbox needs bubblewrap: sudo pacman -S bubblewrap (or Install missing tools in Health)")
-                            .size(12.5),
-                    )
-                    .wrap(),
-                );
+            let podman = proc::have("podman");
+            let jobs_on = self.config.container_jobs;
+            ui::setting_switch(
+                ui,
+                &mut self.config.container_jobs,
+                "Container jobs",
+                if !jobs_on || !podman {
+                    "An Arch or Fedora job runs here in its own image, with podman."
+                } else {
+                    "The first time, the job's image is downloaded once (an Arch image is about 500 MB)."
+                },
+            );
+            if self.config.container_jobs && !podman {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(
+                            "podman isn't installed, so these jobs still run only on GitHub.",
+                        )
+                        .color(WARNING())
+                        .size(ui::SMALL),
+                    );
+                    self.install_button(ui, &["podman".to_string()], false);
+                });
             }
-            let act_ready = proc::which("act").is_some() && proc::which("docker").is_some();
-            ui.add_enabled_ui(act_ready, |ui| {
-                ui::switch(
+            let act_ready = proc::have("act") && proc::have("docker");
+            if act_ready {
+                ui::setting_switch(
                     ui,
                     &mut self.config.exact_github_checks,
-                    "Exact mode: run the workflows exactly as GitHub would (act)",
+                    "Exact mode",
+                    "Runs the workflows exactly as GitHub would, with act.",
                 );
-            });
-            if !act_ready {
-                ui.add(
-                    egui::Label::new(
-                        ui::muted("Exact mode needs act and Docker: sudo pacman -S act docker")
-                            .size(12.5),
-                    )
-                    .wrap(),
+            } else {
+                ui::setting(
+                    ui,
+                    "Exact mode",
+                    "Needs act and Docker: sudo pacman -S act docker. Not needed for container jobs.",
+                    |ui| {
+                        if ui::small_btn(ui, "Copy command").clicked() {
+                            ui.ctx().copy_text("sudo pacman -S act docker".into());
+                            self.toast("Copied.");
+                        }
+                        ui.add_enabled_ui(false, |ui| {
+                            ui::switch_bare(ui, &mut self.config.exact_github_checks, "Exact mode");
+                        });
+                    },
                 );
             }
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Test time limit");
-                ui.add(
-                    egui::DragValue::new(&mut self.config.test_timeout_secs)
-                        .range(30..=3600)
-                        .suffix(" s"),
-                );
-            });
-            ui::switch(
+        });
+        ui.add_space(8.0);
+        ui::card(ui, |ui| {
+            ui::section_title(ui, "Safety and space");
+            ui::setting_switch(
                 ui,
                 &mut self.config.block_on_secrets,
-                "Block pushes when possible secrets are found",
+                "Block pushes with possible secrets",
+                "You can mark a finding as not a secret.",
             );
-            ui.horizontal_wrapped(|ui| {
-                if self.cache_size.is_none() {
-                    self.cache_size = Some(u64::MAX); // measuring
-                    let paths = self.paths.clone();
-                    self.spawn_bg(move || Msg::CacheSize(pipeline::cache_size(&paths)));
-                }
-                let size = match self.cache_size {
-                    Some(u64::MAX) | None => "measuring…".to_string(),
-                    Some(n) => util::human_size(n),
-                };
-                ui.label(format!("Check caches: {size}"))
-                    .on_hover_text("Builds, Python environments and tools StowLock keeps so checks are fast. A project's cache is removed after 30 days without a check.");
-                if ui
-                    .add_enabled(self.busy.is_none(), egui::Button::new("Clear").small())
-                    .clicked()
-                {
+            if self.cache_size.is_none() {
+                self.cache_size = Some(u64::MAX); // measuring
+                let paths = self.paths.clone();
+                self.spawn_bg(move || Msg::CacheSize(pipeline::cache_size(&paths)));
+            }
+            let help = match self.cache_size {
+                Some(u64::MAX) | None => "Measuring…".to_string(),
+                Some(n) => format!(
+                    "{} of builds and tools kept to make checks fast. A project's cache goes after 30 days without a check.",
+                    util::human_size(n)
+                ),
+            };
+            let idle = self.busy.is_none();
+            ui::setting(ui, "Check caches", &help, |ui| {
+                if ui::button_enabled(ui, idle, ui::icon::TRASH, "Clear caches").clicked() {
                     let paths = self.paths.clone();
                     self.spawn_bg(move || Msg::CachesCleared(pipeline::clear_caches(&paths)));
                 }
             });
         });
-        ui.add_space(8.0);
+    }
+
+    fn privacy_card(&mut self, ui: &mut egui::Ui) {
         self.jump_here(ui, "Privacy");
         ui::card(ui, |ui| {
-            ui::section_title(ui, "PRIVACY");
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Delete logs and reports after");
-                ui.add(
-                    egui::DragValue::new(&mut self.config.report_retention_days)
-                        .range(1..=365)
-                        .suffix(" days"),
+            ui::section_title(ui, "Privacy");
+            ui::setting(ui, "Delete logs and reports after", "", |ui| {
+                ui::number_field(
+                    ui,
+                    &mut self.config.report_retention_days,
+                    1,
+                    365,
+                    "days",
+                    "Delete logs and reports after (days)",
                 );
             });
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Clear saved attempts after");
-                ui::named(
-                    ui.add(
-                        egui::DragValue::new(&mut self.config.attempt_days)
-                            .range(0..=365)
-                            .suffix(" days"),
-                    ),
-                    "Clear saved attempts after (days)",
-                );
-                ui.label(ui::muted("0 keeps them until you clear them").size(12.5));
-            });
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Clear logs and reports").clicked() {
-                    match report::clear_logs_and_reports(&self.paths, &self.log) {
-                        Ok(n) => self.toast(&format!("Removed {n} file(s).")),
-                        Err(e) => self.fail(&e, "privacy"),
+            ui::setting(
+                ui,
+                "Clear saved attempts after",
+                "0 keeps them until you clear them.",
+                |ui| {
+                    ui::number_field(
+                        ui,
+                        &mut self.config.attempt_days,
+                        0,
+                        365,
+                        "days",
+                        "Clear saved attempts after (days)",
+                    );
+                },
+            );
+            ui::setting(
+                ui,
+                "Logs and reports",
+                "Removes every log and saved report now.",
+                |ui| {
+                    if ui::danger(ui, ui::icon::TRASH, "Clear logs and reports").clicked() {
+                        match report::clear_logs_and_reports(&self.paths, &self.log) {
+                            Ok(n) => self.toast(&format!("Removed {n} file(s).")),
+                            Err(e) => self.fail(&e, "privacy"),
+                        }
                     }
-                }
-                if ui.button("Clear push history").clicked() {
+                },
+            );
+            ui::setting(ui, "Push history", "Empties the History screen.", |ui| {
+                if ui::danger(ui, ui::icon::TRASH, "Clear push history").clicked() {
                     let _ = History::clear(&self.paths);
                     self.history = History::default();
                     self.toast("Push history cleared.");
                 }
             });
+            ui.add_space(4.0);
             egui::CollapsingHeader::new("What StowLock stores and sends").id_salt("privacy").show(ui, |ui| {
-            ui.label("Sends to GitHub (through gh and git): the repos you choose to push, sign-in, your repo list.");
-            ui.label(format!("Checks {} for new versions at most every 6 hours (no personal data sent).", self.config.update_repo));
-            ui.label("Bug reports leave your computer only when you copy them or open an issue, after a preview.");
-            ui.label("No tracking, analytics or automatic crash uploads.");
-            ui.label(format!("Stores settings in {} and history, logs and reports in {} (only your account can read them).", util::tilde(&self.paths.config_dir), util::tilde(&self.paths.state_dir)));
-        });
-        });
-        ui.add_space(8.0);
-        self.help_card(ui);
-        ui.add_space(8.0);
-        self.jump_here(ui, "About");
-        ui::card(ui, |ui| {
-            ui::section_title(ui, "ABOUT");
-            ui.add(
-                egui::Label::new(format!(
-                    "StowLock {APP_VERSION} · Free software under the GNU GPL v3 · github.com/{}",
-                    crate::config::UPDATE_REPO
-                ))
-                .wrap(),
-            );
-            ui.add_space(8.0);
-            if ui
-                .button(RichText::new("Uninstall StowLock…").color(ERROR()))
-                .clicked()
-            {
-                self.show_uninstall = true;
-                self.uninstall.result = None;
-                self.uninstall.plan = None;
-                self.uninstall.typed.clear();
-            }
+                ui.label("Sends to GitHub (through gh and git): the repos you choose to push, sign-in, your repo list.");
+                ui.label(format!("Checks {} for new versions at most every 6 hours (no personal data sent).", self.config.update_repo));
+                ui.label("Bug reports leave your computer only when you copy them or open an issue, after a preview.");
+                ui.label("No tracking, analytics or automatic crash uploads.");
+                ui.label(format!("Stores settings in {} and history, logs and reports in {} (only your account can read them).", util::tilde(&self.paths.config_dir), util::tilde(&self.paths.state_dir)));
+            });
         });
     }
 
+    fn about_card(&mut self, ui: &mut egui::Ui) {
+        self.jump_here(ui, "About");
+        let mut do_install = false;
+        ui::card(ui, |ui| {
+            ui::section_title(ui, "About");
+            if !self.really_installed {
+                ui::setting(
+                    ui,
+                    "Install StowLock",
+                    "Adds it to your app menu and keeps it up to date. It runs from here until then.",
+                    |ui| {
+                        do_install =
+                            ui::button(ui, ui::icon::DOWNLOAD, "Install StowLock").clicked();
+                    },
+                );
+            }
+            let about = format!(
+                "Free software under the GNU GPL v3 · github.com/{}",
+                crate::config::UPDATE_REPO
+            );
+            ui::setting(ui, &format!("StowLock {APP_VERSION}"), &about, |ui| {
+                if ui::danger(ui, "", "Uninstall StowLock…").clicked() {
+                    self.show_uninstall = true;
+                    self.uninstall.result = None;
+                    self.uninstall.plan = None;
+                    self.uninstall.typed.clear();
+                }
+            });
+        });
+        if do_install {
+            self.install_self();
+        }
+    }
+
     pub(super) fn account_panel(&mut self, ui: &mut egui::Ui) {
-        ui::section_title(ui, "GITHUB ACCOUNT");
+        ui::section_title(ui, "GitHub account");
         if !self.env.checked {
             ui.horizontal_wrapped(|ui| {
-                ui.spinner();
+                ui::spinner(ui);
                 ui.label("Checking…");
             });
             return;
@@ -376,11 +528,9 @@ impl App {
                 ));
                 ui.horizontal_wrapped(|ui| {
                     if self.tools_installing {
-                        ui.spinner();
+                        ui::spinner(ui);
                         ui.label("Installing… (enter your password in the dialog)");
-                    } else if ui
-                        .button(RichText::new("Install missing tools").strong())
-                        .clicked()
+                    } else if ui::button(ui, ui::icon::DOWNLOAD, "Install missing tools").clicked()
                     {
                         self.tools_installing = true;
                         self.spawn_bg(|| Msg::Tools(auth::install_tools()));
@@ -422,13 +572,13 @@ impl App {
                     );
                 } else {
                     ui.horizontal_wrapped(|ui| {
-                        ui.spinner();
+                        ui::spinner(ui);
                         ui.label("Starting sign-in…");
                     });
                 }
                 if self.signin.active {
                     ui.horizontal_wrapped(|ui| {
-                        ui.spinner();
+                        ui::spinner(ui);
                         ui.label("Approve StowLock in your browser…");
                         if ui.button("Cancel").clicked() {
                             self.signin.cancel.store(true, Ordering::Relaxed);
@@ -440,7 +590,7 @@ impl App {
                         "Couldn't read the code automatically. Open {} and follow gh's message:",
                         auth::DEVICE_URL
                     )));
-                    ui.label(ui::mono(self.signin.lines.join("\n")).size(12.0));
+                    ui.label(ui::mono(self.signin.lines.join("\n")).size(ui::SMALL));
                 }
             });
         }
@@ -448,54 +598,47 @@ impl App {
             ui.colored_label(WARNING(), e);
         }
         if self.env.accounts.is_empty() && self.env.login.is_none() {
-            if !self.signin.active
-                && ui
-                    .button(RichText::new("Sign in with GitHub").strong())
-                    .clicked()
-            {
+            if !self.signin.active && ui::primary(ui, "Sign in with GitHub", true).clicked() {
                 self.start_sign_in();
             }
         } else {
             let mut switch: Option<String> = None;
             let mut sign_out: Option<String> = None;
             for a in self.env.accounts.clone() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(if a.active {
-                            ui::icon::CIRCLE_CHECK
-                        } else {
-                            ui::icon::CIRCLE
-                        })
-                        .color(if a.active { SUCCESS() } else { MUTED() }),
-                    );
-                    ui.label(ui::mono(&a.login).strong());
-                    if a.active {
-                        ui.label(ui::muted("signed in"));
-                    } else if ui.small_button("Switch").clicked() {
+                let help = match (a.active, a.secure) {
+                    (true, true) => "Signed in. Pushes use this account.".to_string(),
+                    (false, true) => "Signed in, not in use.".to_string(),
+                    (_, false) => {
+                        "Its token is in a plain file; move it to secure storage.".to_string()
+                    }
+                };
+                ui::setting(ui, &a.login, &help, |ui| {
+                    if !a.active && ui::button(ui, "", "Switch").clicked() {
                         switch = Some(a.login.clone());
                     }
-                    if !a.secure {
-                        ui::badge(ui, "plain-file token", WARNING());
-                        if ui.small_button("Move to secure storage").clicked() {
-                            self.start_sign_in();
-                        }
+                    if !a.secure
+                        && ui::button(ui, ui::icon::SHIELD, "Move to secure storage").clicked()
+                    {
+                        self.start_sign_in();
                     }
-                    if ui.small_button("Sign out").clicked() {
+                    if ui::button(ui, ui::icon::LOG_OUT, "Sign out").clicked() {
                         sign_out = Some(a.login.clone());
                     }
                 });
             }
             if !self.env.orgs.is_empty() {
-                ui.label(ui::muted(format!(
-                    "Organizations: {}",
-                    self.env.orgs.join(", ")
-                )));
+                ui.label(
+                    ui::muted(format!("Organizations: {}", self.env.orgs.join(", ")))
+                        .size(ui::SMALL),
+                );
             }
             ui.horizontal_wrapped(|ui| {
-                if !self.signin.active && ui.button("Add another account").clicked() {
+                if !self.signin.active
+                    && ui::button(ui, ui::icon::PLUS, "Add another account").clicked()
+                {
                     self.start_sign_in();
                 }
-                if ui.button("Refresh").clicked() {
+                if ui::button(ui, ui::icon::REFRESH, "Refresh").clicked() {
                     self.refresh_env();
                 }
             });
@@ -512,31 +655,36 @@ impl App {
         }
         // 3. identity
         ui.add_space(8.0);
-        ui.label(RichText::new("Name and email for commits").strong());
-        egui::Grid::new("ident")
-            .max_col_width((ui.available_width() - 130.0).max(160.0))
-            .num_columns(2)
-            .spacing([12.0, 6.0])
-            .show(ui, |ui| {
-                ui.label("Name");
+        ui::setting(
+            ui,
+            "Name for commits",
+            "Shown as the author of each commit.",
+            |ui| {
                 ui::named(
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.identity_name).desired_width(280.0),
+                    ui.add_sized(
+                        [FIELD_W, 32.0],
+                        egui::TextEdit::singleline(&mut self.identity_name),
                     ),
                     "Name for commits",
                 );
-                ui.end_row();
-                ui.label("Email");
+            },
+        );
+        ui::setting(
+            ui,
+            "Email for commits",
+            "Your private GitHub email keeps yours hidden.",
+            |ui| {
                 ui::named(
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.identity_email).desired_width(280.0),
+                    ui.add_sized(
+                        [FIELD_W, 32.0],
+                        egui::TextEdit::singleline(&mut self.identity_email),
                     ),
                     "Email for commits",
                 );
-                ui.end_row();
-            });
+            },
+        );
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Use my private GitHub email").clicked() {
+            if ui::button(ui, ui::icon::EYE_OFF, "Use my private GitHub email").clicked() {
                 if let Some(e) = auth::noreply_email() {
                     self.identity_email = e;
                 } else {
@@ -550,7 +698,7 @@ impl App {
                     changed
                         && !self.identity_name.trim().is_empty()
                         && self.identity_email.contains('@'),
-                    egui::Button::new("Save"),
+                    egui::Button::new(format!("{}  Save", ui::icon::SAVE)),
                 )
                 .clicked()
             {
@@ -604,7 +752,7 @@ impl App {
                 .wrap(),
             );
             ui.add(
-                egui::Label::new(ui::muted("GitHub's form is filled in with the summary and system details only. The full report is saved as a file for you to attach.").size(12.5))
+                egui::Label::new(ui::muted("GitHub's form is filled in with the summary and system details only. The full report is saved as a file for you to attach.").size(ui::SMALL))
                     .wrap(),
             );
             ui.horizontal_wrapped(|ui| {
@@ -653,10 +801,10 @@ impl App {
                                     .color(SUCCESS()),
                             );
                             for r in &out.removed {
-                                ui.label(ui::mono(format!("removed {r}")).size(12.0));
+                                ui.label(ui::mono(format!("removed {r}")).size(ui::SMALL));
                             }
                             for t in &out.trashed {
-                                ui.label(ui::mono(format!("moved to Trash: {t}")).size(12.0));
+                                ui.label(ui::mono(format!("moved to Trash: {t}")).size(ui::SMALL));
                             }
                             for p in &out.problems {
                                 ui.colored_label(WARNING(), p);
@@ -711,7 +859,7 @@ impl App {
                     .max_height(240.0)
                     .id_salt("uplan")
                     .show(ui, |ui| {
-                        ui.label(ui::mono(plan.describe()).size(12.0));
+                        ui.label(ui::mono(plan.describe()).size(ui::SMALL));
                     });
                 let mut allowed = true;
                 if plan.level == UninstallLevel::Everything {

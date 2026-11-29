@@ -21,7 +21,7 @@ impl App {
                 repos.push((name.to_string(), true));
             }
         };
-        for p in &self.projects {
+        for p in self.projects.iter() {
             add(&p.slug);
         }
         if let Ok(rd) = std::fs::read_dir(self.config.archive_root()) {
@@ -53,12 +53,41 @@ impl App {
         rc
     }
 
+    /// projects.json, read again only when it has changed on disk (the
+    /// Projects screen asks for it on every frame).
+    pub(super) fn saved_projects(&mut self) -> Arc<ProjectsState> {
+        let file = self.paths.projects_file();
+        let changed = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+        if let Some((when, s)) = &self.saved_cache {
+            if *when == changed && changed.is_some() {
+                return s.clone();
+            }
+        }
+        let s = Arc::new(ProjectsState::load(&self.paths));
+        self.saved_cache = Some((changed, s.clone()));
+        s
+    }
+
+    /// Rebuild the report preview, and the counts shown beside it (worked
+    /// out here rather than on every frame).
+    pub(super) fn refresh_bug_preview(&mut self) {
+        self.bug.preview = self.build_bug_report();
+        self.bug.hidden = count_hidden(&self.bug.preview);
+        self.bug.crashes = std::fs::read_dir(self.paths.reports_dir())
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.file_name().to_string_lossy().starts_with("crash-"))
+                    .count()
+            })
+            .unwrap_or(0);
+    }
+
     pub(super) fn open_bug_report(&mut self) {
         self.tab = Tab::Report;
         self.bug.created = chrono::Local::now();
         self.bug.saved_to = None;
         self.bug.confirm_issue = false;
-        self.bug.preview = self.build_bug_report();
+        self.refresh_bug_preview();
     }
 
     /// Download the previewed report as a .txt file, to a folder the user picks.

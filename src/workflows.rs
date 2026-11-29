@@ -653,7 +653,7 @@ pub fn pip_lines(run: &str, env: &[(String, String)]) -> Option<String> {
 /// Fill in `${{ env.NAME }}` from the workflow's own values. Anything else in
 /// `${{ }}` (secrets, matrix, github.*) is left as it is, so the line is skipped.
 pub fn fill_env(line: &str, env: &[(String, String)]) -> String {
-    let re = regex::Regex::new(r"\$\{\{\s*env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}").unwrap();
+    let re = crate::re!(r"\$\{\{\s*env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}");
     re.replace_all(line, |c: &regex::Captures| {
         env.iter()
             .find(|(k, _)| k == &c[1])

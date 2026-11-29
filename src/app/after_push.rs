@@ -40,11 +40,13 @@ impl App {
                 ui::banner(ui, WARNING(), |ui| {
                     ui.label(ui::semibold(
                         format!("The tag {tag} is on GitHub, but the release wasn't created"),
-                        14.5,
+                        ui::BODY,
                     ));
                     ui.add(
-                        egui::Label::new(ui::muted(why.lines().next().unwrap_or("")).size(13.0))
-                            .wrap(),
+                        egui::Label::new(
+                            ui::muted(why.lines().next().unwrap_or("")).size(ui::SMALL),
+                        )
+                        .wrap(),
                     );
                     ui.horizontal_wrapped(|ui| {
                         if ui::primary(ui, "Finish the release", self.busy.is_none()).clicked() {
@@ -54,7 +56,7 @@ impl App {
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        ui::semibold(format!("Remove {tag} from GitHub"), 13.5)
+                                        ui::semibold(format!("Remove {tag} from GitHub"), ui::BODY)
                                             .color(ui::CARD()),
                                     )
                                     .fill(ERROR()),
@@ -93,8 +95,8 @@ impl App {
                     .as_ref()
                     .is_some_and(|o| o.release_by_workflow);
                 let title = match (&w.tag, by_workflow) {
-                    (Some(t), true) => format!("GITHUB IS BUILDING AND PUBLISHING {t}"),
-                    (Some(t), false) => format!("GITHUB IS BUILDING {t}"),
+                    (Some(t), true) => format!("GitHub is building and publishing {t}"),
+                    (Some(t), false) => format!("GitHub is building {t}"),
                     (None, _) => "GITHUB IS BUILDING THIS PUSH".to_string(),
                 };
                 let url = match &w.status {
@@ -124,11 +126,11 @@ impl App {
                                         + chrono::Duration::seconds(s as i64);
                                     ui.label(ui::semibold(
                                         format!("Ready around {}", at.format("%H:%M")),
-                                        17.0,
+                                        ui::HEADING,
                                     ));
                                 }
                                 _ => {
-                                    ui.label(ui::semibold("Building on GitHub", 17.0));
+                                    ui.label(ui::semibold("Building on GitHub", ui::HEADING));
                                 }
                             }
                             let started = progress
@@ -140,15 +142,15 @@ impl App {
                                 None => "There's no earlier build to go by yet, so this shows the steps instead of a time.".to_string(),
                             };
                             ui.add(
-                                egui::Label::new(ui::muted(format!("{started}{basis}")).size(13.0))
+                                egui::Label::new(ui::muted(format!("{started}{basis}")).size(ui::SMALL))
                                     .wrap(),
                             );
                             ui.label(
                                 ui::muted("You'll get a desktop notification when it's done.")
-                                    .size(12.5),
+                                    .size(ui::SMALL),
                             );
                             if let Some(u) = &url {
-                                if ui.link("Watch on GitHub").clicked() {
+                                if ui.link("Watch the build").clicked() {
                                     let _ = proc::xdg_open(u);
                                 }
                             }
@@ -156,7 +158,7 @@ impl App {
                     });
                     if progress.jobs.is_empty() {
                         ui.horizontal_wrapped(|ui| {
-                            ui.spinner();
+                            ui::spinner(ui);
                             ui.label(ui::muted("Waiting for GitHub to start…"));
                         });
                     }
@@ -212,14 +214,14 @@ impl App {
                 let (url, step, log) = (url.clone(), step.clone(), log.clone());
                 ui::banner(ui, ERROR(), |ui| {
                     ui.label(
-                        ui::semibold(format!("GitHub's build failed at {step}"), 14.5)
+                        ui::semibold(format!("GitHub's build failed at {step}"), ui::BODY)
                             .color(ERROR()),
                     );
                     let transient = crate::github::looks_transient(&log);
                     if transient {
                         ui.add(egui::Label::new(RichText::new("This looks like a passing problem on GitHub's side (a download or network error), not your project. Re-run it first.").color(WARNING())).wrap());
                     } else if w.local_passed {
-                        ui.add(egui::Label::new(ui::muted("It passed here but failed on GitHub: GitHub runs on a different machine, often with newer tools.").size(13.0)).wrap());
+                        ui.add(egui::Label::new(ui::muted("It passed here but failed on GitHub: GitHub runs on a different machine, often with newer tools.").size(ui::SMALL)).wrap());
                     }
                     // What GitHub said, without opening the log.
                     let key = crate::logbook::key_lines(&log, 12);
@@ -232,7 +234,7 @@ impl App {
                                     ui.add(
                                         egui::Label::new(
                                             ui::mono(report::redact(l, &self.redact_ctx()))
-                                                .size(12.0),
+                                                .size(ui::SMALL),
                                         )
                                         .wrap(),
                                     );
@@ -263,7 +265,7 @@ impl App {
                         }
                         if let Some(tag) = w.tag.clone() {
                             if self.confirm_remove_tag {
-                                if ui.add(egui::Button::new(ui::semibold(format!("Delete {tag} from GitHub"), 13.5).color(ui::CARD())).fill(ERROR())).clicked() {
+                                if ui.add(egui::Button::new(ui::semibold(format!("Delete {tag} from GitHub"), ui::BODY).color(ui::CARD())).fill(ERROR())).clicked() {
                                     self.fix_release(false, w.owner.clone(), w.slug.clone(), tag.clone(), false);
                                 }
                             } else if ui::button(ui, ui::icon::TRASH, "Delete the release and tag…").on_hover_text("So you can fix it and reuse the same version").clicked() {

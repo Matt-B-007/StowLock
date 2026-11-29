@@ -31,7 +31,7 @@ impl App {
         let mut left = |this: &mut Self, ui: &mut egui::Ui| {
             ui::card(ui, |ui| {
                 ui::section_title(ui, "What happened?");
-                ui.label(ui::muted("Optional. A sentence or two helps a lot.").size(13.0));
+                ui.label(ui::muted("Optional. A sentence or two helps a lot.").size(ui::SMALL));
                 rebuild |= ui
                     .add(
                         egui::TextEdit::multiline(&mut this.bug.what)
@@ -65,38 +65,40 @@ impl App {
                 }
                 ui.label(
                     ui::muted("System details and StowLock's version are always included.")
-                        .size(12.5),
+                        .size(ui::SMALL),
                 );
             });
             ui.add_space(8.0);
             ui::card(ui, |ui| {
                 ui::section_title(ui, "Hidden before it leaves your computer");
-                let hidden = count_hidden(&this.bug.preview);
-                ui.horizontal(|ui| {
-                    ui.label(ui::semibold(hidden.to_string(), 28.0).color(ACCENT()));
-                    ui.label(ui::muted(if hidden == 1 {
-                        "detail hidden"
-                    } else {
-                        "details hidden"
-                    }));
-                });
+                let hidden = this.bug.hidden;
+                ui.label(
+                    ui::semibold(
+                        format!(
+                            "{hidden} {} hidden in this report",
+                            if hidden == 1 { "detail" } else { "details" }
+                        ),
+                        ui::BODY,
+                    )
+                    .color(ACCENT()),
+                );
                 for line in [
                     "Your username, home folder and computer name",
                     "GitHub account, organisations and repo names",
                     "Project names and file names, emails, IP and MAC addresses",
                     "Tokens, keys and anything that looks like a secret",
                 ] {
-                    ui.label(ui::muted(format!("•  {line}")).size(13.0));
+                    ui.label(ui::muted(format!("•  {line}")).size(ui::SMALL));
                 }
                 ui.add_space(6.0);
-                ui.label(ui::semibold("Also hide these words", 13.5));
+                ui.label(ui::semibold("Also hide these words", ui::BODY));
                 let mut remove: Option<usize> = None;
                 ui.horizontal_wrapped(|ui| {
                     for (i, w) in this.config.report_hide_words.iter().enumerate() {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new(format!("{w}  {}", ui::icon::X)).size(12.5),
+                                    RichText::new(format!("{w}  {}", ui::icon::X)).size(ui::SMALL),
                                 )
                                 .corner_radius(egui::CornerRadius::same(255)),
                             )
@@ -136,7 +138,7 @@ impl App {
                         .checkbox(&mut this.bug.include_username, "Show my GitHub username")
                         .changed();
                 });
-                ui.add(egui::Label::new(ui::muted("Nothing is ever sent automatically. The report only leaves your computer when you copy, save or download it. Your typed note is hidden the same way.").size(12.5)).wrap());
+                ui.add(egui::Label::new(ui::muted("Nothing is ever sent automatically. The report only leaves your computer when you copy, save or download it. Your typed note is hidden the same way.").size(ui::SMALL)).wrap());
             });
         };
         let mut right = |this: &mut Self, ui: &mut egui::Ui| {
@@ -150,7 +152,7 @@ impl App {
                         .truncate(),
                     );
                 });
-                ui.label(ui::muted("Preview: exactly what gets shared.").size(12.5));
+                ui.label(ui::muted("Preview: exactly what gets shared.").size(ui::SMALL));
                 egui::Frame::new()
                     .fill(ui::BG())
                     .corner_radius(egui::CornerRadius::same(8))
@@ -161,7 +163,9 @@ impl App {
                             .max_height(440.0)
                             .id_salt("bugprev")
                             .show(ui, |ui| {
-                                let mut p = this.bug.preview.clone();
+                                // Read-only, straight from the preview (no copy
+                                // of the whole report on every frame).
+                                let mut p = this.bug.preview.as_str();
                                 let w = ui.available_width();
                                 ui::named(
                                     ui.add(
@@ -195,35 +199,40 @@ impl App {
                         ui.ctx().copy_text(this.bug.preview.clone());
                         this.toast("Copied. Paste it into a GitHub issue or an AI chat.");
                     }
-                    if ui::primary(
-                        ui,
-                        &ui::with_icon(ui::icon::FOLDER, "Open log folder"),
-                        true,
-                    )
-                    .on_hover_text("StowLock's log and saved reports")
-                    .clicked()
-                    {
-                        let _ = std::fs::create_dir_all(this.paths.reports_dir());
-                        let _ = proc::xdg_open(&this.paths.state_dir.display().to_string());
-                    }
-                    if ui::button(ui, ui::icon::SAVE, "Keep a copy")
-                        .on_hover_text("Keep a copy in StowLock's reports folder")
-                        .clicked()
-                    {
-                        match report::save_report(&this.paths, "bugreport", &this.bug.preview) {
-                            Ok(p) => this.toast(&format!("Saved {}", util::tilde(&p))),
-                            Err(e) => this.fail(&e, "report"),
+                    // The rest, set apart in one menu.
+                    ui.menu_button(format!("More  {}", ui::icon::CHEVRON), |ui| {
+                        if ui
+                            .button(ui::with_icon(ui::icon::EXTERNAL, "Open a GitHub issue…"))
+                            .on_hover_text("Opens a public GitHub issue (asks first)")
+                            .clicked()
+                        {
+                            this.bug.confirm_issue = true;
+                            this.bug.issue_private = None;
+                            ui.close();
                         }
-                    }
-                    if ui::button(ui, ui::icon::EXTERNAL, "Open on GitHub…")
-                        .on_hover_text("Opens a public GitHub issue (asks first)")
-                        .clicked()
-                    {
-                        this.bug.confirm_issue = true;
-                        this.bug.issue_private = None;
-                    }
+                        if ui
+                            .button(ui::with_icon(ui::icon::SAVE, "Keep a copy"))
+                            .on_hover_text("Keep a copy in StowLock's reports folder")
+                            .clicked()
+                        {
+                            match report::save_report(&this.paths, "bugreport", &this.bug.preview) {
+                                Ok(p) => this.toast(&format!("Saved {}", util::tilde(&p))),
+                                Err(e) => this.fail(&e, "report"),
+                            }
+                            ui.close();
+                        }
+                        if ui
+                            .button(ui::with_icon(ui::icon::FOLDER, "Open log folder"))
+                            .on_hover_text("StowLock's log and saved reports")
+                            .clicked()
+                        {
+                            let _ = std::fs::create_dir_all(this.paths.reports_dir());
+                            let _ = proc::xdg_open(&this.paths.state_dir.display().to_string());
+                            ui.close();
+                        }
+                    });
                     if this.bug.saving {
-                        ui.spinner();
+                        ui::spinner(ui);
                     }
                 });
                 if let Some(p) = this.bug.saved_to.clone() {
@@ -246,19 +255,13 @@ impl App {
             });
             ui.add_space(8.0);
             ui::card(ui, |ui| {
-                let crashes = std::fs::read_dir(this.paths.reports_dir())
-                    .map(|rd| {
-                        rd.flatten()
-                            .filter(|e| e.file_name().to_string_lossy().starts_with("crash-"))
-                            .count()
-                    })
-                    .unwrap_or(0);
-                ui.label(ui::semibold("Crash reports", 14.5));
+                let crashes = this.bug.crashes;
+                ui::section_title(ui, "Crash reports");
                 ui.add(egui::Label::new(ui::muted(if crashes == 0 {
                     "No crashes recorded. If StowLock ever closes unexpectedly, a report with your details hidden is kept here for you to send.".to_string()
                 } else {
                     format!("{crashes} crash report(s) kept, with your details hidden.")
-                }).size(13.0)).wrap());
+                }).size(ui::SMALL)).wrap());
                 if crashes > 0 && ui::button(ui, ui::icon::FOLDER_OPEN, "Open folder").clicked() {
                     let _ = proc::xdg_open(&this.paths.reports_dir().display().to_string());
                 }
@@ -281,7 +284,7 @@ impl App {
             right(self, ui);
         }
         if rebuild {
-            self.bug.preview = self.build_bug_report();
+            self.refresh_bug_preview();
         }
         if download {
             self.download_bug_report();

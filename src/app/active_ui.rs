@@ -35,7 +35,7 @@ impl App {
                     };
                     if ui
                         .add(
-                            egui::Label::new(ui::muted(label).size(12.5))
+                            egui::Label::new(ui::muted(label).size(ui::SMALL))
                                 .sense(egui::Sense::click()),
                         )
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -80,14 +80,14 @@ impl App {
         child.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.add(
-                egui::Label::new(ui::semibold(&v.slug, 13.0).color(TEXT()))
+                egui::Label::new(ui::semibold(&v.slug, ui::SMALL).color(TEXT()))
                     .truncate()
                     .selectable(false),
             );
             ui.add(
                 egui::Label::new(
                     RichText::new(v.state.words())
-                        .size(11.5)
+                        .size(ui::SMALL)
                         .color(v.state.color()),
                 )
                 .truncate()
@@ -109,16 +109,26 @@ impl App {
         let done = count(&|s| matches!(s, SlotState::Done));
         let mut add = false;
         {
-            ui::title(
-                ui,
-                "Everything going on",
-                &format!(
-                    "{} project{} · {checking} checking · {building} building on GitHub · {needs} need{} you · {done} done",
-                    rows.len(),
-                    if rows.len() == 1 { "" } else { "s" },
-                    if needs == 1 { "s" } else { "" }
+            // Only the counts that aren't zero.
+            let mut parts = vec![format!(
+                "{} project{}",
+                rows.len(),
+                if rows.len() == 1 { "" } else { "s" }
+            )];
+            for (n, what) in [
+                (checking, "checking".to_string()),
+                (building, "building on GitHub".to_string()),
+                (
+                    needs,
+                    format!("need{} you", if needs == 1 { "s" } else { "" }),
                 ),
-            );
+                (done, "done".to_string()),
+            ] {
+                if n > 0 {
+                    parts.push(format!("{n} {what}"));
+                }
+            }
+            ui::title(ui, "Everything going on", &parts.join(" · "));
         }
         ui.horizontal_wrapped(|ui| {
             add = ui::button(ui, ui::icon::UPLOAD, "Add zips…").clicked();
@@ -149,9 +159,11 @@ impl App {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 ui::mark(ui, v.state.mark(), v.state.color());
-                                ui.add(egui::Label::new(ui::semibold(&v.slug, 16.0)).truncate());
+                                ui.add(
+                                    egui::Label::new(ui::semibold(&v.slug, ui::HEADING)).truncate(),
+                                );
                                 if !v.tag.is_empty() {
-                                    ui.label(ui::mono(&v.tag).size(12.5).color(MUTED()));
+                                    ui.label(ui::mono(&v.tag).size(ui::SMALL).color(MUTED()));
                                 }
                             });
                             ui.label(RichText::new(v.state.words()).color(v.state.color()));
@@ -196,7 +208,7 @@ impl App {
                 }
             });
         if add {
-            self.pick_zips();
+            self.pick_zip();
         }
         if let Some(id) = open {
             let ready = rows
@@ -236,12 +248,15 @@ impl App {
     /// "Ready to push": a pop-up, or a corner notice while you're typing so
     /// it doesn't interrupt you.
     pub(super) fn ready_window(&mut self, ctx: &egui::Context) {
-        // Projects no longer ready (pushed, removed, re-checked) drop out.
+        // Projects no longer ready (pushed, removed, failed) drop out. One
+        // still finishing its job stays: the checks' result arrives a moment
+        // before the job ends, and a frame drawn in between used to lose the
+        // pop-up.
         let views = self.slot_views();
         self.ready.retain(|id| {
-            views
-                .iter()
-                .any(|v| v.id == *id && v.state == SlotState::Ready)
+            views.iter().any(|v| {
+                v.id == *id && matches!(v.state, SlotState::Ready | SlotState::Working { .. })
+            })
         });
         // The one you're reviewing already doesn't need telling.
         if self.session.confirm {
@@ -254,76 +269,93 @@ impl App {
         let list: Vec<SlotView> = self
             .ready
             .iter()
-            .filter_map(|id| views.iter().find(|v| v.id == *id).cloned())
+            .filter_map(|id| {
+                views
+                    .iter()
+                    .find(|v| v.id == *id && v.state == SlotState::Ready)
+                    .cloned()
+            })
             .collect();
+        if list.is_empty() {
+            return;
+        }
         if ctx.egui_wants_keyboard_input() {
             self.ready_notice(ctx, &list);
             return;
         }
         let mut review: Option<u64> = None;
         let mut later = false;
-        let modal = egui::Modal::new(egui::Id::unique("ready_to_push")).show(ctx, |ui| {
-            ui.set_width(480.0_f32.min(ctx.content_rect().width() - 80.0));
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(ui::icon::CIRCLE_CHECK)
-                        .size(22.0)
-                        .color(ACCENT()),
-                );
-                ui.label(ui::semibold(
-                    if list.len() == 1 {
-                        "Ready to push".to_string()
-                    } else {
-                        format!("{} projects are ready to push", list.len())
-                    },
-                    18.0,
-                ));
-            });
-            let others = self.work_running();
-            ui.label(ui::muted(if others.is_empty() {
-                "The checks passed.".to_string()
-            } else {
-                format!(
-                    "The checks passed. {} keeps going meanwhile.",
-                    others.join(", ")
-                )
-            }));
-            ui.add_space(8.0);
-            for (i, v) in list.iter().enumerate() {
-                ui::inset(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.set_max_width(ui.available_width() - 150.0);
-                            ui.add(egui::Label::new(ui::semibold(&v.slug, 14.5)).truncate());
-                            if !v.tag.is_empty() {
-                                ui.label(ui::mono(&v.tag).size(12.5).color(MUTED()));
-                            }
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let b = if i == 0 {
-                                ui::primary(ui, "Review & push…", true)
-                            } else {
-                                ui::button(ui, "", "Review & push…")
-                            };
-                            if ui::named(b, &format!("Review and push {}", v.slug)).clicked() {
-                                review = Some(v.id);
-                            }
+        let modal = egui::Modal::new(egui::Id::unique("ready_to_push"))
+            .backdrop_color(ui::BACKDROP())
+            .show(ctx, |ui| {
+                ui.set_width(480.0_f32.min(ctx.content_rect().width() - 80.0));
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(ui::icon::CIRCLE_CHECK)
+                            .size(ui::TITLE)
+                            .color(ACCENT()),
+                    );
+                    ui.label(ui::semibold(
+                        if list.len() == 1 {
+                            "Ready to push".to_string()
+                        } else {
+                            format!("{} projects are ready to push", list.len())
+                        },
+                        ui::HEADING,
+                    ));
+                });
+                let others = self.work_running();
+                ui.label(ui::muted(if others.is_empty() {
+                    "The checks passed.".to_string()
+                } else {
+                    format!(
+                        "The checks passed. {} keeps going meanwhile.",
+                        others.join(", ")
+                    )
+                }));
+                ui.add_space(8.0);
+                for (i, v) in list.iter().enumerate() {
+                    ui::inset(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.set_max_width(ui.available_width() - 150.0);
+                                ui.add(
+                                    egui::Label::new(ui::semibold(&v.slug, ui::BODY)).truncate(),
+                                );
+                                if !v.tag.is_empty() {
+                                    ui.label(ui::mono(&v.tag).size(ui::SMALL).color(MUTED()));
+                                }
+                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let b = if i == 0 {
+                                        ui::primary(ui, "Review & push…", true)
+                                    } else {
+                                        ui::button(ui, "", "Review & push…")
+                                    };
+                                    if ui::named(b, &format!("Review and push {}", v.slug))
+                                        .clicked()
+                                    {
+                                        review = Some(v.id);
+                                    }
+                                },
+                            );
                         });
                     });
-                });
-            }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui::switch(
-                    ui,
-                    &mut self.ready_dont_show,
-                    "Don't show this; the list is enough",
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    later = ui::button(ui, "", "Later").clicked();
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui::switch(
+                        ui,
+                        &mut self.ready_dont_show,
+                        "Don't show this; the list is enough",
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        later = ui::button(ui, "", "Later").clicked();
+                    });
                 });
             });
-        });
         if modal.should_close() {
             later = true;
         }
@@ -361,16 +393,16 @@ impl App {
                             ui.add(
                                 egui::Label::new(ui::semibold(
                                     format!("{} ready to push", names.join(", ")),
-                                    13.5,
+                                    ui::BODY,
                                 ))
                                 .wrap(),
                             );
                         });
                         ui.horizontal(|ui| {
-                            if ui.small_button("Review").clicked() {
+                            if ui::small_btn(ui, "Review").clicked() {
                                 open = list.first().map(|v| v.id);
                             }
-                            if ui.small_button("Later").clicked() {
+                            if ui::small_btn(ui, "Later").clicked() {
                                 close = true;
                             }
                         });
@@ -398,9 +430,11 @@ impl App {
             .find(|v| v.id == id)
             .is_some_and(|v| matches!(v.state, SlotState::Working { .. } | SlotState::Waiting));
         let mut choice: Option<bool> = None;
-        let modal = egui::Modal::new(egui::Id::unique("replace_zip")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("replace_zip"))
+            .backdrop_color(ui::BACKDROP())
+            .show(ctx, |ui| {
             ui.set_width(440.0_f32.min(ctx.content_rect().width() - 80.0));
-            ui.label(ui::semibold(format!("{slug} is already in the list"), 17.0));
+            ui.label(ui::semibold(format!("{slug} is already in the list"), ui::HEADING));
             ui.add(
                 egui::Label::new(if busy {
                     "Replace it with the zip you just chose? Its checks stop, and the new zip takes its place."
@@ -454,9 +488,11 @@ impl App {
         }
         let mut quit = false;
         let mut stay = false;
-        let modal = egui::Modal::new(egui::Id::unique("quit_ask")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("quit_ask"))
+            .backdrop_color(ui::BACKDROP())
+            .show(ctx, |ui| {
             ui.set_width(440.0_f32.min(ctx.content_rect().width() - 80.0));
-            ui.label(ui::semibold("Close StowLock with work still running?", 17.0));
+            ui.label(ui::semibold("Close StowLock with work still running?", ui::HEADING));
             ui.add(
                 egui::Label::new(format!(
                     "{} {} still going. Closing stops {}. GitHub builds keep going, and StowLock follows them again when you open it.",
@@ -473,7 +509,7 @@ impl App {
                 }
                 if ui
                     .add(
-                        egui::Button::new(ui::semibold("Close anyway", 13.5).color(ui::CARD()))
+                        egui::Button::new(ui::semibold("Close anyway", ui::BODY).color(ui::CARD()))
                             .fill(ERROR()),
                     )
                     .clicked()

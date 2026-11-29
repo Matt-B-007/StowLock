@@ -4,6 +4,73 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.4.0-beta.4] - 2026-11-29
+
+A tidy-up of every screen, so StowLock looks like one app, plus a fix that stops a blocked push going ahead.
+
+### Fixed
+- **A blocked project could still be pushed from the review page.** If the tag already existed, for example, the bottom bar said "Blocked", but the ready pop-up still offered "Review & push…", and the review page's Push button (and Ctrl+Enter) went ahead anyway. The review page now shows the blocker and won't push, and a project with a blocker doesn't get the ready pop-up.
+- "Last pushes" ran the version into the date. The date now goes under the version.
+- The GitHub build card's heading put the version in capitals ("V0.2.0-BETA.1"). Versions keep their case in headings now.
+
+### Settings
+- **Laid out like a settings app.** In a wide window the sections are listed down the left and stay put while the page scrolls. The one you're reading is highlighted.
+- **One setting per row.** Each row has a short name, one grey line saying what it does, and its switch, choice or box lined up on the right. "Like GitHub's clean machine: a fresh home folder, without your desktop session" is now **Clean home folder**, with the explanation underneath.
+- **Checks are split into three groups:** Checks before pushing, Match GitHub, and Safety and space. Offline sits under Sandbox because it needs it.
+- Number settings are proper boxes ("300 seconds", "30 days") instead of something that looked like a button.
+- The text boxes are all the same width and line up.
+- The GitHub account buttons no longer look faded. Rust has its own row instead of a stray pill in the middle of a sentence.
+- Exact mode shows its install command with a Copy command button, and says it isn't needed for container jobs.
+- About has an Install StowLock row whenever this copy isn't the installed one.
+
+### The whole app
+- **One heading style for cards** (small grey capitals) everywhere, Health and the Bug report included.
+- **Four text sizes** across the app: title, heading, body and small.
+- **Two button styles:** green for the main action, outlined for the rest, plus a compact outlined one for buttons inside a row or list. egui's own buttons now match them.
+- **Red buttons for anything that deletes or clears:** Clear logs and reports, Clear push history, Clear all, Delete release and Uninstall.
+- **Pop-ups that ask you something dim the screen behind them.** The ready pop-up no longer looks like one more card, and its "Review & push…" is the only one in view.
+- Plain card edges everywhere: the corner brackets are gone. The card where work is happening gets a stronger green edge instead.
+- Links are green everywhere.
+
+### Stage
+- **The "not installed yet" notice shows only on the empty Stage,** and dismissing it is remembered. Settings › About keeps the Install button.
+- **One spinner.** While a check runs, only the checks card spins. The project's row and the bottom bar show a steady mark and the time.
+- **The empty Stage says less:** the drop area, the Choose button and a "More ways to add a zip" link. The log drawer stays hidden until there's a project (Ctrl+L still opens it).
+- **After staging, the route is one line** ("Goes to github.com/you/project · Edit") instead of a card. Before staging, the Route card no longer repeats the zip name and the NEW REPO / BETA badges from the header.
+- The checks card says how checks run as a plain line ("Sandboxed · clean home · GitHub's fonts"), instead of three labels that looked like buttons.
+- The Downloads offer is one slim row, and says "Downloads" (or where the folder really is) instead of a bare folder name.
+- "Add another zip…" sits clear of the scroll bar.
+
+### Review and after pushing
+- The review page's checks line is short: "Passed · 2 jobs (test, lint)". Type is in plain words ("New repo · private") instead of labels that looked like buttons. The hint at the bottom fits on one line.
+- **After pushing, there's one button for each thing:** View on GitHub and Add another zip… in the bottom bar, Open folder in the card, and a "Watch the build" link for GitHub's build. The build time shows in the project's row and in the ring, but no longer on Projects as well.
+
+### Health, Bug report, Overview
+- Health: an **Install** button beside each missing tool, and "Install all missing" when there's more than one.
+- Bug report: **Save and Copy** are the main pair. Open a GitHub issue, Keep a copy and Open log folder are in a **More** menu. The hidden-details count is one line instead of a big number in its own block.
+- Overview leaves out counts that are zero ("2 projects · 1 checking", not "… · 0 building on GitHub · 0 need you · 0 done").
+
+## [0.4.0-beta.3] - 2026-11-28
+
+Lighter on your computer, and fixes from a full check of every screen.
+
+### Faster and lighter
+- **An idle StowLock no longer redraws every second.** Zips handed over from Dolphin and new zips in your Downloads folder are now noticed by a small background helper that wakes the window only when it finds one. StowLock now uses almost no CPU when nothing is happening.
+- **About a quarter of the drawing while checks run.** The spinning circles used to redraw the whole window every frame. They now move 15 times a second and share one timer. Toasts no longer redraw the window every frame while they show.
+- **The dot pattern behind the screens is one picture repeated**, not about 1,600 separate circles drawn every frame (more on a 4K screen).
+- **Less copying while drawing.** Check results, the file lists and the project list are shared instead of copied on every frame. The log drawer only redoes its lines when a new line arrives. The bug report preview is no longer copied on every frame.
+- **Fewer disk reads while drawing.** The Projects screen reads its saved settings only when they change. Settings looks up act, Docker and podman every few seconds instead of every frame. The bug report counts hidden details and crash reports when it's rebuilt, not on every frame.
+- Checking a Downloads zip no longer happens on the window's own thread, so a big zip or a slow drive can't make the window stutter.
+- Patterns used to read test output, versions and reports are built once instead of every time they're used.
+
+### Fixed
+- **The "Ready to push" pop-up was sometimes lost.** A check's result arrives a moment before its job ends. If the window drew in that moment, the pop-up was dropped and never appeared. It now waits for the job to end.
+- Before staging, Stage showed an old "PIPELINE" box with six steps. It repeated the step rail above it and could show another project's run when several were loaded. It's replaced by a short "Next" card.
+- In a small window, the "not installed yet" banner's close button dropped onto a line of its own. It now stays in the corner.
+- Zips handed over by another launch arrive together; before, only the last one was loaded.
+- On the Bug report screen, "Open log folder" no longer looks like one of the main buttons.
+- Settings says that Exact mode (act and Docker) and container jobs (podman) are separate, so you don't need both.
+
 ## [0.4.0-beta.2] - 2026-11-28
 
 ### Fixed

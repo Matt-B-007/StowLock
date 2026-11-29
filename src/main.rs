@@ -3,6 +3,17 @@
 //! versions neatly archived. Copyright (C) 2026 Matt-B-007 and contributors.
 //! This program is free software under the GNU GPL v3 or later.
 
+/// A regex built the first time it's used, then kept (building one is slow;
+/// some are used on every frame or for every line of output).
+macro_rules! re {
+    ($p:expr) => {{
+        static R: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| regex::Regex::new($p).unwrap());
+        &*R
+    }};
+}
+pub(crate) use re;
+
 mod app;
 mod archive;
 mod attempts;

@@ -108,7 +108,7 @@ fn base_name(file: &str) -> Option<String> {
     let stem = file
         .strip_suffix(".zip")
         .or_else(|| file.strip_suffix(".ZIP"))?;
-    let re = regex::Regex::new(r"^(.*?) ?\(\d+\)$").unwrap();
+    let re = crate::re!(r"^(.*?) ?\(\d+\)$");
     Some(match re.captures(stem) {
         Some(c) => c[1].to_string(),
         None => stem.to_string(),

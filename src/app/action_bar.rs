@@ -10,10 +10,10 @@ impl App {
             .open(Some(self.show_log))
             .show(ui, |ui| {
                 // With several projects, this project's lines (and StowLock's own).
-                let several = self.slot_views().len() > 1;
+                let several = self.slot_count() > 1;
                 let slug = self.session.slug.clone();
                 ui.horizontal_wrapped(|ui| {
-                    if ui.small_button("Copy log").clicked() {
+                    if ui::small_btn(ui, "Copy log").clicked() {
                         ui.ctx()
                             .copy_text(report::redact(&self.log.text(), &self.redact_ctx()));
                         self.toast("Log copied (personal details removed).");
@@ -23,36 +23,40 @@ impl App {
                     }
                 });
                 let only = (several && !self.log_all).then_some(slug);
-                egui::ScrollArea::vertical()
-                    .max_height(220.0)
-                    .stick_to_bottom(true)
-                    .id_salt("logscroll")
-                    .show(ui, |ui| {
-                        for e in self
-                            .log
-                            .entries()
-                            .iter()
-                            .filter(|e| {
-                                only.as_ref()
-                                    .is_none_or(|s| e.project.is_empty() || e.project == *s)
-                            })
-                            .rev()
-                            .take(400)
-                            .collect::<Vec<_>>()
-                            .into_iter()
-                            .rev()
-                        {
-                            let col = match e.level {
-                                Level::Info => MUTED(),
-                                Level::Warn => WARNING(),
-                                Level::Error => ERROR(),
-                            };
+                // The lines are made again only when the log or the filter
+                // changes, not on every frame.
+                let key = (self.log.version(), only.clone());
+                if self.log_view.as_ref().is_none_or(|(k, _)| *k != key) {
+                    let lines = self
+                        .log
+                        .recent(400, |e| {
+                            only.as_ref()
+                                .is_none_or(|s| e.project.is_empty() || e.project == *s)
+                        })
+                        .into_iter()
+                        .map(|e| {
                             let line = if e.project.is_empty() || only.is_some() {
                                 e.line()
                             } else {
                                 format!("{} ({})", e.line(), e.project)
                             };
-                            ui.label(ui::mono(line).size(11.5).color(col));
+                            (e.level, line)
+                        })
+                        .collect();
+                    self.log_view = Some((key, lines));
+                }
+                egui::ScrollArea::vertical()
+                    .max_height(220.0)
+                    .stick_to_bottom(true)
+                    .id_salt("logscroll")
+                    .show(ui, |ui| {
+                        for (level, line) in self.log_view.iter().flat_map(|(_, l)| l) {
+                            let col = match level {
+                                Level::Info => MUTED(),
+                                Level::Warn => WARNING(),
+                                Level::Error => ERROR(),
+                            };
+                            ui.label(ui::mono(line).size(ui::SMALL).color(col));
                         }
                     });
             });
@@ -89,7 +93,7 @@ impl App {
                     return;
                 }
                 if s.zip.is_none() && s.stage.is_none() {
-                    let n = self.slot_views().len();
+                    let n = self.slot_count();
                     ui.label(ui::muted(if n > 0 {
                         format!("{n} project{} in the list. Add another zip, or pick one in the sidebar.", if n == 1 { "" } else { "s" })
                     } else {
@@ -119,7 +123,7 @@ impl App {
                     });
                     return;
                 }
-                let Some(stage) = s.stage.clone() else {
+                let Some(_) = s.stage.as_ref() else {
                     let folder_ok = s.mode == Mode::Update
                         || !s.local_exists
                         || s.local_is_ours
@@ -161,33 +165,7 @@ impl App {
                     });
                     return;
                 };
-                let pctx = self.pctx();
-                let tags = self.existing_tags();
-                let mut blockers = pipeline::push_blockers(
-                    &pctx,
-                    &stage,
-                    s.checks.as_ref(),
-                    !s.private && s.mode == Mode::New,
-                    s.override_tests,
-                );
-                if !self.env.ready() {
-                    blockers.push("Finish setup (sign in to GitHub)".into());
-                }
-                if s.outcome.is_none() {
-                    if let Err(e) =
-                        version::validate(&s.tag, s.channel, &self.config.tag_prefix, &tags)
-                    {
-                        blockers.push(e);
-                    }
-                }
-                if s.outcome
-                    .as_ref()
-                    .map(|o| !o.nothing_to_push)
-                    .unwrap_or(false)
-                    && s.mode == Mode::New
-                {
-                    blockers.push("Already pushed".into());
-                }
+                let blockers = self.push_blockers_now();
                 let pushed = s.outcome.as_ref().map(|o| !o.nothing_to_push).unwrap_or(false);
                 // When the checks you started pass, go straight to the review.
                 if s.review_when_ready && busy.is_none() && s.checks.is_some() {
@@ -213,7 +191,7 @@ impl App {
                                 ui.add(egui::Label::new(ui::semibold(
                                     format!("Pushed to github.com/{}/{}{}", s.owner, s.slug,
                                         s.outcome.as_ref().and_then(|o| o.tag.clone()).map(|t| format!(" · {t}")).unwrap_or_default()),
-                                    14.0,
+                                    ui::BODY,
                                 )).truncate());
                             });
                         } else if s.checks.is_none() {
@@ -224,19 +202,19 @@ impl App {
                                 ui.add(egui::Label::new(RichText::new(format!("Blocked: {b}")).color(ERROR())).wrap());
                             });
                             for more in blockers.iter().skip(1).take(2) {
-                                ui.add(egui::Label::new(ui::muted(format!("Also: {more}")).size(12.5)).wrap());
+                                ui.add(egui::Label::new(ui::muted(format!("Also: {more}")).size(ui::SMALL)).wrap());
                             }
                         } else {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(ui::icon::CIRCLE_CHECK).size(16.0).color(ui::SUCCESS()));
-                                ui.label(ui::semibold("Ready to push", 14.0).color(ui::SUCCESS()));
-                                ui.label(ui::muted(format!("· github.com/{}/{}", s.owner, s.slug)).size(12.5));
+                                ui.label(ui::semibold("Ready to push", ui::BODY).color(ui::SUCCESS()));
+                                ui.label(ui::muted(format!("· github.com/{}/{}", s.owner, s.slug)).size(ui::SMALL));
                             });
                         }
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if pushed {
-                            if ui::primary_glow(ui, "Stage another zip", busy.is_none()).clicked() {
+                            if ui::primary_glow(ui, "Add another zip…", busy.is_none()).clicked() {
                                 self.pick_zip();
                             }
                             if ui::button(ui, ui::icon::EXTERNAL, "View on GitHub").clicked() {
@@ -260,10 +238,11 @@ impl App {
     /// What's running for this project, how long it's taken, and Cancel
     /// (named after the project when there are several).
     fn busy_line(&mut self, ui: &mut egui::Ui, busy: &str) {
-        let several = self.slot_views().len() > 1;
+        let several = self.slot_count() > 1;
         let slug = self.session.slug.clone();
         ui.horizontal(|ui| {
-            ui.spinner();
+            // A steady mark: the card doing the work has the spinner.
+            ui::mark(ui, ui::Mark::Busy, ACCENT());
             let secs = self
                 .session
                 .busy_since
@@ -293,7 +272,7 @@ impl App {
             } else {
                 "Cancel".to_string()
             };
-            if ui.small_button(cancel).clicked() {
+            if ui::button(ui, "", &cancel).clicked() {
                 self.cancel_current();
             }
         });
@@ -311,17 +290,24 @@ impl App {
     /// what it will do.
     fn review_bar(&mut self, ui: &mut egui::Ui) {
         let s = self.session.clone();
+        // The same blockers as the bottom bar: the review page can't push
+        // past them (a ready pop-up used to lead here and push anyway).
+        let blockers = self.push_blockers_now();
         let tag = s.tag.trim().to_string();
         let armed = s
             .confirm_at
             .map(|t| t.elapsed().as_secs_f32() >= 0.5)
             .unwrap_or(true);
-        if !armed {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(100));
+        if let (false, Some(t)) = (armed, s.confirm_at) {
+            // One redraw when the button becomes clickable.
+            let left = Duration::from_millis(500).saturating_sub(t.elapsed());
+            ui.ctx().request_repaint_after(left);
         }
         let (older, public_new) = self.review_facts();
-        let waiting = if public_new && !s.public_ack {
+        let blocked = blockers.first().map(|b| format!("Blocked: {b}"));
+        let waiting = if let Some(b) = blocked.as_deref() {
+            Some(b)
+        } else if public_new && !s.public_ack {
             Some("Tick the box above to confirm the repo will be public.")
         } else if older.is_some() && !s.older_ack {
             Some("Tick the box above to push this older version.")
@@ -336,12 +322,7 @@ impl App {
                     ui.add(egui::Label::new(RichText::new(w).color(WARNING())).wrap());
                 }
                 None => {
-                    ui.add(
-                        egui::Label::new(ui::muted(
-                            "Check the details above, then push. Ctrl+Enter pushes, Esc goes back.",
-                        ))
-                        .wrap(),
-                    );
+                    ui.add(egui::Label::new(ui::muted("Ctrl+Enter pushes · Esc goes back")).wrap());
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -431,8 +412,8 @@ impl App {
                 );
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.label(ui::semibold("Ready to push", 18.0));
-                    ui.label(ui::muted("Check the details, then push.").size(13.0));
+                    ui.label(ui::semibold("Ready to push", ui::HEADING));
+                    ui.label(ui::muted("Check the details, then push.").size(ui::SMALL));
                 });
             });
             ui.add_space(8.0);
@@ -449,23 +430,11 @@ impl App {
                     );
                     ui.end_row();
                     ui.label(ui::muted("Type"));
-                    ui.horizontal_wrapped(|ui| {
-                        ui::badge(
-                            ui,
-                            if s.mode == Mode::New {
-                                "New repo"
-                            } else {
-                                "Update"
-                            },
-                            ui::SUCCESS(),
-                        );
-                        if s.mode == Mode::New {
-                            if s.private {
-                                ui::badge(ui, "Private", MUTED());
-                            } else {
-                                ui::badge(ui, "Public", WARNING());
-                            }
-                        }
+                    // Plain words: these are facts, not buttons.
+                    ui.label(match (s.mode == Mode::New, s.private) {
+                        (true, true) => RichText::new("New repo · private"),
+                        (true, false) => RichText::new("New repo · public").color(WARNING()),
+                        (false, _) => RichText::new("Update to an existing repo"),
                     });
                     ui.end_row();
                     ui.label(ui::muted("Version"));
@@ -495,17 +464,13 @@ impl App {
                             .color(WARNING()),
                         );
                     } else {
-                        // Long summaries wrap inside the page.
+                        // The short version; the checks card has the details.
                         ui.add(
                             egui::Label::new(
                                 RichText::new(format!(
                                     "{} {}",
                                     ui::icon::CIRCLE_CHECK,
-                                    if tests.is_empty() {
-                                        "Passed".to_string()
-                                    } else {
-                                        tests
-                                    }
+                                    review_checks_line(&tests)
                                 ))
                                 .color(ui::SUCCESS()),
                             )
@@ -584,7 +549,7 @@ impl App {
             Some(c) if c.total() > 0 => {
                 ui.horizontal_wrapped(|ui| {
                     ui::section_title(ui, "CHANGED FILES");
-                    ui.label(ui::muted(c.summary()).size(12.5));
+                    ui.label(ui::muted(c.summary()).size(ui::SMALL));
                 });
                 egui::ScrollArea::vertical()
                     .max_height(200.0)
@@ -599,7 +564,7 @@ impl App {
                             for f in list.iter() {
                                 ui.add(
                                     egui::Label::new(
-                                        ui::mono(format!("{sign} {f}")).size(12.5).color(col),
+                                        ui::mono(format!("{sign} {f}")).size(ui::SMALL).color(col),
                                     )
                                     .truncate(),
                                 );
@@ -626,7 +591,9 @@ impl App {
                         for f in &first_files {
                             ui.add(
                                 egui::Label::new(
-                                    ui::mono(format!("+ {f}")).size(12.5).color(ui::SUCCESS()),
+                                    ui::mono(format!("+ {f}"))
+                                        .size(ui::SMALL)
+                                        .color(ui::SUCCESS()),
                                 )
                                 .truncate(),
                             );
@@ -642,14 +609,17 @@ impl App {
                     Some(n) => {
                         ui.label(
                             ui::muted(format!("From this project's CHANGELOG, under {tag}."))
-                                .size(12.5),
+                                .size(ui::SMALL),
                         );
                         egui::ScrollArea::vertical()
                             .max_height(180.0)
                             .id_salt("review_notes")
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
-                                ui.add(egui::Label::new(RichText::new(n.trim()).size(13.0)).wrap());
+                                ui.add(
+                                    egui::Label::new(RichText::new(n.trim()).size(ui::SMALL))
+                                        .wrap(),
+                                );
                             });
                     }
                     None if s.workflow_publishes == Some(true) => {
@@ -666,5 +636,91 @@ impl App {
                 }
             });
         }
+    }
+}
+
+impl App {
+    /// What stops this project being pushed right now (empty: nothing).
+    /// The bottom bar, the review page and the ready pop-up all use it.
+    pub(super) fn push_blockers_now(&self) -> Vec<String> {
+        let s = &self.session;
+        let Some(stage) = s.stage.as_deref() else {
+            return vec!["Stage & check it first".into()];
+        };
+        let pctx = self.pctx();
+        let tags = self.existing_tags();
+        let mut blockers = pipeline::push_blockers(
+            &pctx,
+            stage,
+            s.checks.as_deref(),
+            !s.private && s.mode == Mode::New,
+            s.override_tests,
+        );
+        if !self.env.ready() {
+            blockers.push("Finish setup (sign in to GitHub)".into());
+        }
+        if s.outcome.is_none() {
+            if let Err(e) = version::validate(&s.tag, s.channel, &self.config.tag_prefix, &tags) {
+                blockers.push(e);
+            }
+        }
+        if s.outcome.as_ref().is_some_and(|o| !o.nothing_to_push) && s.mode == Mode::New {
+            blockers.push("Already pushed".into());
+        }
+        blockers
+    }
+}
+
+/// The checks line on the review page: "Passed · 2 jobs (test, lint)"
+/// rather than the checks card's full summary.
+pub(super) fn review_checks_line(summary: &str) -> String {
+    if summary.trim().is_empty() {
+        return "Passed".into();
+    }
+    if let Some((_, jobs)) = summary.split_once("jobs: ") {
+        let names: Vec<&str> = jobs
+            .split(", ")
+            .map(|j| {
+                j.trim()
+                    .trim_end_matches(" passed")
+                    .trim_end_matches(" skipped")
+            })
+            .filter(|j| !j.is_empty())
+            .collect();
+        return match names.len() {
+            1 => format!("Passed · 1 job ({})", names[0]),
+            n => format!("Passed · {n} jobs ({})", names.join(", ")),
+        };
+    }
+    let rest = summary.strip_prefix("Passed: ").unwrap_or(summary);
+    let first = rest.split(" · ").next().unwrap_or(rest).trim();
+    if first.is_empty() || first.eq_ignore_ascii_case("passed") {
+        "Passed".into()
+    } else {
+        format!("Passed · {first}")
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::review_checks_line;
+
+    #[test]
+    fn the_review_page_says_it_briefly() {
+        assert_eq!(
+            review_checks_line(
+                "Passed: Ran 2 of 2 GitHub steps here · 1 passed · jobs: test passed, lint passed"
+            ),
+            "Passed · 2 jobs (test, lint)"
+        );
+        assert_eq!(
+            review_checks_line("Passed: Ran 1 of 1 GitHub steps here · jobs: test passed"),
+            "Passed · 1 job (test)"
+        );
+        assert_eq!(
+            review_checks_line("Passed: cargo test · 12 passed"),
+            "Passed · cargo test"
+        );
+        assert_eq!(review_checks_line(""), "Passed");
     }
 }

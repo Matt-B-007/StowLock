@@ -175,10 +175,9 @@ fn github_fonts_conf(dir: &Path, env: &TestEnv, system_fonts: &Path) -> Option<P
 
 /// Does the failure look like text or layout that depends on the font?
 fn font_related(output: &str) -> bool {
-    let re = regex::Regex::new(
-        r"(?i)(text cut off|\bcut off\b|doesn't fit|does not fit|not enough (room|space)|\bglyph|\belided\b|font (not found|missing|fallback))",
-    )
-    .unwrap();
+    let re = crate::re!(
+        r"(?i)(text cut off|\bcut off\b|doesn't fit|does not fit|not enough (room|space)|\bglyph|\belided\b|font (not found|missing|fallback))"
+    );
     // Only what went wrong counts: a passing test's name ("every_glyph_is_in
     // _the_fonts ... ok") says nothing about the failure.
     output.lines().any(|l| {
@@ -195,12 +194,11 @@ fn font_related(output: &str) -> bool {
 /// The names of failed tests (cargo, pytest, go, jest), shortest form,
 /// in the order they appear, without repeats.
 pub fn failed_tests(transcript: &str) -> Vec<String> {
-    use regex::Regex;
     let pats = [
-        Regex::new(r"(?m)^test (\S+) \.\.\. FAILED").unwrap(),
-        Regex::new(r"(?m)^FAILED (\S+)").unwrap(),
-        Regex::new(r"(?m)^\s*--- FAIL: (\S+)").unwrap(),
-        Regex::new(r"(?m)^\s*[✕×] (.+?)(?: \(\d+ ?m?s\))?$").unwrap(),
+        crate::re!(r"(?m)^test (\S+) \.\.\. FAILED"),
+        crate::re!(r"(?m)^FAILED (\S+)"),
+        crate::re!(r"(?m)^\s*--- FAIL: (\S+)"),
+        crate::re!(r"(?m)^\s*[✕×] (.+?)(?: \(\d+ ?m?s\))?$"),
     ];
     let mut out: Vec<String> = Vec::new();
     for re in &pats {
@@ -234,8 +232,7 @@ pub fn with_failed_names(counts: String, transcript: &str) -> String {
 
 /// Pull the pass/fail counts out of test output (cargo, pytest, go, jest).
 pub fn result_summary(transcript: &str) -> Option<String> {
-    use regex::Regex;
-    let cargo = Regex::new(r"test result: \w+\. (\d+) passed; (\d+) failed").unwrap();
+    let cargo = crate::re!(r"test result: \w+\. (\d+) passed; (\d+) failed");
     let (mut p, mut f, mut found) = (0u64, 0u64, false);
     for c in cargo.captures_iter(transcript) {
         p += c[1].parse::<u64>().unwrap_or(0);
@@ -251,12 +248,12 @@ pub fn result_summary(transcript: &str) -> Option<String> {
     if let Some(l) = jest {
         return Some(l.trim().trim_start_matches("Tests:").trim().to_string());
     }
-    let py = Regex::new(r"(?m)^=+ (.*(?:passed|failed|error).*?) (?:in [\d.]+s )?=+$").unwrap();
+    let py = crate::re!(r"(?m)^=+ (.*(?:passed|failed|error).*?) (?:in [\d.]+s )?=+$");
     if let Some(c) = py.captures_iter(transcript).last() {
         return Some(c[1].to_string());
     }
     // pytest -q ends with a bare line: "5 failed, 1154 passed, 6 skipped in 116.08s"
-    let quiet = Regex::new(r"(?m)^\s*(\d+ (?:failed|passed|errors?)\b[^\n]*?) in [\d.]+s").unwrap();
+    let quiet = crate::re!(r"(?m)^\s*(\d+ (?:failed|passed|errors?)\b[^\n]*?) in [\d.]+s");
     if let Some(c) = quiet.captures_iter(transcript).last() {
         return Some(c[1].to_string());
     }
@@ -616,9 +613,8 @@ fn machine_specific(output: &str, dir: &Path, env: &TestEnv) -> bool {
         text = text.replace(&format!("{}/", tool_home.display()), "<tools>/");
     }
     let lower = text.to_ascii_lowercase();
-    let running = regex::Regex::new(r"(?i)(still running|already running|\(process \d+|\bpid \d+)")
-        .unwrap()
-        .is_match(&text);
+    let running =
+        crate::re!(r"(?i)(still running|already running|\(process \d+|\bpid \d+)").is_match(&text);
     let home = std::env::var("HOME")
         .ok()
         .filter(|h| h.len() > 1)
@@ -628,16 +624,14 @@ fn machine_specific(output: &str, dir: &Path, env: &TestEnv) -> bool {
 
 /// Did any tests fail? ("1 failed, 1190 passed")
 fn some_failed(text: &str) -> bool {
-    regex::Regex::new(r"(\d+) failed")
-        .unwrap()
+    crate::re!(r"(\d+) failed")
         .captures_iter(text)
         .any(|c| c[1].parse::<u64>().unwrap_or(0) > 0)
 }
 
 /// Did any tests pass? ("1154 passed", "75 passed, 0 failed")
 fn some_passed(counts: &str) -> bool {
-    regex::Regex::new(r"(\d+) passed")
-        .unwrap()
+    crate::re!(r"(\d+) passed")
         .captures_iter(counts)
         .any(|c| c[1].parse::<u64>().unwrap_or(0) > 0)
 }
@@ -645,8 +639,7 @@ fn some_passed(counts: &str) -> bool {
 /// Something really failed: failed tests, a panic, a compile error, a
 /// formatting diff. Then a missing tool later on isn't the whole story.
 fn real_failure(block: &str) -> bool {
-    let failed = regex::Regex::new(r"(\d+) failed")
-        .unwrap()
+    let failed = crate::re!(r"(\d+) failed")
         .captures_iter(block)
         .any(|c| c[1].parse::<u64>().unwrap_or(0) > 0);
     failed
@@ -697,10 +690,9 @@ fn named_missing_tool(output: &str) -> (Option<String>, Option<String>) {
         );
     }
     // "shellcheck isn't installed", "shellcheck 0.11.0 is needed (found: none)"
-    let phrase = regex::Regex::new(
-        r"(?i)([A-Za-z][\w.+-]*)(?: v?[\d.]+)? (?:isn't installed|is not installed|is needed)",
-    )
-    .unwrap();
+    let phrase = crate::re!(
+        r"(?i)([A-Za-z][\w.+-]*)(?: v?[\d.]+)? (?:isn't installed|is not installed|is needed)"
+    );
     for l in output.lines() {
         let l = l.trim();
         let lower = l.to_ascii_lowercase();

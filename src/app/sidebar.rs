@@ -34,8 +34,8 @@ impl App {
                     if !compact {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
-                            ui.label(ui::semibold("StowLock", 16.0));
-                            ui.label(ui::muted(format!("v{APP_VERSION}")).size(12.0));
+                            ui.label(ui::semibold("StowLock", ui::HEADING));
+                            ui.label(ui::muted(format!("v{APP_VERSION}")).size(ui::SMALL));
                         });
                     }
                 });
@@ -45,17 +45,14 @@ impl App {
                 // Only attempts you haven't looked at yet; opening Projects clears it.
                 let unseen = self.unseen_attempts();
                 let update = matches!(self.update, UpdateState::Available(_));
-                // GitHub's build countdown follows you to any screen.
-                let building = self.build_countdown();
                 let items: [(Tab, &str, &str, Option<String>); 4] = [
                     (Tab::Stage, ui::icon::UPLOAD, "Stage", None),
                     (
                         Tab::Projects,
                         ui::icon::LAYERS,
                         "Projects",
-                        building
-                            .clone()
-                            .or_else(|| (unseen > 0).then(|| format!("{unseen} new"))),
+                        // The build's time is in the project's row above.
+                        (unseen > 0).then(|| format!("{unseen} new")),
                     ),
                     (
                         Tab::History,
@@ -72,7 +69,7 @@ impl App {
                 ];
                 ui.spacing_mut().item_spacing.y = 4.0;
                 // In the narrow sidebar the list is hidden: Stage shows how many.
-                let active = self.slot_views().len();
+                let active = self.slot_count();
                 for (tab, icon, label, badge) in items {
                     let badge = if tab == Tab::Stage && compact && active > 0 {
                         Some(active.to_string())
@@ -110,7 +107,9 @@ impl App {
                                 .allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
                             ui.painter().circle_filled(r.center(), 4.0, dot);
                             if !compact {
-                                ui.add(egui::Label::new(ui::muted(&who).size(12.5)).truncate());
+                                ui.add(
+                                    egui::Label::new(ui::muted(&who).size(ui::SMALL)).truncate(),
+                                );
                             }
                         })
                         .response
@@ -169,7 +168,7 @@ impl App {
                 ui.vertical_centered(|ui| {
                     ui.add_space(16.0);
                     ui.label(RichText::new(ui::icon::HISTORY).size(30.0).color(MUTED()));
-                    ui.label(ui::semibold("Nothing pushed yet", 16.0));
+                    ui.label(ui::semibold("Nothing pushed yet", ui::HEADING));
                     ui.label(ui::muted(
                         "Pushes and archives show up here, so you can see what went where.",
                     ));
@@ -225,162 +224,165 @@ impl App {
     pub(super) fn appearance_and_updates(&mut self, ui: &mut egui::Ui) {
         self.jump_here(ui, "Updates");
         ui::card(ui, |ui| {
-            ui::section_title(ui, "UPDATES");
-            ui.horizontal_wrapped(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_max_width((ui.available_width() - 250.0).max(220.0));
-                    ui.label(ui::semibold("Update channel", 14.5));
-                    ui.add(egui::Label::new(ui::muted(if self.config.beta_updates() {
-                        "Beta: every newer version, betas included. Never offers an older one."
-                    } else {
-                        "Stable: full releases only. Betas are skipped."
-                    }).size(13.0)).wrap());
-                });
-                let sel = usize::from(self.config.beta_updates());
-                if let Some(i) = ui::segmented(ui, &["Stable", "Beta"], sel, 220.0) {
-                    self.config.update_channel = if i == 1 {
-                        "beta".into()
-                    } else {
-                        "stable".into()
-                    };
-                    if matches!(self.update, UpdateState::Available(_)) {
-                        self.update = UpdateState::None;
+            ui::section_title(ui, "Updates");
+            ui::setting(
+                ui,
+                "Update channel",
+                if self.config.beta_updates() {
+                    "Beta: every newer version, betas included. Never offers an older one."
+                } else {
+                    "Stable: full releases only. Betas are skipped."
+                },
+                |ui| {
+                    let sel = usize::from(self.config.beta_updates());
+                    if let Some(i) = ui::segmented(ui, &["Stable", "Beta"], sel, 200.0) {
+                        self.config.update_channel = if i == 1 {
+                            "beta".into()
+                        } else {
+                            "stable".into()
+                        };
+                        if matches!(self.update, UpdateState::Available(_)) {
+                            self.update = UpdateState::None;
+                        }
                     }
-                }
-            });
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                ui::switch(
-                    ui,
-                    &mut self.config.check_for_updates,
-                    "Check for updates when StowLock opens",
-                );
-                if ui::button_enabled(
-                    ui,
-                    self.pacman_pkg.is_none(),
-                    ui::icon::REFRESH,
-                    "Check now",
-                )
-                .clicked()
-                {
+                },
+            );
+            ui::setting_switch(
+                ui,
+                &mut self.config.check_for_updates,
+                "Check when StowLock opens",
+                "Looks for a newer StowLock at most every 6 hours.",
+            );
+            let note = self
+                .update_note
+                .clone()
+                .unwrap_or_else(|| format!("This is StowLock {APP_VERSION}."));
+            let can_check = self.pacman_pkg.is_none();
+            ui::setting(ui, "Look for an update", &note, |ui| {
+                if ui::button_enabled(ui, can_check, ui::icon::REFRESH, "Check now").clicked() {
                     self.check_updates(true);
                 }
             });
-            ui.horizontal_wrapped(|ui| {
-                let line = match &self.rust {
-                    Some(r) => r.line(),
-                    None => "Rust: not checked yet".into(),
-                };
-                ui.label(ui::muted(line).size(13.0));
-                if ui
-                    .add_enabled(!self.rust_busy, egui::Button::new("Check Rust").small())
-                    .clicked()
-                {
-                    self.rust_later = false;
-                    self.check_rust();
-                }
-                if matches!(
-                    self.rust,
-                    Some(crate::rustcheck::RustState::UpdateAvailable { .. })
-                        | Some(crate::rustcheck::RustState::NoDefault)
-                ) && ui
-                    .add_enabled(!self.rust_busy, egui::Button::new("Update Rust").small())
-                    .clicked()
-                {
-                    self.update_rust();
-                }
-            });
-            ui::switch(
-                ui,
-                &mut self.config.rust_update_check,
-                "Check for a newer Rust once a day (rustup)",
-            );
-            ui::switch(ui, &mut self.config.desktop_notifications, "Desktop notifications when a push or GitHub's build finishes (while StowLock isn't in front)");
-            match &self.update {
-                UpdateState::Available(rel) => {
-                    let label = rel.label();
-                    let tag = rel.tag.clone();
-                    ui::banner(ui, ACCENT(), |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(format!("StowLock {label} is available."));
-                            if self.pacman_pkg.is_none()
-                                && ui::primary(ui, &format!("Update to {label}"), true).clicked()
-                            {
-                                self.apply_update(tag.clone());
-                            }
-                        });
+            if let UpdateState::Available(rel) = &self.update {
+                let label = rel.label();
+                let tag = rel.tag.clone();
+                ui::banner(ui, ACCENT(), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!("StowLock {label} is available."));
+                        if self.pacman_pkg.is_none()
+                            && ui::primary(ui, &format!("Update to {label}"), true).clicked()
+                        {
+                            self.apply_update(tag.clone());
+                        }
                     });
-                }
-                _ => {
-                    if let Some(n) = &self.update_note {
-                        ui.label(ui::muted(n).size(13.0));
-                    }
-                }
+                });
             }
             if let Some(pkg) = &self.pacman_pkg {
                 ui::inset(ui, |ui| {
                     ui.add(egui::Label::new(format!("Installed from the AUR ({pkg}). Updates come through your AUR helper, for example paru or yay.")).wrap());
                 });
             } else if let Some(prev) = updater::previous_version(&self.paths) {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(ui::muted(format!(
-                        "Version {prev} is kept from before the last update."
-                    )));
+                let help = format!("Version {prev} is kept from before the last update.");
+                ui::setting(ui, "Previous version", &help, |ui| {
                     if ui::button(ui, ui::icon::UNDO, &format!("Go back to {prev}")).clicked() {
                         self.start_rollback();
                     }
                 });
             }
+            let line = match &self.rust {
+                Some(r) => r.line(),
+                None => "Not checked yet.".into(),
+            };
+            let busy = self.rust_busy;
+            let can_update = matches!(
+                self.rust,
+                Some(crate::rustcheck::RustState::UpdateAvailable { .. })
+                    | Some(crate::rustcheck::RustState::NoDefault)
+            );
+            let (mut check, mut update) = (false, false);
+            ui::setting(ui, "Rust", &line, |ui| {
+                check = ui::button_enabled(ui, !busy, ui::icon::REFRESH, "Check Rust").clicked();
+                if can_update {
+                    update = ui::button_enabled(ui, !busy, "", "Update Rust").clicked();
+                }
+            });
+            if check {
+                self.rust_later = false;
+                self.check_rust();
+            }
+            if update {
+                self.update_rust();
+            }
+            ui::setting_switch(
+                ui,
+                &mut self.config.rust_update_check,
+                "Check for a newer Rust once a day",
+                "Uses rustup.",
+            );
+            ui::setting_switch(
+                ui,
+                &mut self.config.desktop_notifications,
+                "Desktop notifications",
+                "When a push or GitHub's build finishes while StowLock isn't in front.",
+            );
+            ui.add_space(4.0);
             egui::CollapsingHeader::new(ui::muted("Advanced"))
                 .id_salt("adv")
                 .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Update source");
-                        ui::named(
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.config.update_repo)
-                                    .font(egui::TextStyle::Monospace)
-                                    .desired_width(240.0),
-                            ),
-                            "Update source",
-                        );
-                    });
+                    ui::setting(
+                        ui,
+                        "Update source",
+                        "The repo StowLock updates from.",
+                        |ui| {
+                            ui::named(
+                                ui.add_sized(
+                                    [300.0, 32.0],
+                                    egui::TextEdit::singleline(&mut self.config.update_repo)
+                                        .font(egui::TextStyle::Monospace),
+                                ),
+                                "Update source",
+                            );
+                        },
+                    );
                 });
         });
         ui.add_space(8.0);
         self.jump_here(ui, "Appearance");
         ui::card(ui, |ui| {
-            ui::section_title(ui, "APPEARANCE");
+            ui::section_title(ui, "Appearance");
+            ui::setting(ui, "Theme", "", |ui| {
+                let sel = match self.config.theme.as_str() {
+                    "light" => 1,
+                    "dark" => 2,
+                    _ => 0,
+                };
+                if let Some(i) = ui::segmented(ui, &["Follow system", "Light", "Dark"], sel, 320.0)
+                {
+                    self.config.theme = ["", "light", "dark"][i].to_string();
+                }
+            });
+            ui::setting_switch(
+                ui,
+                &mut self.config.plain_look,
+                "Plain look",
+                "No dot pattern behind the screens.",
+            );
             // Only matters on a Wayland desktop that has XWayland as well.
             let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some()
                 && std::env::var_os("DISPLAY").is_some();
             if wayland {
-                ui::switch(
+                let help = if self.config.use_xwayland {
+                    "So zips can be dropped on the window. Takes effect the next time StowLock starts. If text looks soft with display scaling, turn on KDE's System Settings › Display & Monitor › Legacy applications (X11): \"Apply scaling themselves\"."
+                } else {
+                    "Native Wayland is sharp at any scaling, but dropping zips won't work (Ctrl+V, Choose a .zip and Downloads still do). Takes effect the next time StowLock starts."
+                };
+                ui::setting_switch(
                     ui,
                     &mut self.config.use_xwayland,
-                    "Open the window through XWayland, so zips can be dropped on it",
-                )
-                .on_hover_text("Native Wayland can't receive dropped files yet. Takes effect the next time StowLock starts.");
-                ui.add(egui::Label::new(ui::muted(if self.config.use_xwayland {
-                    "Takes effect the next time StowLock starts. If text looks soft with display scaling, turn on KDE's System Settings › Display & Monitor › Legacy applications (X11): \"Apply scaling themselves\"."
-                } else {
-                    "Native Wayland: sharp at any scaling, but dropping zips won't work (Ctrl+V, Choose a .zip and Downloads still do). Takes effect the next time StowLock starts."
-                }).size(12.5)).wrap());
-                ui.add_space(4.0);
+                    "Open through XWayland",
+                    help,
+                );
             }
-            let sel = match self.config.theme.as_str() {
-                "light" => 1,
-                "dark" => 2,
-                _ => 0,
-            };
-            if let Some(i) = ui::segmented(ui, &["Follow system", "Light", "Dark"], sel, 340.0) {
-                self.config.theme = ["", "light", "dark"][i].to_string();
-            }
-            ui::switch(
-                ui,
-                &mut self.config.plain_look,
-                "Plain look: no dot pattern behind the screens",
-            );
         });
     }
 }

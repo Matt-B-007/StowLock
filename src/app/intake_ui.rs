@@ -6,8 +6,17 @@ use std::collections::{HashMap, HashSet};
 
 /// How often the watched folder is looked at.
 const EVERY: Duration = Duration::from_secs(3);
+/// How often the background thread wakes (for zips handed over by another
+/// launch of StowLock).
+const TICK: Duration = Duration::from_secs(1);
 
-/// The watched folder and what's been seen in it.
+/// What the window wants watched: (watching on, folder from Settings, empty
+/// for Downloads). The background thread reads it; the window changes it
+/// only when Settings change.
+pub(super) type WatchWant = Arc<Mutex<(bool, String)>>;
+
+/// The watched folder and what's been seen in it (kept by the background
+/// thread, not the window).
 #[derive(Default)]
 pub(super) struct Watcher {
     dir: Option<PathBuf>,
@@ -16,9 +25,95 @@ pub(super) struct Watcher {
     /// Sizes from the last look: a zip is offered once its size stops
     /// changing (the download has finished).
     sizes: HashMap<PathBuf, u64>,
-    last: Option<Instant>,
-    /// New zips to offer.
-    pub offers: Vec<PathBuf>,
+}
+
+impl Watcher {
+    /// Look in `dir` once; returns the zips that just finished downloading.
+    fn look(&mut self, dir: Option<&Path>, check: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+        let Some(dir) = dir else {
+            *self = Watcher::default();
+            return Vec::new();
+        };
+        if self.dir.as_deref() != Some(dir) {
+            // A new folder: what's already there isn't new.
+            *self = Watcher {
+                dir: Some(dir.to_path_buf()),
+                seen: zips_in(dir).into_iter().map(|(p, _)| p).collect(),
+                ..Default::default()
+            };
+            return Vec::new();
+        }
+        let mut found = Vec::new();
+        let mut sizes = HashMap::new();
+        for (p, size) in zips_in(dir) {
+            if self.seen.contains(&p) {
+                continue;
+            }
+            // Same size as last time, and not empty: the download is done.
+            if size > 0 && self.sizes.get(&p) == Some(&size) {
+                self.seen.insert(p.clone());
+                if check(&p) {
+                    found.push(p);
+                }
+            } else {
+                sizes.insert(p, size);
+            }
+        }
+        self.sizes = sizes;
+        found
+    }
+}
+
+/// The folder to watch, if watching is on and it exists.
+fn watched_dir(on: bool, folder: &str) -> Option<PathBuf> {
+    if !on {
+        return None;
+    }
+    let d = if folder.trim().is_empty() {
+        dirs::download_dir()
+    } else {
+        Some(util::expand_tilde(folder.trim()))
+    };
+    d.filter(|d| d.is_dir())
+}
+
+/// Start the thread that picks up zips handed over by another launch and
+/// new zips in the watched folder. It wakes the window only when it finds
+/// one, so an idle StowLock doesn't redraw, and it stops when the window's
+/// `want` is dropped.
+pub(super) fn start_watcher(
+    paths: AppPaths,
+    want: &WatchWant,
+    tx: Sender<Msg>,
+    ctx: egui::Context,
+) {
+    let want = Arc::downgrade(want);
+    let _ = std::thread::Builder::new()
+        .name("stowlock-watch".into())
+        .spawn(move || {
+            let mut w = Watcher::default();
+            let mut last: Option<Instant> = None;
+            loop {
+                let Some(want) = want.upgrade() else { return };
+                let pending = instance::take_pending(&paths);
+                if !pending.is_empty() {
+                    App::send(&tx, &ctx, Msg::Pending(pending));
+                }
+                if last.is_none_or(|t| t.elapsed() >= EVERY) {
+                    last = Some(Instant::now());
+                    let (on, folder) = want.lock().map(|g| g.clone()).unwrap_or_default();
+                    drop(want);
+                    let dir = watched_dir(on, &folder);
+                    let found = w.look(dir.as_deref(), |p| crate::zipinfo::problem(p).is_none());
+                    if !found.is_empty() {
+                        App::send(&tx, &ctx, Msg::Offers(found));
+                    }
+                } else {
+                    drop(want);
+                }
+                std::thread::sleep(TICK);
+            }
+        });
 }
 
 /// The zips named in pasted text: file:// links or plain paths, one per
@@ -145,94 +240,68 @@ impl App {
         }
     }
 
-    /// Look in the watched folder for new zips, now and then.
+    /// Tell the background watcher when Settings change what to watch.
     pub(super) fn watch_downloads(&mut self) {
+        let on = self.config.watch_downloads;
+        if !on && !self.offers.is_empty() {
+            self.offers.clear();
+        }
+        if let Ok(mut g) = self.watch_want.lock() {
+            if g.0 != on || g.1 != self.config.watch_folder {
+                *g = (on, self.config.watch_folder.clone());
+            }
+        }
+    }
+
+    /// New zips from the watcher: offered unless already in the list.
+    pub(super) fn take_offers(&mut self, found: Vec<PathBuf>) {
         if !self.config.watch_downloads {
-            self.watcher.offers.clear();
             return;
         }
-        let dir = if self.config.watch_folder.trim().is_empty() {
-            dirs::download_dir()
-        } else {
-            Some(util::expand_tilde(self.config.watch_folder.trim()))
-        };
-        let Some(dir) = dir.filter(|d| d.is_dir()) else {
-            return;
-        };
-        let w = &mut self.watcher;
-        if w.dir.as_ref() != Some(&dir) {
-            // A new folder: what's already there isn't new.
-            *w = Watcher {
-                dir: Some(dir.clone()),
-                seen: zips_in(&dir).into_iter().map(|(p, _)| p).collect(),
-                ..Default::default()
-            };
-            w.last = Some(Instant::now());
-            return;
-        }
-        if w.last.is_some_and(|t| t.elapsed() < EVERY) {
-            return;
-        }
-        w.last = Some(Instant::now());
-        let now = zips_in(&dir);
-        let mut sizes = HashMap::new();
-        for (p, size) in now {
-            if w.seen.contains(&p) {
-                continue;
-            }
-            // Same size as last time, and not empty: the download is done.
-            if size > 0 && w.sizes.get(&p) == Some(&size) {
-                w.seen.insert(p.clone());
-                if crate::zipinfo::problem(&p).is_none() {
-                    w.offers.push(p);
-                }
-            } else {
-                sizes.insert(p, size);
-            }
-        }
-        w.sizes = sizes;
-        // Zips already in the list aren't offered.
         let loaded: Vec<PathBuf> = std::iter::once(&self.session)
             .chain(self.parked.iter().map(|s| &s.session))
             .filter_map(|s| s.zip.clone())
             .collect();
-        self.watcher
-            .offers
-            .retain(|o| o.exists() && !loaded.contains(o));
+        for z in found {
+            if !loaded.contains(&z) && !self.offers.contains(&z) {
+                self.offers.push(z);
+            }
+        }
     }
 
     /// "New zip in Downloads: … · Load · Not now".
     pub(super) fn downloads_banner(&mut self, ui: &mut egui::Ui) {
-        if self.watcher.offers.is_empty() {
+        if self.offers.is_empty() {
             return;
         }
-        let offers = self.watcher.offers.clone();
-        let folder = self
-            .watcher
-            .dir
-            .as_ref()
-            .and_then(|d| d.file_name())
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "Downloads".into());
+        let offers = self.offers.clone();
+        // "Downloads" for the Downloads folder, else where it is (~/dl).
+        let folder = match offers[0].parent() {
+            Some(d) if Some(d) == dirs::download_dir().as_deref() => "Downloads".to_string(),
+            Some(d) => util::tilde(d),
+            None => "Downloads".into(),
+        };
         let mut load: Option<PathBuf> = None;
         let mut dismiss: Option<PathBuf> = None;
-        ui::banner(ui, ACCENT(), |ui| {
+        ui::slim_banner(ui, ACCENT(), |ui| {
             for z in offers.iter().take(3) {
                 let name = z
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_default();
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(ui::icon::UPLOAD).color(ACCENT()));
-                    ui.label(ui::semibold(format!("New zip in {folder}:"), 13.5));
-                    ui.add(egui::Label::new(ui::mono(&name).size(13.0)).truncate());
-                    if ui::named(ui.small_button("Load"), &format!("Load {name}")).clicked() {
-                        load = Some(z.clone());
-                    }
-                    if ui::named(ui.small_button("Not now"), &format!("Not now: {name}")).clicked()
-                    {
-                        dismiss = Some(z.clone());
-                    }
+                ui.horizontal(|ui| {
+                    ui.label(ui::semibold(format!("New in {folder}"), ui::BODY).color(ACCENT()));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui::named(ui::small_btn(ui, "Not now"), &format!("Not now: {name}"))
+                            .clicked()
+                        {
+                            dismiss = Some(z.clone());
+                        }
+                        if ui::named(ui::small_btn(ui, "Load"), &format!("Load {name}")).clicked() {
+                            load = Some(z.clone());
+                        }
+                        ui.add(egui::Label::new(ui::mono(&name).size(ui::SMALL)).truncate());
+                    });
                 });
             }
             if offers.len() > 3 {
@@ -240,10 +309,10 @@ impl App {
             }
         });
         if let Some(z) = dismiss {
-            self.watcher.offers.retain(|o| *o != z);
+            self.offers.retain(|o| *o != z);
         }
         if let Some(z) = load {
-            self.watcher.offers.retain(|o| *o != z);
+            self.offers.retain(|o| *o != z);
             self.tab = Tab::Stage;
             self.load_zip(z);
         }
@@ -294,34 +363,17 @@ mod tests {
     fn a_finished_download_is_offered_once() {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("old.zip"), b"PK").unwrap();
-        let mut w = Watcher {
-            dir: Some(d.path().to_path_buf()),
-            seen: zips_in(d.path()).into_iter().map(|(p, _)| p).collect(),
-            ..Default::default()
-        };
+        let mut w = Watcher::default();
+        let look = |w: &mut Watcher| w.look(Some(d.path()), |_| true);
+        assert!(look(&mut w).is_empty(), "what's already there isn't new");
         // Still downloading: in the folder, size changing.
         let new = d.path().join("cachyplay-v0.2.0.zip");
         std::fs::write(&new, b"PK partial").unwrap();
-        let look = |w: &mut Watcher| {
-            let mut sizes = HashMap::new();
-            for (p, size) in zips_in(d.path()) {
-                if w.seen.contains(&p) {
-                    continue;
-                }
-                if size > 0 && w.sizes.get(&p) == Some(&size) {
-                    w.seen.insert(p.clone());
-                    w.offers.push(p);
-                } else {
-                    sizes.insert(p, size);
-                }
-            }
-            w.sizes = sizes;
-        };
-        look(&mut w);
-        assert!(w.offers.is_empty(), "not until its size settles");
-        look(&mut w);
-        assert_eq!(w.offers, vec![new]);
-        look(&mut w);
-        assert_eq!(w.offers.len(), 1, "offered once");
+        assert!(look(&mut w).is_empty(), "not until its size settles");
+        assert_eq!(look(&mut w), vec![new]);
+        assert!(look(&mut w).is_empty(), "offered once");
+        assert!(w.look(None, |_| true).is_empty());
+        assert!(w.dir.is_none(), "watching off forgets the folder");
+        assert!(watched_dir(false, "").is_none());
     }
 }

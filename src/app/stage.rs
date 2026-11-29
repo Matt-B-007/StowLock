@@ -24,7 +24,7 @@ impl App {
             });
         }
         if self.env.offline {
-            ui.label(ui::muted("Offline: using local projects only.").size(12.0));
+            ui.label(ui::muted("Offline: using local projects only.").size(ui::SMALL));
         }
         if home && self.env.secure() == Some(false) {
             ui::banner(ui, WARNING(), |ui| {
@@ -82,8 +82,7 @@ impl App {
             }
             UpdateState::Working(t) => {
                 let t = t.clone();
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(250));
+                ui.ctx().request_repaint_after(ui::SLOW_FRAME);
                 ui::banner(ui, ACCENT(), |ui| update_progress(ui, &t));
             }
             UpdateState::Ready(t, p) => {
@@ -211,7 +210,13 @@ impl App {
                 });
             });
         }
-        if home && !self.installed {
+        // The install notice shows on the empty Stage only, until it's
+        // dismissed for good; Settings › About keeps the Install button.
+        if home
+            && !self.installed
+            && !self.config.install_notice_dismissed
+            && self.slot_count() == 0
+        {
             let older_installed = self
                 .installed_version
                 .clone()
@@ -222,7 +227,14 @@ impl App {
                 .filter(|v| instance::is_older(APP_VERSION, v));
             let mut do_install = false;
             ui::banner(ui, ACCENT(), |ui| {
+                // The close button keeps its own corner; only the text and the
+                // install button wrap (in a small window it used to drop onto
+                // a line of its own).
+                ui.horizontal_top(|ui| {
+                let text_w = (ui.available_width() - 32.0).max(120.0);
+                ui.allocate_ui(egui::vec2(text_w, 0.0), |ui| {
                 ui.horizontal_wrapped(|ui| {
+                    ui.set_max_width(text_w);
                     if let Some(v) = &newer_installed {
                         ui.label(format!(
                             "This is an older copy ({APP_VERSION}). The installed StowLock is {v}: open StowLock from your app menu to use it."
@@ -240,28 +252,40 @@ impl App {
                             do_install = true;
                         }
                     }
-                    if ui.small_button(ui::icon::X).on_hover_text("Dismiss").clicked() {
+                });
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    let x = ui::named(ui.small_button(ui::icon::X), "Dismiss");
+                    if x.on_hover_text("Dismiss").clicked() {
                         self.installed = true;
+                        self.config.install_notice_dismissed = true;
                     }
+                });
                 });
             });
             if do_install {
-                match install::install(&self.install_inst) {
-                    Ok(r) => {
-                        for l in r.lines.iter().chain(r.warnings.iter()) {
-                            self.log.info("install", l);
-                        }
-                        self.toast(
-                            &r.lines
-                                .first()
-                                .cloned()
-                                .unwrap_or_else(|| "Installed.".into()),
-                        );
-                        self.installed = true;
-                    }
-                    Err(e) => self.fail(&e, "install"),
-                }
+                self.install_self();
             }
+        }
+    }
+
+    /// Install (or replace) the installed copy with this one.
+    pub(super) fn install_self(&mut self) {
+        match install::install(&self.install_inst) {
+            Ok(r) => {
+                for l in r.lines.iter().chain(r.warnings.iter()) {
+                    self.log.info("install", l);
+                }
+                self.toast(
+                    &r.lines
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| "Installed.".into()),
+                );
+                self.installed = true;
+                self.really_installed = true;
+            }
+            Err(e) => self.fail(&e, "install"),
         }
     }
 
@@ -302,7 +326,7 @@ impl App {
             egui::CollapsingHeader::new(ui::muted("Details"))
                 .id_salt("errdetails")
                 .show(ui, |ui| {
-                    ui.label(ui::mono(crate::secrets::redact_secrets(&raw)).size(12.0));
+                    ui.label(ui::mono(crate::secrets::redact_secrets(&raw)).size(ui::SMALL));
                 });
         });
     }
@@ -315,12 +339,16 @@ impl App {
         let mut use_newer: Option<PathBuf> = None;
         if !has_zip {
             // Other projects in the list: show them first, then the drop area.
-            if self.busy.is_none() && !self.slot_views().is_empty() {
+            if self.busy.is_none() && self.slot_count() > 0 {
                 self.overview_screen(ui);
                 ui.add_space(12.0);
             }
             self.welcome(ui, hovering);
-            self.log_drawer(ui);
+            // The log drawer waits until there's a project (or you open it
+            // with Ctrl+L).
+            if self.show_log {
+                self.log_drawer(ui);
+            }
             return;
         }
         if self.session.resumed {
@@ -331,10 +359,15 @@ impl App {
         let mut remove_me = false;
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                // Another zip is a new row; this one carries on.
-                pick |= ui::button(ui, "", "Add another zip…").clicked();
+                // Clear of the scroll bar.
+                ui.add_space(12.0);
+                // Another zip is a new row; this one carries on. (Once
+                // pushed, the bottom bar has the same button.)
+                if self.session.outcome.is_none() {
+                    pick |= ui::button(ui, ui::icon::PLUS, "Add another zip…").clicked();
+                }
                 let idle = self.busy.is_none() && self.session.queued.is_none();
-                let listed = self.slot_views().len() > 1 || self.session.outcome.is_some();
+                let listed = self.slot_count() > 1 || self.session.outcome.is_some();
                 if listed
                     && ui::button_enabled(ui, idle, "", "Remove from list")
                         .on_hover_text("Takes this project off the list. Nothing is deleted.")
@@ -349,12 +382,14 @@ impl App {
                         self.session.slug.clone()
                     };
                     // A very long name shortens with … (hover shows it all).
-                    ui.add(egui::Label::new(ui::display(&title, 26.0).color(TEXT())).truncate())
-                        .on_hover_text(&title);
+                    ui.add(
+                        egui::Label::new(ui::display(&title, ui::TITLE).color(TEXT())).truncate(),
+                    )
+                    .on_hover_text(&title);
                     ui.horizontal_wrapped(|ui| {
                         let tag = self.session.tag.trim().to_string();
                         if !tag.is_empty() {
-                            ui.label(ui::mono(&tag).size(13.5));
+                            ui.label(ui::mono(&tag).size(ui::BODY));
                         }
                         let pushed = self
                             .session
@@ -421,7 +456,7 @@ impl App {
                             util::human_size(st.size)
                         ));
                     }
-                    ui.add(egui::Label::new(ui::muted(line).size(13.0)).truncate())
+                    ui.add(egui::Label::new(ui::muted(line).size(ui::SMALL)).truncate())
                         .on_hover_text(hover);
                 });
             });
@@ -602,14 +637,19 @@ impl App {
         let mut pick = false;
         egui::Frame::new()
             .fill(fill)
-            .stroke(egui::Stroke::new(if hovering { 2.0_f32 } else { 1.5 }, stroke))
+            .stroke(egui::Stroke::new(
+                if hovering { 2.0_f32 } else { 1.5 },
+                stroke,
+            ))
             .corner_radius(egui::CornerRadius::same(16))
             .inner_margin(egui::Margin::same(32))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.vertical_centered(|ui| {
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::hover());
-                    ui.painter().rect_filled(r, egui::CornerRadius::same(16), ui::ACCENT_SOFT());
+                    let (r, _) =
+                        ui.allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::hover());
+                    ui.painter()
+                        .rect_filled(r, egui::CornerRadius::same(16), ui::ACCENT_SOFT());
                     ui.painter().text(
                         r.center(),
                         egui::Align2::CENTER_CENTER,
@@ -619,17 +659,49 @@ impl App {
                     );
                     ui.add_space(6.0);
                     ui.label(ui::semibold(
-                        if hovering { "Drop the zip to load it" } else { "Drop a project zip anywhere in this window" },
-                        17.0,
+                        if hovering {
+                            "Drop the zip to load it"
+                        } else {
+                            "Drop a project zip anywhere in this window"
+                        },
+                        ui::HEADING,
                     ));
-                    ui.label(ui::muted("StowLock works out which project it belongs to from its name and version.").size(13.0));
                     ui.add_space(8.0);
-                    pick |= ui::primary_glow(ui, "Choose a .zip…  Ctrl+O", self.busy.is_none()).clicked();
+                    pick |= ui::primary_glow(ui, "Choose a .zip…  Ctrl+O", self.busy.is_none())
+                        .clicked();
                     ui.add_space(6.0);
-                    // Other ways in, for when dragging isn't handy.
-                    ui.label(ui::muted("Or copy a zip in your file manager and press Ctrl+V here, or right-click it in Dolphin › Open With › StowLock.").size(12.5));
-                    if self.config.watch_downloads {
-                        ui.label(ui::muted("New zips in your Downloads folder are offered at the top.").size(12.5));
+                    // Other ways in, for when dragging isn't handy: behind a link.
+                    let id = egui::Id::unique("more_ways");
+                    let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+                    let text = if open {
+                        "Fewer details"
+                    } else {
+                        "More ways to add a zip"
+                    };
+                    if ui
+                        .link(RichText::new(text).size(ui::SMALL).color(ACCENT()))
+                        .clicked()
+                    {
+                        open = !open;
+                        ui.data_mut(|d| d.insert_temp(id, open));
+                    }
+                    if open {
+                        ui.label(
+                            ui::muted("Copy a zip in your file manager and press Ctrl+V here.")
+                                .size(ui::SMALL),
+                        );
+                        ui.label(
+                            ui::muted("In Dolphin, right-click it › Open With › StowLock.")
+                                .size(ui::SMALL),
+                        );
+                        if self.config.watch_downloads {
+                            ui.label(
+                                ui::muted(
+                                    "New zips in your Downloads folder are offered at the top.",
+                                )
+                                .size(ui::SMALL),
+                            );
+                        }
                     }
                 });
             });
@@ -637,9 +709,9 @@ impl App {
             self.pick_zip();
         }
         // Your projects, newest push first: pick one up again from its folder.
-        let mut recent: Vec<ProjectInfo> = self.projects.clone();
-        recent.sort_by(|a, b| b.last_push.cmp(&a.last_push));
-        recent.truncate(5);
+        let mut newest: Vec<&ProjectInfo> = self.projects.iter().collect();
+        newest.sort_by(|a, b| b.last_push.cmp(&a.last_push));
+        let recent: Vec<ProjectInfo> = newest.into_iter().take(5).cloned().collect();
         if !recent.is_empty() {
             ui.add_space(12.0);
             let mut open: Option<ProjectInfo> = None;
@@ -647,13 +719,12 @@ impl App {
                 ui::section_title(ui, "YOUR PROJECTS");
                 for p in &recent {
                     ui.horizontal(|ui| {
-                        ui.label(ui::semibold(&p.slug, 14.0));
+                        ui.label(ui::semibold(&p.slug, ui::BODY));
                         if let Some(t) = &p.last_tag {
-                            ui.label(ui::mono(t).size(12.5).color(MUTED()));
+                            ui.label(ui::mono(t).size(ui::SMALL).color(MUTED()));
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .small_button("Open")
+                            if ui::small_btn(ui, "Open")
                                 .on_hover_text("Load it from its folder to check and push again")
                                 .clicked()
                             {
@@ -662,7 +733,7 @@ impl App {
                             if let Some(when) = &p.last_push {
                                 ui.label(
                                     ui::muted(when.get(..16).unwrap_or(when).replace('T', " "))
-                                        .size(12.5),
+                                        .size(ui::SMALL),
                                 );
                             }
                         });
@@ -673,8 +744,6 @@ impl App {
                 self.load_project(&p);
             }
         }
-        ui.add_space(8.0);
-        ui.label(ui::muted("StowLock unpacks your zip into its own project folder, checks it like GitHub does, lets you try it, then pushes it to the right repo and files the zip away.").size(12.5));
     }
 
     /// One row per workflow job: waiting, running, passed, failed, or only
@@ -857,14 +926,15 @@ impl App {
                     ui.label(ui::muted("Version"));
                     ui.add(
                         egui::Label::new(
-                            ui::mono(if tag.is_empty() { "no release" } else { tag }).size(13.0),
+                            ui::mono(if tag.is_empty() { "no release" } else { tag })
+                                .size(ui::SMALL),
                         )
                         .truncate(),
                     );
                     ui.end_row();
                     if let Some(p) = &prev {
                         ui.label(ui::muted("After"));
-                        ui.add(egui::Label::new(ui::mono(p).size(13.0)).truncate());
+                        ui.add(egui::Label::new(ui::mono(p).size(ui::SMALL)).truncate());
                         ui.end_row();
                     }
                     if let Some(ch) = s.stage.as_ref().and_then(|st| st.changes.as_ref()) {
@@ -905,11 +975,16 @@ impl App {
             ui::card(ui, |ui| {
                 ui::section_title(ui, "LAST PUSHES");
                 for r in &pushes {
+                    // Version, then the date under it: the column is narrow,
+                    // and side by side they ran together.
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(ui::icon::CHECK).color(SUCCESS()));
-                        ui.label(r.tag.clone().unwrap_or_else(|| "(no tag)".into()));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(ui::muted(format!("{} {}", r.date(), r.time())).size(12.5));
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.label(ui::mono(r.tag.clone().unwrap_or_else(|| "(no tag)".into())));
+                            ui.label(
+                                ui::muted(format!("{} {}", r.date(), r.time())).size(ui::SMALL),
+                            );
                         });
                     });
                 }
@@ -933,22 +1008,23 @@ impl App {
             self.session.edit_route = false;
         }
         if staged && !self.session.edit_route && !self.session.archive_only {
+            // One line: where it goes, and a way back to the route.
             let mut edit = false;
-            ui::card(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(ui::muted("ROUTE").size(12.0).strong());
-                    let to = if self.session.owner.is_empty() {
-                        self.session.slug.clone()
-                    } else {
-                        format!("github.com/{}/{}", self.session.owner, self.session.slug)
-                    };
-                    ui.add(egui::Label::new(ui::mono(to).size(13.0)).truncate());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if !pushed {
-                            edit |= ui.small_button("Edit route and details").clicked();
-                        }
-                    });
-                });
+            ui.horizontal(|ui| {
+                ui.label(ui::muted("Goes to").size(ui::SMALL));
+                let to = if self.session.owner.is_empty() {
+                    self.session.slug.clone()
+                } else {
+                    format!("github.com/{}/{}", self.session.owner, self.session.slug)
+                };
+                ui.add(egui::Label::new(ui::mono(to).size(ui::SMALL)).truncate());
+                if !pushed {
+                    edit |= ui::named(
+                        ui.link(RichText::new("Edit").size(ui::SMALL).color(ACCENT())),
+                        "Edit route and details",
+                    )
+                    .clicked();
+                }
             });
             if edit {
                 self.session.edit_route = true;
@@ -993,7 +1069,7 @@ impl App {
                     (_, _, true) => "No version found; the date and time will be used.".to_string(),
                     _ => "Using the version you typed.".to_string(),
                 };
-                ui.add(egui::Label::new(ui::muted(note).size(12.5)).wrap());
+                ui.add(egui::Label::new(ui::muted(note).size(ui::SMALL)).wrap());
                 let tag = self.session.tag.trim().to_string();
                 if !tag.is_empty()
                     && crate::archive::already_archived(
@@ -1002,7 +1078,7 @@ impl App {
                         &tag,
                     )
                 {
-                    ui.add(egui::Label::new(RichText::new(format!("{tag} is already archived for this project. The new copy is kept alongside it (nothing is overwritten).")).color(WARNING()).size(12.5)).wrap());
+                    ui.add(egui::Label::new(RichText::new(format!("{tag} is already archived for this project. The new copy is kept alongside it (nothing is overwritten).")).color(WARNING()).size(ui::SMALL)).wrap());
                 }
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
@@ -1014,7 +1090,7 @@ impl App {
                     ui.radio_value(&mut self.session.archive_move, false, "Copy");
                 });
                 if !self.archive_note_seen {
-                    ui.label(ui::muted("Archived zips are kept exactly as downloaded, including any .env files.").size(12.0));
+                    ui.label(ui::muted("Archived zips are kept exactly as downloaded, including any .env files.").size(ui::SMALL));
                 }
             });
         }
@@ -1025,28 +1101,8 @@ impl App {
         let mut owner_changed = false;
         let staged = self.session.stage.is_some();
         ui::card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui::section_title(ui, "ROUTING");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let m = self.session.effective_mode();
-                    let col = match m {
-                        Mode::New => ACCENT(),
-                        Mode::Update => SUCCESS(),
-                        Mode::ArchiveOnly => MUTED(),
-                    };
-                    ui::badge(ui, m.badge(), col);
-                    if self.session.channel == Channel::Beta && m != Mode::ArchiveOnly {
-                        ui::badge(ui, "BETA", WARNING());
-                    }
-                });
-            });
-            let src = self
-                .session
-                .zip
-                .as_ref()
-                .and_then(|z| z.file_name())
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| "workspace".into());
+            // The zip and the NEW REPO / BETA badges are in the header above.
+            ui::section_title(ui, "Route");
             let dest = if self.session.archive_only {
                 format!("~/…/_archive/{}/", self.session.slug)
             } else {
@@ -1081,11 +1137,9 @@ impl App {
                 .num_columns(2)
                 .spacing([10.0, 4.0])
                 .show(ui, |ui| {
-                    for (label, text, color) in [
-                        ("Zip", &src, TEXT()),
-                        ("Folder", &dest, TEXT()),
-                        ("GitHub", &remote, remote_color),
-                    ] {
+                    for (label, text, color) in
+                        [("Folder", &dest, TEXT()), ("GitHub", &remote, remote_color)]
+                    {
                         ui.label(ui::muted(label));
                         ui.add(egui::Label::new(ui::mono(text).color(color)).truncate())
                             .on_hover_text(text.as_str());
@@ -1154,9 +1208,9 @@ impl App {
                                     } else {
                                         format!("On GitHub ({})", self.session.owner)
                                     };
-                                    ui.label(ui::muted(note).size(12.0));
+                                    ui.label(ui::muted(note).size(ui::SMALL));
                                     if names.is_empty() && from_github {
-                                        ui.label(ui::muted("No repos yet").size(12.5));
+                                        ui.label(ui::muted("No repos yet").size(ui::SMALL));
                                     }
                                     for n in names {
                                         if ui.selectable_label(n == self.session.slug, &n).clicked()
@@ -1218,7 +1272,9 @@ impl App {
                     }
                 });
             if let Some(problem) = detect::name_problem(&self.session.slug) {
-                ui.add(egui::Label::new(RichText::new(problem).color(ERROR()).size(12.5)).wrap());
+                ui.add(
+                    egui::Label::new(RichText::new(problem).color(ERROR()).size(ui::SMALL)).wrap(),
+                );
             }
             ui.horizontal_wrapped(|ui| {
                 ui.add_enabled_ui(!staged, |ui| {
@@ -1256,7 +1312,7 @@ impl App {
                             "This repo was deleted on GitHub: github.com/{}/{}",
                             self.session.owner, self.session.slug
                         ),
-                        14.0,
+                        ui::BODY,
                     ));
                     ui.add(
                         egui::Label::new(ui::muted(
@@ -1284,7 +1340,7 @@ impl App {
                 );
             }
             if self.session.mode == Mode::Update && !self.session.archive_only {
-                let last = History::load(&self.paths).last_for(&self.session.slug);
+                let last = self.history.last_for(&self.session.slug);
                 let tag = self.existing_tags().into_iter().next();
                 let mut txt = String::from("Update detected: this goes to the existing repo.");
                 if let Some(t) = tag {
@@ -1380,7 +1436,7 @@ ui::named(cb.response, "License");
                         let prefix = self.config.tag_prefix.clone();
                         if let Some(fv) = &self.session.found_version {
                             if self.session.tag.trim() == fv.tag {
-                                ui.label(ui::muted(format!("From {} in the zip", fv.source)).size(12.5));
+                                ui.label(ui::muted(format!("From {} in the zip", fv.source)).size(ui::SMALL));
                             }
                         }
                         let (ls, lb) = version::latest(&tags, &prefix);
@@ -1390,7 +1446,7 @@ ui::named(cb.response, "License");
                             (None, Some(b)) => format!("Latest on GitHub: {b} (beta)"),
                             (Some(s), Some(b)) => format!("Latest on GitHub: {s} · {b} (beta)"),
                         };
-                        ui.label(ui::muted(latest).size(12.5));
+                        ui.label(ui::muted(latest).size(ui::SMALL));
                         let (fix, feature) = version::next_choices(&tags, self.session.channel, &prefix);
                         // With no release yet there's nothing to count on from:
                         // the zip's own version (or what you type) stands.
@@ -1400,12 +1456,12 @@ ui::named(cb.response, "License");
                                 return;
                             }
                             if self.session.tag.trim() != fix
-                                && ui.small_button(format!("Next fix: {fix}")).clicked()
+                                && ui::small_btn(ui, &format!("Next fix: {fix}")).clicked()
                             {
                                 new_tag = Some(fix.clone());
                             }
                             if self.session.tag.trim() != feature
-                                && ui.small_button(format!("Next feature: {feature}")).clicked()
+                                && ui::small_btn(ui, &format!("Next feature: {feature}")).clicked()
                             {
                                 new_tag = Some(feature.clone());
                             }
@@ -1475,7 +1531,7 @@ ui::named(cb.response, "License");
                         self.session.tag
                     ))
                     .color(MUTED())
-                    .size(12.5),
+                    .size(ui::SMALL),
                 );
             } else if let Err(e) = version::validate(
                 &self.session.tag,
@@ -1483,7 +1539,7 @@ ui::named(cb.response, "License");
                 &self.config.tag_prefix,
                 &tags,
             ) {
-                ui.label(RichText::new(e).color(ERROR()).size(12.5));
+                ui.label(RichText::new(e).color(ERROR()).size(ui::SMALL));
             }
             if mode == Mode::New && !self.session.private {
                 ui.label(
@@ -1491,22 +1547,22 @@ ui::named(cb.response, "License");
                         "Public: anyone can see this repo. Secret-scan hits can't be overridden.",
                     )
                     .color(WARNING())
-                    .size(12.5),
+                    .size(ui::SMALL),
                 );
             }
         });
     }
 
     pub(super) fn results_card(&mut self, ui: &mut egui::Ui) {
-        let steps = self.log.steps();
+        // Before staging: the step rail above already shows where things
+        // are, so this only says what happens next.
         let Some(st) = self.session.stage.clone() else {
             let working = self.busy.is_some();
             ui::card_active(ui, working, |ui| {
-                ui::section_title(ui, "PIPELINE");
-                ui::stepper(ui, &STEPS, &steps, &WAITING);
+                ui::section_title(ui, "NEXT");
                 if self.busy.is_some() {
                     ui.horizontal_wrapped(|ui| {
-                        ui.spinner();
+                        ui::spinner(ui);
                         ui.label(self.busy.clone().unwrap_or_default());
                     });
                 } else {
@@ -1521,20 +1577,22 @@ ui::named(cb.response, "License");
                 ui.label(
                     RichText::new(format!("{} {n}", ui::icon::CHECK))
                         .color(SUCCESS())
-                        .size(13.0),
+                        .size(ui::SMALL),
                 );
             }
             if let Some(ch) = &st.changes {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(format!("Changes: {}", ch.summary())).strong());
                     if ch.total() > 0
-                        && ui
-                            .small_button(if self.session.show_changes {
+                        && ui::small_btn(
+                            ui,
+                            if self.session.show_changes {
                                 "Hide files"
                             } else {
                                 "Show files"
-                            })
-                            .clicked()
+                            },
+                        )
+                        .clicked()
                     {
                         self.session.show_changes = !self.session.show_changes;
                     }
@@ -1572,18 +1630,26 @@ ui::named(cb.response, "License");
         let working = self.busy.is_some();
         ui::card_active(ui, working, |ui| {
             ui.horizontal(|ui| {
-                ui.label(ui::muted("CHECKS · LIKE GITHUB").size(12.0).strong());
+                ui::section_title(ui, "Checks, like GitHub");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // How the checks run, at a glance.
+                    // How the checks run, at a glance (plain text, not buttons).
                     let c = &self.config;
-                    if c.github_fonts {
-                        ui::pill(ui, "GitHub's fonts", MUTED(), true);
-                    }
+                    let mut how = Vec::new();
                     if c.clean_test_home {
                         if c.sandbox_checks && crate::sandbox::available() {
-                            ui::pill(ui, "Sandboxed", MUTED(), true);
+                            how.push("Sandboxed");
                         }
-                        ui::pill(ui, "Clean home", MUTED(), true);
+                        how.push("clean home");
+                    }
+                    if c.github_fonts {
+                        how.push("GitHub's fonts");
+                    }
+                    if !how.is_empty() {
+                        let mut line = how.join(" · ");
+                        if let Some(f) = line.get_mut(0..1) {
+                            f.make_ascii_uppercase();
+                        }
+                        ui.label(ui::muted(line).size(ui::SMALL));
                     }
                 });
             });
@@ -1596,7 +1662,7 @@ ui::named(cb.response, "License");
                 None => {
                     ui.horizontal_wrapped(|ui| {
                         if self.busy.is_some() {
-                            ui.spinner();
+                            ui::spinner(ui);
                             ui.label("Running the checks and the secret scan…");
                         } else {
                             ui.label(ui::muted("Checks haven't run yet."));
@@ -1609,14 +1675,16 @@ ui::named(cb.response, "License");
                             ui::inset(ui, |ui| {
                                 for l in &lines {
                                     ui.add(
-                                        egui::Label::new(ui::mono(l).size(12.0).color(MUTED()))
-                                            .truncate(),
+                                        egui::Label::new(
+                                            ui::mono(l).size(ui::SMALL).color(MUTED()),
+                                        )
+                                        .truncate(),
                                     );
                                 }
                             });
                         }
                         ui.ctx()
-                            .request_repaint_after(std::time::Duration::from_millis(400));
+                            .request_repaint_after(std::time::Duration::from_millis(500));
                     }
                 }
                 Some(c) => self.check_results(ui, &st, &c),
@@ -1686,7 +1754,7 @@ ui::named(cb.response, "License");
                         self.busy.is_none(),
                         egui::Button::new(ui::semibold(
                             ui::with_icon(ui::icon::REFRESH, "Re-check"),
-                            14.0,
+                            ui::BODY,
                         ))
                         .min_size(egui::vec2(0.0, 36.0)),
                     )
@@ -1707,7 +1775,9 @@ ui::named(cb.response, "License");
                 let slug = self.session.slug.clone();
                 let _ = ProjectsState::update(&self.paths, &slug, |p| p.pass_env = pe);
             }
-            ui.label(ui::muted("Run executes this project's code on your computer.").size(12.0));
+            ui.label(
+                ui::muted("Run executes this project's code on your computer.").size(ui::SMALL),
+            );
         });
     }
 
@@ -1732,7 +1802,7 @@ ui::named(cb.response, "License");
             ui.add(
                 egui::Label::new(ui::muted(format!(
                     "Your Rust ({have}) is older than the newest ({newest}), which GitHub uses: it may catch warnings this check didn't. Update Rust and Re-check to be sure."
-                )).size(12.5))
+                )).size(ui::SMALL))
                 .wrap(),
             );
         }
@@ -1751,7 +1821,8 @@ ui::named(cb.response, "License");
                 _ => format!(" in {}", jobs.join(" and ")),
             };
             ui.add(
-                egui::Label::new(ui::semibold(format!("{what}{place}"), 17.0).color(TEXT())).wrap(),
+                egui::Label::new(ui::semibold(format!("{what}{place}"), ui::HEADING).color(TEXT()))
+                    .wrap(),
             );
         }
         ui::badge(ui, txt, col);
@@ -1801,7 +1872,7 @@ ui::named(cb.response, "License");
                 ui.add(
                     egui::Label::new(ui::muted(
                         "If it's a Python tool, listing it in the project's requirements file lets StowLock install it here too, in its own environment.",
-                    ).size(12.5))
+                    ).size(ui::SMALL))
                     .wrap(),
                 );
             }
@@ -1810,7 +1881,7 @@ ui::named(cb.response, "License");
             ui.add(
                 egui::Label::new(ui::muted(
                     "Everything that could run here passed. GitHub runs the rest, and StowLock watches the build. Nothing to install unless you want to run those steps here too.",
-                ).size(12.5))
+                ).size(ui::SMALL))
                 .wrap(),
             );
         }
@@ -1841,24 +1912,24 @@ ui::named(cb.response, "License");
                         self.install_for_checks(h.clone());
                     }
                     if self.tools_busy {
-                        ui.spinner();
+                        ui::spinner(ui);
                     }
                 });
             }
             if is_command(h) {
                 ui.horizontal_wrapped(|ui| {
                     if c.tests.status == TestStatus::Passed || cant_run {
-                        ui.label(ui::muted("Optional, to run it here too:").size(12.5));
+                        ui.label(ui::muted("Optional, to run it here too:").size(ui::SMALL));
                     }
                     ui.add(egui::Label::new(ui::mono(h)).wrap());
-                    if ui.small_button("Copy").clicked() {
+                    if ui::small_btn(ui, "Copy").clicked() {
                         ui.ctx().copy_text(h.clone());
                     }
                 });
             } else {
                 // An explanation, not something to paste into a terminal.
                 ui::inset(ui, |ui| {
-                    ui.add(egui::Label::new(RichText::new(h).size(13.0)).wrap());
+                    ui.add(egui::Label::new(RichText::new(h).size(ui::SMALL)).wrap());
                 });
             }
         }
@@ -1869,7 +1940,7 @@ ui::named(cb.response, "License");
             ui::banner(ui, WARNING(), |ui| {
                 ui.label(ui::semibold(
                     "StowLock's sandbox blocked this, not your project",
-                    14.5,
+                    ui::BODY,
                 ));
                 ui.add(egui::Label::new("A step tried to write somewhere the sandbox keeps read-only. GitHub's machine allows that, so it will most likely pass there. There's nothing to fix in the project.").wrap());
                 ui.horizontal_wrapped(|ui| {
@@ -1899,7 +1970,7 @@ ui::named(cb.response, "License");
             let mut open = false;
             let mut copied = false;
             ui::banner(ui, WARNING(), |ui| {
-                ui.label(ui::semibold("What to do next", 14.5));
+                ui.label(ui::semibold("What to do next", ui::BODY));
                 if stopped {
                     ui.add(
                         egui::Label::new(
@@ -1994,8 +2065,7 @@ ui::named(cb.response, "License");
         if !c.tests.tail.is_empty() {
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
-                if ui
-                    .small_button(ui::with_icon(ui::icon::COPY, "Copy output"))
+                if ui::small_btn(ui, &ui::with_icon(ui::icon::COPY, "Copy output"))
                     .on_hover_text("Copies the result and output, with your name, folders and other private things hidden")
                     .clicked()
                 {
@@ -2013,7 +2083,7 @@ ui::named(cb.response, "License");
                         .max_height(180.0)
                         .id_salt("testscroll")
                         .show(ui, |ui| {
-                            ui.label(ui::mono(&c.tests.tail).size(12.0));
+                            ui.label(ui::mono(&c.tests.tail).size(ui::SMALL));
                         });
                 });
         }
@@ -2042,7 +2112,7 @@ ui::named(cb.response, "License");
                         c.secrets.len(),
                         if c.secrets.len() == 1 { "" } else { "s" }
                     ),
-                    14.5,
+                    ui::BODY,
                 )
                 .color(ERROR()),
             );
@@ -2050,17 +2120,17 @@ ui::named(cb.response, "License");
                 ui.horizontal_wrapped(|ui| {
                     ui.label(ui::mono(format!("{}:{}", h.file, h.line)));
                     ui.label(ui::muted(format!("{} {}", h.kind, h.masked)));
-                    if ui.small_button("Not a secret").clicked() {
+                    if ui::small_btn(ui, "Not a secret").clicked() {
                         mark = Some(h.id.clone());
                     }
                 });
             }
-            ui.add(egui::Label::new(RichText::new("Take it out of the project and load a new zip. If this key was ever pushed before, removing it isn't enough: revoke it and make a new one.").color(WARNING()).size(12.5)).wrap());
+            ui.add(egui::Label::new(RichText::new("Take it out of the project and load a new zip. If this key was ever pushed before, removing it isn't enough: revoke it and make a new one.").color(WARNING()).size(ui::SMALL)).wrap());
         });
         if let Some(id) = mark {
             let slug = self.session.slug.clone();
             let _ = ProjectsState::update(&self.paths, &slug, |p| p.not_secret.push(id.clone()));
-            if let Some(c) = self.session.checks.as_mut() {
+            if let Some(c) = self.session.checks.as_mut().map(Arc::make_mut) {
                 c.secrets.retain(|h| h.id != id);
                 c.ignored_secrets += 1;
             }
@@ -2091,7 +2161,7 @@ ui::named(cb.response, "License");
                     ))
                     .color(SUCCESS())
                     .strong()
-                    .size(15.0),
+                    .size(ui::HEADING),
                 );
             }
             if let Some(a) = &out.archived {
@@ -2100,14 +2170,10 @@ ui::named(cb.response, "License");
             for w in &out.warnings {
                 ui.colored_label(WARNING(), w);
             }
+            // GitHub and the next zip are in the bottom bar; only the folder
+            // is here.
             ui.horizontal_wrapped(|ui| {
-                if ui
-                    .button(RichText::new("Open on GitHub").strong())
-                    .clicked()
-                {
-                    let _ = proc::xdg_open(&out.url);
-                }
-                if ui.button("Open Folder").clicked() {
+                if ui::button(ui, ui::icon::FOLDER_OPEN, "Open folder").clicked() {
                     let _ = proc::xdg_open(
                         &self
                             .config
@@ -2116,10 +2182,6 @@ ui::named(cb.response, "License");
                             .display()
                             .to_string(),
                     );
-                }
-                if ui.button("Start another").clicked() {
-                    self.session = Session::new(&self.config);
-                    self.log.begin_run("Ready");
                 }
             });
         });
@@ -2143,8 +2205,11 @@ fn update_progress(ui: &mut egui::Ui, tag: &str) {
     let step = p.as_ref().map(|p| p.step).unwrap_or(1).clamp(1, 4);
     let name = crate::updater::STEPS[(step - 1) as usize];
     ui.horizontal_wrapped(|ui| {
-        ui.spinner();
-        ui.label(ui::semibold(format!("Updating to StowLock {tag}"), 14.0));
+        ui::spinner(ui);
+        ui.label(ui::semibold(
+            format!("Updating to StowLock {tag}"),
+            ui::BODY,
+        ));
         ui.label(ui::muted(format!("Step {step} of 4: {name}…")));
     });
     let Some(p) = p else { return };
@@ -2189,11 +2254,11 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 remove = ui::button(ui, "", "Remove from list").clicked();
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                    ui.add(egui::Label::new(ui::display(&title, 26.0).color(TEXT())).truncate());
+                    ui.add(egui::Label::new(ui::display(&title, ui::TITLE).color(TEXT())).truncate());
                     ui.horizontal_wrapped(|ui| {
                         let tag = self.session.tag.trim().to_string();
                         if !tag.is_empty() {
-                            ui.label(ui::mono(&tag).size(13.5));
+                            ui.label(ui::mono(&tag).size(ui::BODY));
                         }
                         ui::pill(ui, "PUSHED", SUCCESS(), false);
                     });
