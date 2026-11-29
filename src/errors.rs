@@ -24,6 +24,17 @@ pub fn explain(raw: &str, step: &str) -> Friendly {
         message: m.to_string(),
         action: a,
     };
+    // A full disk: say so, not "something went wrong".
+    if r.contains("no space left on device")
+        || r.contains("enospc")
+        || r.contains("disk quota exceeded")
+        || r.contains("not enough space")
+    {
+        return f(
+            "Your disk is full, so this couldn't finish. Free some space (Settings › Check caches › Clear caches can help), then try again.",
+            Some(Action::Retry),
+        );
+    }
     if r.contains("non-fast-forward")
         || r.contains("[rejected]")
         || r.contains("fetch first")
@@ -135,5 +146,21 @@ mod tests {
             "Something went wrong in stage."
         );
         assert_eq!(explain("weird", "stage").action, Some(Action::BugReport));
+    }
+
+    #[test]
+    fn a_full_disk_says_so() {
+        for raw in [
+            "fatal: sha1 file '.git/objects/ab' write error: No space left on device",
+            "error: unable to write file: ENOSPC",
+            "write: Disk quota exceeded",
+        ] {
+            let f = explain(raw, "push");
+            assert!(
+                f.message.starts_with("Your disk is full"),
+                "{raw}: {}",
+                f.message
+            );
+        }
     }
 }

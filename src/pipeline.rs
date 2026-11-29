@@ -721,7 +721,7 @@ pub fn run_checks_of(
 
 /// Why Push is blocked, if it is. `override_tests` = "Push anyway".
 pub fn push_blockers(
-    ctx: &Ctx,
+    config: &Config,
     stage: &StageResult,
     checks: Option<&Checks>,
     public: bool,
@@ -738,7 +738,7 @@ pub fn push_blockers(
         None => v.push("Checks haven't run yet".into()),
         Some(c) => {
             if c.tests.status == preflight::TestStatus::Failed
-                && ctx.config.run_tests_before_push
+                && config.run_tests_before_push
                 && !override_tests
             {
                 v.push("The checks failed. See \"What to do next\" above".into());
@@ -749,7 +749,7 @@ pub fn push_blockers(
             if c.partial && !override_tests {
                 v.push("Only some jobs were re-checked: run the full check before pushing".into());
             }
-            if !c.secrets.is_empty() && (ctx.config.block_on_secrets || public) {
+            if !c.secrets.is_empty() && (config.block_on_secrets || public) {
                 v.push(format!("{} possible secret(s) found", c.secrets.len()));
             }
         }
@@ -1340,7 +1340,7 @@ mod tests {
         let checks = run_checks(&sb.ctx, "demo-app", &dir, st.stack());
         assert!(checks.secrets.is_empty());
         assert!(
-            push_blockers(&sb.ctx, &st, Some(&checks), false, false).is_empty()
+            push_blockers(&sb.ctx.config, &st, Some(&checks), false, false).is_empty()
                 || crate::proc::which("python3").is_none()
         );
 
@@ -1560,7 +1560,7 @@ mod tests {
         let checks = run_checks(&sb.ctx, "leaky", &st.dir, st.stack());
         assert_eq!(checks.secrets.len(), 1);
         assert_eq!(checks.secrets[0].file, "config.py");
-        let blockers = push_blockers(&sb.ctx, &st, Some(&checks), true, true);
+        let blockers = push_blockers(&sb.ctx.config, &st, Some(&checks), true, true);
         assert!(
             blockers.iter().any(|b| b.contains("secret")),
             "secrets can't be overridden while public"

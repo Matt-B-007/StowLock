@@ -467,6 +467,8 @@ impl App {
                 }
             }
             Msg::Done => {
+                // A push or a clone may have changed the repo's tags.
+                self.tags_cache.borrow_mut().clear();
                 self.busy = None;
                 self.session.heavy = false;
                 self.session.busy_since = None;

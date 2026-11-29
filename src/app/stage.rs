@@ -1282,7 +1282,8 @@ impl App {
             }
             ui.horizontal_wrapped(|ui| {
                 ui.add_enabled_ui(!staged, |ui| {
-                    let r = ui.checkbox(
+                    let r = ui::tick(
+                        ui,
                         &mut self.session.archive_only,
                         "Archive only (already uploaded; nothing is pushed)",
                     );
@@ -1324,7 +1325,8 @@ impl App {
                         ))
                         .wrap(),
                     );
-                    ui.checkbox(
+                    ui::tick(
+                        ui,
                         &mut self.session.replace_local,
                         "Create it again from this zip (the old folder goes to the Trash)",
                     );
@@ -1338,7 +1340,8 @@ impl App {
                     WARNING(),
                     "A folder with this name already exists in your workspace but isn't on GitHub.",
                 );
-                ui.checkbox(
+                ui::tick(
+                    ui,
                     &mut self.session.replace_local,
                     "Replace the existing folder (moved to the Trash)",
                 );
@@ -1518,7 +1521,7 @@ ui::named(cb.response, "License");
                     ui.end_row();
                     ui.label("After push");
                     ui.horizontal_wrapped(|ui| {
-                        ui.checkbox(&mut self.session.archive_after, "Archive the zip");
+                        ui::tick(ui, &mut self.session.archive_after, "Archive the zip");
                         ui.add_enabled_ui(self.session.archive_after, |ui| {
                             ui.radio_value(&mut self.session.archive_move, true, "Move");
                             ui.radio_value(&mut self.session.archive_move, false, "Copy");
@@ -1958,7 +1961,8 @@ ui::named(cb.response, "License");
                     )
                     .clicked();
                 });
-                ui.checkbox(
+                ui::tick(
+                    ui,
                     &mut self.session.override_tests,
                     "Push anyway: it's the sandbox, not the project",
                 );
@@ -1990,7 +1994,8 @@ ui::named(cb.response, "License");
                         open |= ui::button(ui, ui::icon::FOLDER_OPEN, "Open folder").clicked();
                     });
                     ui.add_space(2.0);
-                    ui.checkbox(
+                    ui::tick(
+                        ui,
                         &mut self.session.override_tests,
                         "Push without the checks: I know it's safe",
                     );
@@ -2045,7 +2050,8 @@ ui::named(cb.response, "License");
                     });
                 }
                 ui.add_space(2.0);
-                ui.checkbox(
+                ui::tick(
+                    ui,
                     &mut self.session.override_tests,
                     "Push anyway: I know why the checks fail and it's safe",
                 );
@@ -2202,8 +2208,23 @@ pub(super) fn is_command(hint: &str) -> bool {
     !h.contains('\n') && STARTS.iter().any(|s| h.starts_with(s))
 }
 
-/// The update's progress: a bar with percent and time left while it
-/// downloads, then each step by name.
+/// How far through the whole update it is, from 0 to 1. Each step gets the
+/// share of the bar it takes in time: the download nearly all of it.
+pub(super) fn update_overall(step: u8, download: Option<f32>) -> f32 {
+    // Where each step starts; the download fills 0 to 0.8.
+    const START: [f32; 5] = [0.0, 0.80, 0.85, 0.95, 1.0];
+    let step = step.clamp(1, 4) as usize;
+    let within = if step == 1 {
+        download.unwrap_or(0.0).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    START[step - 1] + (START[step] - START[step - 1]) * within
+}
+
+/// The update's progress: one bar for the whole update, and one line under
+/// it with the same percent, what's happening and (while downloading) the
+/// size and time left. Nothing is drawn on top of the bar.
 fn update_progress(ui: &mut egui::Ui, tag: &str) {
     let p = crate::updater::progress();
     let step = p.as_ref().map(|p| p.step).unwrap_or(1).clamp(1, 4);
@@ -2214,38 +2235,26 @@ fn update_progress(ui: &mut egui::Ui, tag: &str) {
             format!("Updating to StowLock {tag}"),
             ui::BODY,
         ));
-        ui.label(ui::muted(format!("Step {step} of 4: {name}…")));
     });
-    let Some(p) = p else { return };
-    if step != 1 {
-        // The other steps take a second or two each: no made-up percent.
-        let shown = (step - 1) as f32 / 4.0;
-        ui.add(egui::ProgressBar::new(shown).desired_height(8.0));
-        return;
-    }
+    let download = p.as_ref().and_then(|p| p.fraction());
+    let overall = update_overall(step, download);
+    ui.add(egui::ProgressBar::new(overall).desired_height(10.0));
     let mb = |b: u64| b as f64 / 1_048_576.0;
-    match p.fraction() {
-        Some(f) => {
-            let left = match p.secs_left() {
-                Some(s) if s >= 60 => format!(" · about {} min {} s left", s / 60, s % 60),
-                Some(s) => format!(" · about {s} s left"),
-                None => " · working out the time left".to_string(),
-            };
-            ui.add(
-                egui::ProgressBar::new(f * 0.25)
-                    .desired_height(8.0)
-                    .text(format!("{:.0}%", f * 100.0)),
-            );
-            ui.label(ui::muted(format!(
-                "{:.1} MB of {:.1} MB{left}",
-                mb(p.done),
-                mb(p.total.unwrap_or(0))
-            )));
-        }
-        None => {
-            ui.label(ui::muted(format!("{:.1} MB so far", mb(p.done))));
+    let mut line = format!("{name} · {:.0}%", overall * 100.0);
+    if let (1, Some(p)) = (step, &p) {
+        match (p.fraction(), p.total) {
+            (Some(_), Some(total)) => {
+                line.push_str(&format!(" · {:.1} of {:.1} MB", mb(p.done), mb(total)));
+                line.push_str(&match p.secs_left() {
+                    Some(s) if s >= 60 => format!(" · about {} min {} s left", s / 60, s % 60),
+                    Some(s) => format!(" · about {s} s left"),
+                    None => " · working out the time left".to_string(),
+                });
+            }
+            _ => line.push_str(&format!(" · {:.1} MB so far", mb(p.done))),
         }
     }
+    ui.label(ui::muted(line).size(ui::SMALL));
 }
 
 impl App {
@@ -2277,6 +2286,32 @@ impl App {
         if remove {
             let id = self.slot_id;
             self.remove_slot(id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod update_bar_tests {
+    use super::update_overall;
+
+    #[test]
+    fn the_bar_and_the_percent_cover_the_whole_update() {
+        assert_eq!(update_overall(1, Some(0.0)), 0.0);
+        assert!((update_overall(1, Some(0.5)) - 0.4).abs() < 1e-6);
+        // The end of the download is most of the way, not a quarter.
+        assert!((update_overall(1, Some(1.0)) - 0.8).abs() < 1e-6);
+        assert!((update_overall(2, None) - 0.8).abs() < 1e-6);
+        assert!(update_overall(3, None) > update_overall(2, None));
+        assert!(update_overall(4, None) > update_overall(3, None));
+        assert!(update_overall(4, None) < 1.0);
+        // Never backwards from one step to the next.
+        let mut last = 0.0;
+        for step in 1..=4u8 {
+            for f in [0.0, 0.5, 1.0] {
+                let v = update_overall(step, Some(f));
+                assert!(v + 1e-6 >= last, "step {step} at {f}");
+                last = v;
+            }
         }
     }
 }

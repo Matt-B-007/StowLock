@@ -260,9 +260,9 @@ impl App {
                     format!("Waiting: starts after {}", ahead.join(", "))
                 }
             } else if several {
-                format!("{busy} {slug} · {}", after_push::clock(secs))
+                format!("{busy} {slug} · {} total", after_push::clock(secs))
             } else {
-                format!("{busy} · {}", after_push::clock(secs))
+                format!("{busy} · {} total", after_push::clock(secs))
             };
             ui.add(egui::Label::new(text).truncate());
             let cancel = if self.session.queued.is_some() {
@@ -465,16 +465,15 @@ impl App {
                         );
                     } else {
                         // The short version; the checks card has the details.
+                        let line = review_checks_line(&tests);
+                        let (icon, color) = if line.starts_with("Skipped") {
+                            (ui::icon::INFO, MUTED())
+                        } else {
+                            (ui::icon::CIRCLE_CHECK, ui::SUCCESS())
+                        };
                         ui.add(
-                            egui::Label::new(
-                                RichText::new(format!(
-                                    "{} {}",
-                                    ui::icon::CIRCLE_CHECK,
-                                    review_checks_line(&tests)
-                                ))
-                                .color(ui::SUCCESS()),
-                            )
-                            .wrap(),
+                            egui::Label::new(RichText::new(format!("{icon} {line}")).color(color))
+                                .wrap(),
                         );
                     }
                     ui.end_row();
@@ -525,7 +524,7 @@ impl App {
                 ui.add_space(4.0);
                 ui::banner(ui, WARNING(), |ui| {
                     ui.add(egui::Label::new(format!("{tag} counts as older than {n}, so nobody on {n} will be offered it. That's only right for tagging an old fix.")).wrap());
-                    ui.checkbox(&mut self.session.older_ack, "Push it anyway");
+                    ui::tick(ui, &mut self.session.older_ack, "Push it anyway");
                 });
             }
             if public_new {
@@ -537,7 +536,8 @@ impl App {
                         )
                         .wrap(),
                     );
-                    ui.checkbox(
+                    ui::tick(
+                        ui,
                         &mut self.session.public_ack,
                         "I understand this will be public",
                     );
@@ -643,14 +643,19 @@ impl App {
     /// What stops this project being pushed right now (empty: nothing).
     /// The bottom bar, the review page and the ready pop-up all use it.
     pub(super) fn push_blockers_now(&self) -> Vec<String> {
-        let s = &self.session;
+        self.blockers_for(&self.session)
+    }
+
+    /// The same for any project in the list (the list shows "Blocked").
+    /// Cheap enough for every frame: the repo's tags are kept for a few
+    /// seconds instead of asking git each time.
+    pub(super) fn blockers_for(&self, s: &Session) -> Vec<String> {
         let Some(stage) = s.stage.as_deref() else {
             return vec!["Stage & check it first".into()];
         };
-        let pctx = self.pctx();
-        let tags = self.existing_tags();
+        let tags = self.tags_for(&s.slug);
         let mut blockers = pipeline::push_blockers(
-            &pctx,
+            &self.config,
             stage,
             s.checks.as_deref(),
             !s.private && s.mode == Mode::New,
@@ -676,6 +681,20 @@ impl App {
 pub(super) fn review_checks_line(summary: &str) -> String {
     if summary.trim().is_empty() {
         return "Passed".into();
+    }
+    // Nothing ran: say so, not "Passed".
+    if let Some(rest) = summary.trim().strip_prefix("Skipped") {
+        let why = rest
+            .trim_start_matches([':', ' '])
+            .split(" · ")
+            .next()
+            .unwrap_or("")
+            .trim();
+        return if why.is_empty() {
+            "Skipped".into()
+        } else {
+            format!("Skipped: {why}")
+        };
     }
     if let Some((_, jobs)) = summary.split_once("jobs: ") {
         let names: Vec<&str> = jobs
@@ -722,5 +741,12 @@ mod review_tests {
             "Passed · cargo test"
         );
         assert_eq!(review_checks_line(""), "Passed");
+        // Nothing ran: never "Passed".
+        assert_eq!(
+            review_checks_line(
+                "Skipped: no built-in checks for this kind of project yet (coming in 0.5)"
+            ),
+            "Skipped: no built-in checks for this kind of project yet (coming in 0.5)"
+        );
     }
 }

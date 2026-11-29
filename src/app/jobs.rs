@@ -406,12 +406,28 @@ impl App {
     }
 
     pub(super) fn existing_tags(&self) -> Vec<String> {
-        let dir = self.config.workspace().join(&self.session.slug);
-        if git::is_repo(&dir) {
+        self.tags_for(&self.session.slug)
+    }
+
+    /// A project's tags. Screens ask on every frame, so the answer is kept
+    /// for a few seconds (asking git starts a process each time), and
+    /// forgotten when a job ends (a push or a clone changes them).
+    pub(super) fn tags_for(&self, slug: &str) -> Vec<String> {
+        let dir = self.config.workspace().join(slug);
+        if let Some((at, t)) = self.tags_cache.borrow().get(&dir) {
+            if at.elapsed() < Duration::from_secs(5) {
+                return t.clone();
+            }
+        }
+        let t = if git::is_repo(&dir) {
             git::tags(&dir)
         } else {
             Vec::new()
-        }
+        };
+        self.tags_cache
+            .borrow_mut()
+            .insert(dir, (Instant::now(), t.clone()));
+        t
     }
 
     /// Stage & check: now, or in line if other projects are being checked.

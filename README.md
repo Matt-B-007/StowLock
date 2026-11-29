@@ -42,6 +42,12 @@ Built for CachyOS and other Arch-based distributions; it runs on any x86_64 Linu
 - A **History** of every push, a **Health** view and a built-in **self-test**.
 - **No terminal needed:** installs git and GitHub's `gh` tool through your desktop's password dialog and signs you in with a one-time code in your browser.
 
+## Coming next
+
+**Built-in checks for more languages are in the works for 0.5:** Java, Kotlin, C and C++, C#, Ruby, PHP, plain websites (HTML, CSS and JavaScript) and shell scripts. Each will be recognised from its project files, have its tests run before pushing, get a matching `.gitignore`, and have its tools listed in Health with an Install button.
+
+Until then, StowLock still pushes projects in any language. If a project has a GitHub workflow, its steps run here as the project's checks; if it doesn't, the checks say they were skipped and the push isn't held up.
+
 ## Install
 
 ### One command (easiest)

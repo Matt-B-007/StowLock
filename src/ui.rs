@@ -605,6 +605,76 @@ fn switch_impl(ui: &mut Ui, on: &mut bool, text: &str, show_text: bool) -> egui:
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// A tick box with its words, clearly visible in both themes (egui's own
+/// box was nearly invisible in the light theme). Clicking the words ticks it
+/// too.
+pub fn tick(ui: &mut Ui, on: &mut bool, text: &str) -> egui::Response {
+    let bx = 18.0;
+    let gap = if text.is_empty() { 0.0 } else { 8.0 };
+    let wrap = (ui.available_width() - bx - gap).max(80.0);
+    let enabled = ui.is_enabled();
+    let color = if enabled { TEXT() } else { MUTED() };
+    let galley = ui.painter().layout(
+        text.to_string(),
+        egui::FontId::proportional(BODY),
+        color,
+        wrap,
+    );
+    let size = Vec2::new(bx + gap + galley.size().x, galley.size().y.max(bx) + 2.0);
+    let (rect, mut resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let (state, label) = (*on, text.to_string());
+    resp.widget_info(move || {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, state, &label)
+    });
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let b = egui::Rect::from_min_size(
+            egui::pos2(rect.left(), rect.center().y - bx / 2.0),
+            Vec2::splat(bx),
+        );
+        let fade = if enabled { 1.0 } else { 0.45 };
+        if *on {
+            p.rect_filled(b, CornerRadius::same(4), ACCENT_BTN().gamma_multiply(fade));
+            let pts = vec![
+                egui::pos2(b.left() + 4.0, b.center().y),
+                egui::pos2(b.left() + 7.5, b.bottom() - 4.5),
+                egui::pos2(b.right() - 4.0, b.top() + 5.0),
+            ];
+            p.add(egui::Shape::line(
+                pts,
+                Stroke::new(2.0_f32, ON_ACCENT().gamma_multiply(fade)),
+            ));
+        } else {
+            let edge = if resp.hovered() { TEXT() } else { MUTED() };
+            p.rect(
+                b,
+                CornerRadius::same(4),
+                CONTROL(),
+                Stroke::new(1.5_f32, edge.gamma_multiply(fade)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if resp.has_focus() {
+            p.rect_stroke(
+                b.expand(2.0),
+                CornerRadius::same(6),
+                Stroke::new(1.5_f32, ACCENT()),
+                egui::StrokeKind::Outside,
+            );
+        }
+        p.galley(
+            egui::pos2(b.right() + gap, rect.center().y - galley.size().y / 2.0),
+            galley,
+            color,
+        );
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// One setting: its name, and a grey line saying what it does, on the left;
 /// its control on the right. A faint line separates it from the one above.
 pub fn setting<R>(ui: &mut Ui, label: &str, help: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
@@ -1053,7 +1123,9 @@ pub fn job_lane(ui: &mut Ui, name: &str, detail: &str, lane: Lane, right: &str) 
                     Lane::NotRun => ("Not run", MUTED()),
                 };
                 if !right.is_empty() {
-                    ui.label(mono(right).size(SMALL).color(MUTED()));
+                    // This job alone; the bottom bar has the total.
+                    ui.label(mono(right).size(SMALL).color(MUTED()))
+                        .on_hover_text("How long this job has taken");
                 }
                 if running {
                     // An indeterminate bar: a band sweeping across.
@@ -1085,17 +1157,21 @@ pub fn ring(ui: &mut Ui, diameter: f32, fraction: f32, big: &str, small: &str) {
     let p = ui.painter();
     let c = r.center();
     let radius = diameter / 2.0 - 6.0;
-    p.circle_stroke(c, radius, Stroke::new(8.0_f32, BORDER()));
-    let n = 72;
-    let end = (n as f32 * fraction.clamp(0.0, 1.0)) as usize;
-    let pts: Vec<egui::Pos2> = (0..=end)
-        .map(|i| {
-            let a = -std::f32::consts::FRAC_PI_2 + i as f32 / n as f32 * std::f32::consts::TAU;
-            c + Vec2::new(a.cos(), a.sin()) * radius
-        })
-        .collect();
-    if pts.len() > 1 {
-        p.add(egui::Shape::line(pts, Stroke::new(8.0_f32, ACCENT())));
+    let width = 8.0_f32;
+    // The track and the arc go through the same points, drawn the same way,
+    // so the green sits exactly on the grey (egui's own circle came out a
+    // little bigger than a line through the same radius).
+    let track = ring_points(c, radius, 1.0);
+    p.add(egui::Shape::closed_line(
+        track[..track.len() - 1].to_vec(),
+        Stroke::new(width, BORDER()),
+    ));
+    let arc = ring_points(c, radius, fraction);
+    if arc.len() > 1 {
+        // Round ends.
+        p.circle_filled(arc[0], width / 2.0, ACCENT());
+        p.circle_filled(*arc.last().unwrap(), width / 2.0, ACCENT());
+        p.add(egui::Shape::line(arc, Stroke::new(width, ACCENT())));
     }
     p.text(
         c - Vec2::new(0.0, 8.0),
@@ -1111,6 +1187,20 @@ pub fn ring(ui: &mut Ui, diameter: f32, fraction: f32, big: &str, small: &str) {
         egui::FontId::proportional(SMALL),
         MUTED(),
     );
+}
+
+/// Points around a circle from the top, clockwise, for `fraction` of the way
+/// round (the ring's track is 1.0). The arc's points are the track's, so
+/// the two always line up.
+pub fn ring_points(c: egui::Pos2, radius: f32, fraction: f32) -> Vec<egui::Pos2> {
+    const N: usize = 96;
+    let end = (N as f32 * fraction.clamp(0.0, 1.0)).round() as usize;
+    (0..=end)
+        .map(|i| {
+            let a = -std::f32::consts::FRAC_PI_2 + i as f32 / N as f32 * std::f32::consts::TAU;
+            c + Vec2::new(a.cos(), a.sin()) * radius
+        })
+        .collect()
 }
 
 pub fn mono(text: impl Into<String>) -> RichText {
@@ -1507,5 +1597,22 @@ mod glyph_tests {
                 .collect()
         });
         assert!(missing.is_empty(), "no glyph for: {missing:?}");
+    }
+
+    #[test]
+    fn the_rings_arc_sits_on_its_track() {
+        let c = egui::pos2(60.0, 60.0);
+        let track = super::ring_points(c, 54.0, 1.0);
+        for f in [0.0_f32, 0.1, 0.37, 0.5, 0.99, 1.0] {
+            let arc = super::ring_points(c, 54.0, f);
+            // Every point of the arc is one of the track's points.
+            for (a, t) in arc.iter().zip(track.iter()) {
+                assert!((*a - *t).length() < 1e-4, "{f}: {a:?} vs {t:?}");
+            }
+            for a in &arc {
+                assert!(((*a - c).length() - 54.0).abs() < 1e-3);
+            }
+        }
+        assert_eq!(track.first().map(|p| p.y), Some(6.0), "starts at the top");
     }
 }

@@ -1655,7 +1655,10 @@ fn run_tests_inner(dir: &Path, stack: Stack, env: &TestEnv) -> TestResult {
             steps.push(("go".into(), vec!["test".into(), "./...".into()]));
         }
         Stack::Other => {
-            return TestResult::skipped("Skipped: no tests for this kind of project", None)
+            return TestResult::skipped(
+                "Skipped: no built-in checks for this kind of project yet (coming in 0.5)",
+                Some("StowLock has built-in checks for Rust, Python, Node and Go. Java, Kotlin, C and C++, C#, Ruby, PHP, plain websites and shell scripts are coming in 0.5. Until then, a project's own GitHub workflow steps run as its checks, if it has any."),
+            )
         }
     }
     let mut ran = Vec::new();

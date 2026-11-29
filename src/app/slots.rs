@@ -36,6 +36,9 @@ pub(super) enum SlotState {
     ChecksFailed,
     Stopped,
     Ready,
+    /// Checks passed, but something stops the push (the tag already
+    /// exists, a possible secret…): the reason.
+    Blocked(String),
     Building {
         secs_left: Option<u64>,
         fraction: Option<f32>,
@@ -58,6 +61,7 @@ impl SlotState {
             SlotState::ChecksFailed => "Checks failed".into(),
             SlotState::Stopped => "Checks stopped".into(),
             SlotState::Ready => "Ready to push".into(),
+            SlotState::Blocked(why) => format!("Blocked: {why}"),
             SlotState::Building {
                 secs_left: Some(0), ..
             } => "GitHub build · almost done".into(),
@@ -79,6 +83,7 @@ impl SlotState {
                 | SlotState::BuildFailed
                 | SlotState::Problem(_)
                 | SlotState::Ready
+                | SlotState::Blocked(_)
         )
     }
 
@@ -90,7 +95,7 @@ impl SlotState {
             SlotState::ChecksFailed | SlotState::BuildFailed | SlotState::Problem(_) => {
                 ui::Mark::Cross
             }
-            SlotState::Stopped => ui::Mark::Square,
+            SlotState::Stopped | SlotState::Blocked(_) => ui::Mark::Square,
             SlotState::Ready => ui::Mark::Filled,
             SlotState::Building { fraction, .. } => ui::Mark::Ring(fraction.unwrap_or(0.0)),
             SlotState::Done => ui::Mark::Tick,
@@ -102,7 +107,7 @@ impl SlotState {
             SlotState::Loaded | SlotState::Waiting => MUTED(),
             SlotState::Working { .. } | SlotState::Ready => ACCENT(),
             SlotState::ChecksFailed | SlotState::BuildFailed | SlotState::Problem(_) => ERROR(),
-            SlotState::Stopped => WARNING(),
+            SlotState::Stopped | SlotState::Blocked(_) => WARNING(),
             SlotState::Building { .. } => ui::INFO(),
             SlotState::Done => SUCCESS(),
         }
@@ -131,6 +136,26 @@ fn now_secs() -> i64 {
 }
 
 /// Where a project is, from its session, job, error and build.
+/// A blocker, short enough for a row in the list ("The tag v1.0.0 already
+/// exists." → "tag v1.0.0 already exists").
+pub(super) fn short_reason(why: &str) -> String {
+    let w = why.trim().trim_end_matches('.');
+    let w = w.strip_prefix("The ").unwrap_or(w);
+    let mut c = w.chars();
+    let first = c
+        .next()
+        .map(|f| f.to_lowercase().collect::<String>())
+        .unwrap_or_default();
+    let s: String = first.chars().chain(c).collect();
+    if s.chars().count() > 40 {
+        let mut t: String = s.chars().take(39).collect();
+        t.push('…');
+        t
+    } else {
+        s
+    }
+}
+
 pub(super) fn state_of(
     s: &Session,
     busy: &Option<String>,
@@ -354,6 +379,7 @@ impl App {
 
     pub(super) fn slot_views(&self) -> Vec<SlotView> {
         let mut v: Vec<SlotView> = Vec::new();
+        let blockers = |s: &Session| self.blockers_for(s);
         let mut add = |id: u64,
                        s: &Session,
                        busy: &Option<String>,
@@ -363,7 +389,13 @@ impl App {
             if !has_project(s) && busy.is_none() {
                 return;
             }
-            let state = state_of(s, busy, err, b);
+            let mut state = state_of(s, busy, err, b);
+            // Passed, but not pushable: say why instead of "Ready".
+            if state == SlotState::Ready {
+                if let Some(why) = blockers(s).into_iter().next() {
+                    state = SlotState::Blocked(short_reason(&why));
+                }
+            }
             v.push(SlotView {
                 id,
                 slug: if s.slug.is_empty() {

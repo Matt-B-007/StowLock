@@ -208,7 +208,8 @@ fn click_through_the_app() {
         egui_kittest::kittest::NodeT::accesskit_node(&push).is_disabled(),
         "the review page could push past a blocker"
     );
-    assert!(h.query_by_label_contains("Blocked:").is_some());
+    // The review page says why (and the list's row too).
+    assert!(h.query_all_by_label_contains("Blocked:").count() > 0);
     {
         let a = h.state_mut();
         a.session.confirm = false;
@@ -688,11 +689,35 @@ fn several_projects_at_once() {
     h.state_mut().ready = vec![ids[1]];
     steps(&mut h, 3);
     assert!(h.query_by_label_contains("Review all and push").is_some());
+    // …and lists the one said Later to, so the list matches the count.
+    assert!(h
+        .query_by_label_contains("Review and push slow-one")
+        .is_some());
+    assert!(h
+        .query_by_label_contains("Review and push quick-two")
+        .is_some());
     // One with a blocker can't be ticked, and isn't counted.
     let slow_id = ids[0];
     h.state_mut()
         .with_slot(slow_id, |a| a.session.tag = "not a version".into());
-    click_button(&mut h, "Review all and push");
+    steps(&mut h, 2);
+    // The list says it's blocked, not "Ready to push".
+    let slow_state = h
+        .state()
+        .slot_views()
+        .into_iter()
+        .find(|v| v.id == slow_id)
+        .unwrap()
+        .state;
+    assert!(
+        matches!(slow_state, slots::SlotState::Blocked(_)),
+        "{slow_state:?}"
+    );
+    assert!(h.query_all_by_label_contains("slow-one: Blocked").count() > 0);
+    // Only one is ready now, so no "Review all"; the page still opens from
+    // Ctrl+K, with the blocked one listed and not ticked.
+    h.state_mut().run_cmd(help::Cmd::PushAll);
+    steps(&mut h, 2);
     assert_eq!(h.state().tab, Tab::PushAll);
     assert_eq!(h.state().batch.rows.len(), 2);
     let blocked = h
@@ -708,6 +733,13 @@ fn several_projects_at_once() {
         "{blocked:?}"
     );
     assert!(h.query_by_label_contains("Push 1 project").is_some());
+    // Esc with Ctrl+K open closes only Ctrl+K, not the page as well.
+    h.state_mut().palette = Some(help::Palette::default());
+    steps(&mut h, 2);
+    h.key_press(egui::Key::Escape);
+    steps(&mut h, 2);
+    assert!(h.state().palette.is_none());
+    assert_eq!(h.state().tab, Tab::PushAll, "one Esc, one thing closed");
     // Back, unblock it, and open the page again (from the command palette's
     // command): both now.
     h.key_press(egui::Key::Escape);
@@ -722,15 +754,30 @@ fn several_projects_at_once() {
     h.state_mut().batch.opened = Some(Instant::now() - Duration::from_secs(1));
     steps(&mut h, 2);
     click_button(&mut h, "Push 2 projects");
+    // Opening the page again while pushing shows the pushes; it doesn't
+    // start a new list (that dropped the ones still waiting).
+    assert!(h.state().batch.running);
+    h.state_mut().open_push_all();
+    assert!(h.state().batch.running);
+    assert!(h.state().batch.rows.iter().all(|r| r.state.is_some()));
     wait_until(&mut h, "both pushed", |a| {
         a.batch.finished() && !a.batch.running
     });
     for r in &h.state().batch.rows {
         assert!(
             matches!(r.state, Some(push_all::RowState::Done(_))),
-            "{} didn't push: {:?}",
+            "{} didn't push: {:?}\n{}",
             r.slug,
-            r.state
+            r.state,
+            h.state()
+                .log
+                .entries()
+                .iter()
+                .filter(|e| e.level == crate::logbook::Level::Error
+                    || e.level == crate::logbook::Level::Warn)
+                .map(|e| e.line())
+                .collect::<Vec<_>>()
+                .join("\n")
         );
     }
     // One after another, not at once: each is in History.

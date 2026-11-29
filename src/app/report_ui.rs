@@ -58,7 +58,7 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 for sec in REPORT_SECTIONS {
                     let mut on = !this.excluded(sec);
-                    if ui.checkbox(&mut on, sec).changed() {
+                    if ui::tick(ui, &mut on, sec).changed() {
                         if on {
                             this.bug.excluded.retain(|x| x != sec);
                         } else {

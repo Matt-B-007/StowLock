@@ -4,6 +4,35 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.4.0-beta.6] - 2026-11-29
+
+The release candidate for 0.4.0: fixes only. If nothing serious turns up in a week of use, this becomes 0.4.0.
+
+### Fixed
+- **A blocked project was still called "Ready to push".** When the tag already existed, for example, the bottom bar said "Blocked", but the project's row in the list said "Ready to push", and the ready pop-up and the Overview counted it as ready. The list now says **Blocked** and why ("Blocked: tag v1.0.0 already exists"). Blocked projects aren't counted as ready, and on the Push all page they're listed with the reason and can't be ticked.
+- **Opening Push all again during a push threw away the pushes still waiting.** That could happen from Ctrl+K, the Overview, or a ready pop-up when another project finished its checks mid-push. Now it shows the pushes in progress instead.
+- **One Esc closes one thing.** Esc with Ctrl+K open on the Push all page or the review page closed Ctrl+K and also went back a page.
+- **"Passed" was put in front of skipped checks.** A project StowLock has no tests for showed "Passed · Skipped: …". It now says **Skipped**, in grey, on the review page and the Push all page.
+- **The ready pop-up's switch label ran under its buttons.** The buttons now have their own line, with the switch under them.
+- **The GitHub build ring's green arc didn't sit on its grey track.** Both are now drawn through the same points, and the arc has round ends.
+- **The update progress bar's percent spilled over the bar,** and the bar and the percent measured different things: the percent was the download, the bar was the whole update in four equal steps. Now one bar covers the whole update, with the download taking most of it, and one line under it gives the same percent, the size and the time left.
+- **A full disk now says so.** "No space left on device" from git (or anything else) showed as "Something went wrong". It now says the disk is full and suggests clearing the check caches.
+- **Fewer git calls while drawing.** The bottom bar, the review page and the release card asked git for the project's tags on every frame, about 15 times a second during a check. The answer is now kept for a few seconds and refreshed after a push.
+
+### Clearer
+- The bottom bar's clock says it's the **total** time ("Checking sleeper · 0:25 total"). Hovering over a job's own time says "How long this job has taken".
+- The ready pop-up lists every project that's ready, including one you said Later to before, so "Review all (2)" shows two rows.
+- On the Push all page:
+  - Ticking "Push it as a public repo" (or "Push it anyway") ticks the row too, so one tick does it.
+  - An update shows how many files changed instead of how many files the project has.
+  - With one project, the page is called "Push a project".
+- Tick boxes are clearly visible in both themes.
+- Less empty space below About in Settings: only as much as About needs to reach the top.
+- **Other languages:** a project StowLock has no built-in checks for says "Skipped: no built-in checks for this kind of project yet (coming in 0.5)", with a note that its GitHub workflow steps run as its checks if it has any.
+
+### Coming in 0.5
+Built-in checks for Java, Kotlin, C and C++, C#, Ruby, PHP, plain websites and shell scripts. See "Coming next" in the README.
+
 ## [0.4.0-beta.5] - 2026-11-29
 
 ### New

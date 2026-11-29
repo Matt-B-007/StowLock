@@ -324,7 +324,7 @@ impl App {
         if self.ready.is_empty() || self.palette.is_some() || self.tour_step.is_some() {
             return;
         }
-        let list: Vec<SlotView> = self
+        let mut list: Vec<SlotView> = self
             .ready
             .iter()
             .filter_map(|id| {
@@ -341,12 +341,19 @@ impl App {
             self.ready_notice(ctx, &list);
             return;
         }
+        // The new ones first, then any other project that's ready (one you
+        // said Later to before), so the list matches "Review all (N)".
+        for v in views.iter().filter(|v| v.state == SlotState::Ready) {
+            if !list.iter().any(|l| l.id == v.id) {
+                list.push(v.clone());
+            }
+        }
         let mut review: Option<u64> = None;
         let mut review_all = false;
         let mut later = false;
         // "Review all" whenever two or more are ready, including ones you
         // said Later to before.
-        let all_ready = views.iter().filter(|v| v.state == SlotState::Ready).count();
+        let all_ready = list.len();
         let several = all_ready > 1;
         let modal = egui::Modal::new(egui::Id::unique("ready_to_push"))
             .backdrop_color(ui::BACKDROP())
@@ -412,12 +419,9 @@ impl App {
                     });
                 }
                 ui.add_space(8.0);
+                // The buttons on their own line, the switch under them (side
+                // by side, its words ran under the buttons).
                 ui.horizontal(|ui| {
-                    ui::switch(
-                        ui,
-                        &mut self.ready_dont_show,
-                        "Don't show this; the list is enough",
-                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if several {
                             let b = ui::primary(ui, &format!("Review all ({all_ready})…"), true);
@@ -426,6 +430,12 @@ impl App {
                         later = ui::button(ui, "", "Later").clicked();
                     });
                 });
+                ui.add_space(4.0);
+                ui::switch(
+                    ui,
+                    &mut self.ready_dont_show,
+                    "Don't show this; the list is enough",
+                );
             });
         if review_all {
             self.open_push_all();

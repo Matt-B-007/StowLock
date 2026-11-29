@@ -131,7 +131,9 @@ impl App {
         self.about_card(ui);
         // Room below the last card, so any section can scroll to the top
         // when it's picked from the list (Help and About couldn't).
-        ui.add_space((ui.clip_rect().height() - 260.0).max(0.0));
+        // Only as much as the last card (About) needs to reach the top.
+        let need = ui.clip_rect().height() - (ui.cursor().top() - self.about_top);
+        ui.add_space(need.max(0.0));
     }
 
     fn folders_card(&mut self, ui: &mut egui::Ui) {
@@ -483,6 +485,7 @@ impl App {
 
     fn about_card(&mut self, ui: &mut egui::Ui) {
         self.jump_here(ui, "About");
+        self.about_top = ui.cursor().top();
         let mut do_install = false;
         ui::card(ui, |ui| {
             ui::section_title(ui, "About");
@@ -900,7 +903,8 @@ impl App {
                                 "Type DELETE to confirm",
                             );
                         });
-                        ui.checkbox(
+                        ui::tick(
+                            ui,
                             &mut self.uninstall.permanent,
                             "Delete permanently instead of moving to the Trash",
                         );

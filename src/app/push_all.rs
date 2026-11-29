@@ -30,7 +30,8 @@ pub(super) struct BatchRow {
     pub new_repo: bool,
     pub private: bool,
     pub checks: String,
-    pub files: usize,
+    /// "4 files" for a new repo; "2 files changed" for an update.
+    pub size: String,
     /// Why it can't be pushed (it can't be ticked).
     pub blocker: Option<String>,
     /// What needs its own tick first (a public repo, an older version).
@@ -94,7 +95,20 @@ impl App {
                 new_repo: s.mode == Mode::New,
                 private: s.private,
                 checks,
-                files: s.stage.as_ref().map(|st| st.files).unwrap_or(0),
+                size: match (s.mode, s.stage.as_ref()) {
+                    (Mode::Update, Some(st)) => {
+                        let n = st.changes.as_ref().map(|c| c.total()).unwrap_or(0);
+                        match n {
+                            0 => "no files changed".to_string(),
+                            1 => "1 file changed".to_string(),
+                            n => format!("{n} files changed"),
+                        }
+                    }
+                    (_, Some(st)) => {
+                        format!("{} file{}", st.files, if st.files == 1 { "" } else { "s" })
+                    }
+                    _ => String::new(),
+                },
                 ticked: blocker.is_none() && caution.is_none(),
                 blocker,
                 caution,
@@ -106,10 +120,18 @@ impl App {
 
     /// Open the page with every project that's ready to push.
     pub(super) fn open_push_all(&mut self) {
+        // Pushes running: show them, rather than starting a new list (that
+        // threw away the ones still waiting).
+        if self.batch.running {
+            self.tab = Tab::PushAll;
+            self.ready.clear();
+            return;
+        }
         let ids: Vec<u64> = self
             .slot_views()
             .into_iter()
-            .filter(|v| v.state == SlotState::Ready)
+            // Blocked ones too: their row says why, and can't be ticked.
+            .filter(|v| matches!(v.state, SlotState::Ready | SlotState::Blocked(_)))
             .map(|v| v.id)
             .collect();
         let rows = ids
@@ -224,11 +246,15 @@ impl App {
 
     /// The page.
     pub(super) fn push_all_screen(&mut self, ui: &mut egui::Ui) {
-        ui::title(
-            ui,
-            "Push several projects",
-            "Each is pushed in turn. One that doesn't push doesn't stop the others.",
-        );
+        if self.batch.rows.len() == 1 {
+            ui::title(ui, "Push a project", "Check it over, then push it.");
+        } else {
+            ui::title(
+                ui,
+                "Push several projects",
+                "Each is pushed in turn. One that doesn't push doesn't stop the others.",
+            );
+        }
         ui.add_space(8.0);
         if self.batch.rows.is_empty() {
             ui::card(ui, |ui| {
@@ -244,7 +270,11 @@ impl App {
                 ui.horizontal(|ui| {
                     let can = r.blocker.is_none() && !started;
                     ui.add_enabled_ui(can, |ui| {
-                        ui::named(ui.checkbox(&mut r.ticked, ""), &format!("Push {}", r.slug));
+                        let t = ui::named(ui::tick(ui, &mut r.ticked, ""), &format!("Push {}", r.slug));
+                        // Unticking the row takes back its "yes" too.
+                        if t.changed() && !r.ticked {
+                            r.ack = false;
+                        }
                     });
                     ui.label(ui::semibold(&r.slug, ui::HEADING));
                     if !r.tag.is_empty() {
@@ -268,17 +298,19 @@ impl App {
                 };
                 ui.label(
                     ui::muted(format!(
-                        "github.com/{}/{} · {what} · {} file{}",
-                        r.owner,
-                        r.slug,
-                        r.files,
-                        if r.files == 1 { "" } else { "s" }
+                        "github.com/{}/{} · {what} · {}",
+                        r.owner, r.slug, r.size
                     ))
                     .size(ui::SMALL),
                 );
+                let (icon, color) = if r.checks.starts_with("Skipped") {
+                    (ui::icon::INFO, MUTED())
+                } else {
+                    (ui::icon::CIRCLE_CHECK, SUCCESS())
+                };
                 ui.label(
-                    RichText::new(format!("{} {}", ui::icon::CIRCLE_CHECK, r.checks))
-                        .color(SUCCESS())
+                    RichText::new(format!("{icon} {}", r.checks))
+                        .color(color)
                         .size(ui::SMALL),
                 );
                 if let Some(b) = &r.blocker {
@@ -292,10 +324,14 @@ impl App {
                             } else {
                                 "Push it anyway"
                             };
-                            ui::named(
-                                ui.checkbox(&mut r.ack, text),
+                            let a = ui::named(
+                                ui::tick(ui, &mut r.ack, text),
                                 &format!("{text}: {}", r.slug),
                             );
+                            // Saying yes to it means pushing it.
+                            if a.changed() && r.ack {
+                                r.ticked = true;
+                            }
                         });
                     });
                 }
@@ -431,7 +467,7 @@ mod tests {
             new_repo: true,
             private: true,
             checks: "Passed".into(),
-            files: 3,
+            size: "3 files".into(),
             blocker: blocker.map(Into::into),
             caution: caution.map(Into::into),
             ticked,

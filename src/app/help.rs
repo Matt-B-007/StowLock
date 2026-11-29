@@ -173,15 +173,26 @@ impl App {
             self.run_cmd(Cmd::Go(tabs[n]));
         }
         if esc {
-            if self.palette.is_some() {
+            let closed = if self.palette.is_some() {
                 self.palette = None;
+                true
             } else if self.show_shortcuts {
                 self.show_shortcuts = false;
+                true
             } else if self.show_uninstall {
                 // Nothing has been removed until its button is pressed.
                 self.show_uninstall = false;
+                true
             } else if self.tour_step.is_some() {
                 self.end_tour();
+                true
+            } else {
+                false
+            };
+            // One Esc closes one thing: the page underneath (the review
+            // page, Push all) doesn't also go back.
+            if closed {
+                ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
             }
         }
     }

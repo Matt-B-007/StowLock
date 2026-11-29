@@ -451,8 +451,13 @@ pub struct App {
     settings_seen: &'static str,
     /// The section last picked from the list, lit until you scroll.
     settings_picked: Option<&'static str>,
+    /// Where the About card starts (for the room left below it).
+    about_top: f32,
     /// The "Push several projects" page.
     batch: push_all::Batch,
+    /// Each project's git tags, kept for a few seconds (see `tags_for`).
+    #[allow(clippy::type_complexity)]
+    tags_cache: std::cell::RefCell<std::collections::HashMap<PathBuf, (Instant, Vec<String>)>>,
     /// Version of the installed copy when the running copy isn't it.
     installed_version: Option<String>,
     /// Set when pacman installed StowLock (the AUR package): updates go through paru/yay.
@@ -646,7 +651,9 @@ impl App {
             settings_side: false,
             settings_seen: "",
             settings_picked: None,
+            about_top: 0.0,
             batch: Default::default(),
+            tags_cache: Default::default(),
             installed_version,
             pacman_pkg,
             build: None,
