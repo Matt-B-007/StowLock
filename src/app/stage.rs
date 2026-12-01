@@ -464,6 +464,30 @@ impl App {
         ui.add_space(6.0);
         ui::step_rail(ui, &self.flow());
         ui.add_space(4.0);
+        // Finished: it leaves the list in a minute, unless you keep it.
+        if let Some(secs) = self.leaves_in(self.slot_id) {
+            let mut keep = false;
+            ui::slim_banner(ui, SUCCESS(), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "{}  Done. Leaving the list in {}",
+                            ui::icon::CHECK,
+                            after_push::clock(secs)
+                        ))
+                        .color(SUCCESS()),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        keep = ui::small_btn(ui, "Keep it here").clicked();
+                    });
+                });
+            });
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+            if keep {
+                self.keep_done.insert(self.slot_id);
+            }
+            ui.add_space(4.0);
+        }
         // Make sure it's the zip you meant.
         if self.session.stage.is_none() {
             if let Some(newer) = self.session.newer_copy.clone() {

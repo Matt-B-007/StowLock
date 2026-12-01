@@ -303,8 +303,10 @@ impl App {
         self.session.older_ack = false;
     }
 
-    /// "Ready to push": a pop-up, or a corner notice while you're typing so
-    /// it doesn't interrupt you.
+    /// "Ready to push": a pop-up you can push from, or a corner notice while
+    /// you're typing so it doesn't interrupt you. It has the Push all page's
+    /// rows (a tick box each, the same rules), a Push button, each row's
+    /// progress, and closes itself 5 seconds after everything went through.
     pub(super) fn ready_window(&mut self, ctx: &egui::Context) {
         // Projects no longer ready (pushed, removed, failed) drop out. One
         // still finishing its job stays: the checks' result arrives a moment
@@ -321,128 +323,199 @@ impl App {
             let me = self.slot_id;
             self.ready.retain(|id| *id != me);
         }
-        if self.ready.is_empty() || self.palette.is_some() || self.tour_step.is_some() {
+        // The Push all page is open (or pushing): it already lists them.
+        if !self.batch.in_popup && (self.tab == Tab::PushAll || self.batch.running) {
             return;
         }
-        let mut list: Vec<SlotView> = self
-            .ready
-            .iter()
-            .filter_map(|id| {
-                views
-                    .iter()
-                    .find(|v| v.id == *id && v.state == SlotState::Ready)
-                    .cloned()
-            })
-            .collect();
-        if list.is_empty() {
+        if self.palette.is_some() || self.tour_step.is_some() {
             return;
         }
-        if ctx.egui_wants_keyboard_input() {
-            self.ready_notice(ctx, &list);
-            return;
-        }
-        // The new ones first, then any other project that's ready (one you
-        // said Later to before), so the list matches "Review all (N)".
-        for v in views.iter().filter(|v| v.state == SlotState::Ready) {
-            if !list.iter().any(|l| l.id == v.id) {
-                list.push(v.clone());
+        // Pushing from the pop-up, or showing how it went: that comes first.
+        let pushing_here =
+            self.batch.in_popup && (self.batch.running || self.batch.finished_at.is_some());
+        if !pushing_here {
+            if self.ready.is_empty() {
+                return;
             }
+            let mut list: Vec<SlotView> = self
+                .ready
+                .iter()
+                .filter_map(|id| {
+                    views
+                        .iter()
+                        .find(|v| v.id == *id && v.state == SlotState::Ready)
+                        .cloned()
+                })
+                .collect();
+            if list.is_empty() {
+                return;
+            }
+            if ctx.egui_wants_keyboard_input() {
+                self.ready_notice(ctx, &list);
+                return;
+            }
+            // The new ones first, then any other project that's ready (one
+            // you said Later to before).
+            for v in views.iter().filter(|v| v.state == SlotState::Ready) {
+                if !list.iter().any(|l| l.id == v.id) {
+                    list.push(v.clone());
+                }
+            }
+            let ids: Vec<u64> = list.iter().map(|v| v.id).collect();
+            self.popup_rows(&ids);
         }
+        let started = self.batch.rows.iter().any(|r| r.state.is_some());
+        let running = self.batch.running;
+        // Counts, not borrows (the pop-up below changes the rows).
+        let states: Vec<push_all::RowState> = self
+            .batch
+            .rows
+            .iter()
+            .filter_map(|r| r.state.clone())
+            .collect();
+        let all_ok = !states.is_empty()
+            && states
+                .iter()
+                .all(|s| matches!(s, push_all::RowState::Done(_)));
+        let failed = states
+            .iter()
+            .filter(|s| matches!(s, push_all::RowState::Failed(_)))
+            .count();
+        let in_turn = states.len();
+        let finished_n = states
+            .iter()
+            .filter(|s| {
+                matches!(
+                    s,
+                    push_all::RowState::Done(_) | push_all::RowState::Failed(_)
+                )
+            })
+            .count();
+        // Everything went through: close by itself, with a countdown.
+        let closes_in = match (self.batch.finished_at, all_ok) {
+            (Some(t), true) => {
+                let left = Duration::from_secs(5).saturating_sub(t.elapsed());
+                if left.is_zero() {
+                    self.close_ready_popup();
+                    return;
+                }
+                ctx.request_repaint_after(Duration::from_millis(250));
+                Some(left.as_secs_f32().ceil() as u64)
+            }
+            _ => None,
+        };
+        let n = self.batch.rows.iter().filter(|r| r.will_push()).count();
+        let armed = self
+            .batch
+            .opened
+            .map(|t| t.elapsed() >= Duration::from_millis(500))
+            .unwrap_or(true);
+        if let (false, Some(t)) = (armed, self.batch.opened) {
+            ctx.request_repaint_after(Duration::from_millis(500).saturating_sub(t.elapsed()));
+        }
+        let rows = self.batch.rows.len();
+        let (mut go, mut later, mut close) = (false, false, false);
         let mut review: Option<u64> = None;
-        let mut review_all = false;
-        let mut later = false;
-        // "Review all" whenever two or more are ready, including ones you
-        // said Later to before.
-        let all_ready = list.len();
-        let several = all_ready > 1;
         let modal = egui::Modal::new(egui::Id::unique("ready_to_push"))
             .backdrop_color(ui::BACKDROP())
             .show(ctx, |ui| {
-                ui.set_width(480.0_f32.min(ctx.content_rect().width() - 80.0));
+                ui.set_width(520.0_f32.min(ctx.content_rect().width() - 80.0));
+                let title = if running {
+                    "Pushing to GitHub…".to_string()
+                } else if started && all_ok {
+                    "Pushed".to_string()
+                } else if started {
+                    format!("{} pushed, {failed} didn't", in_turn - failed)
+                } else if rows == 1 {
+                    "Ready to push".to_string()
+                } else {
+                    format!("{rows} projects are ready to push")
+                };
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(ui::icon::CIRCLE_CHECK)
                             .size(ui::TITLE)
                             .color(ACCENT()),
                     );
-                    ui.label(ui::semibold(
-                        if list.len() == 1 {
-                            "Ready to push".to_string()
-                        } else {
-                            format!("{} projects are ready to push", list.len())
-                        },
-                        ui::HEADING,
-                    ));
+                    ui.label(ui::semibold(title, ui::HEADING));
                 });
-                let others = self.work_running();
-                ui.label(ui::muted(if others.is_empty() {
-                    "The checks passed.".to_string()
-                } else {
-                    format!(
-                        "The checks passed. {} keeps going meanwhile.",
-                        others.join(", ")
-                    )
-                }));
-                ui.add_space(8.0);
-                for (i, v) in list.iter().enumerate() {
-                    ui::inset(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.set_max_width(ui.available_width() - 150.0);
-                                ui.add(
-                                    egui::Label::new(ui::semibold(&v.slug, ui::BODY)).truncate(),
-                                );
-                                if !v.tag.is_empty() {
-                                    ui.label(ui::mono(&v.tag).size(ui::SMALL).color(MUTED()));
-                                }
-                            });
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    // Several: each row can still be reviewed on
-                                    // its own; the main button pushes them together.
-                                    let b = if several {
-                                        ui::small_btn(ui, "Review")
-                                    } else if i == 0 {
-                                        ui::primary(ui, "Review & push…", true)
-                                    } else {
-                                        ui::button(ui, "", "Review & push…")
-                                    };
-                                    if ui::named(b, &format!("Review and push {}", v.slug))
-                                        .clicked()
-                                    {
-                                        review = Some(v.id);
-                                    }
-                                },
-                            );
-                        });
-                    });
+                if !started {
+                    let others = self.work_running();
+                    ui.label(ui::muted(if others.is_empty() {
+                        "The checks passed. Push from here, or open the full review first."
+                            .to_string()
+                    } else {
+                        format!(
+                            "The checks passed. {} keeps going meanwhile.",
+                            others.join(", ")
+                        )
+                    }));
                 }
                 ui.add_space(8.0);
-                // The buttons on their own line, the switch under them (side
-                // by side, its words ran under the buttons).
+                egui::ScrollArea::vertical()
+                    .max_height(ctx.content_rect().height() * 0.55)
+                    .show(ui, |ui| {
+                        review = self.batch_rows_ui(ui);
+                    });
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
+                    if running && in_turn > 1 {
+                        ui::spinner(ui);
+                        ui.label(format!(
+                            "Pushing {} of {in_turn}…",
+                            (finished_n + 1).min(in_turn)
+                        ));
+                    } else if let Some(secs) = closes_in {
+                        ui.label(ui::muted(format!("This window will close in {secs}…")));
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if several {
-                            let b = ui::primary(ui, &format!("Review all ({all_ready})…"), true);
-                            review_all = ui::named(b, "Review all and push").clicked();
+                        if !started {
+                            let label = if rows == 1 {
+                                "Push to GitHub".to_string()
+                            } else {
+                                format!("Push {n} project{}", if n == 1 { "" } else { "s" })
+                            };
+                            go = ui::primary_glow(ui, &label, n > 0 && armed).clicked();
+                            later = ui::button(ui, "", "Later").clicked();
+                        } else if !running {
+                            close = ui::button(ui, "", "Close").clicked();
                         }
-                        later = ui::button(ui, "", "Later").clicked();
                     });
                 });
-                ui.add_space(4.0);
-                ui::switch(
-                    ui,
-                    &mut self.ready_dont_show,
-                    "Don't show this; the list is enough",
-                );
+                if !started {
+                    ui.add_space(4.0);
+                    ui::switch(
+                        ui,
+                        &mut self.ready_dont_show,
+                        "Don't show this; the list is enough",
+                    );
+                }
             });
-        if review_all {
-            self.open_push_all();
+        // Ctrl+Enter pushes, as on the review page.
+        if !started && n > 0 && armed {
+            go |= ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Enter));
+        }
+        if go {
+            self.ready.clear();
+            self.start_push_all();
             return;
         }
         if modal.should_close() {
-            later = true;
+            if running {
+                // Pushes carry on; Ctrl+K › Push all ready projects shows them.
+                self.batch.in_popup = false;
+                self.toast("Still pushing. Ctrl+K › Push all ready projects shows how it's going.");
+                return;
+            }
+            if started {
+                close = true;
+            } else {
+                later = true;
+            }
+        }
+        if close {
+            self.close_ready_popup();
+            return;
         }
         if later || review.is_some() {
             if self.ready_dont_show {
@@ -450,11 +523,18 @@ impl App {
                 self.ready_dont_show = false;
             }
             self.ready.clear();
+            self.batch = push_all::Batch::default();
         }
         if let Some(id) = review {
             self.select_slot(id);
             self.open_review();
         }
+    }
+
+    /// Close the pop-up after its pushes.
+    fn close_ready_popup(&mut self) {
+        self.ready.clear();
+        self.batch = push_all::Batch::default();
     }
 
     /// A small notice in the corner (you're typing: no pop-up over your work).

@@ -383,6 +383,8 @@ pub struct App {
     ready: Vec<u64>,
     /// When you saw each finished project (it leaves the list after 10 min).
     seen_done: std::collections::HashMap<u64, Instant>,
+    /// Finished projects you chose to keep in the list.
+    keep_done: std::collections::HashSet<u64>,
     selftest_running: bool,
     selftest_waiting: bool,
     /// Closing with work still running: asking first.
@@ -573,6 +575,7 @@ impl App {
             replace_ask: None,
             ready: Vec::new(),
             seen_done: Default::default(),
+            keep_done: Default::default(),
             selftest_running: false,
             selftest_waiting: false,
             quit_ask: false,

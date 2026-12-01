@@ -232,7 +232,7 @@ fn click_through_the_app() {
     steps(&mut h, 3);
     h.state_mut().handle(Msg::Done);
     steps(&mut h, 2);
-    click_button(&mut h, "Review and push demo-app");
+    click_button(&mut h, "Review demo-app");
     assert!(h.state().session.confirm, "the review page didn't open");
     assert!(
         h.query_by_label_contains("Everyone using an older version")
@@ -383,19 +383,58 @@ fn click_through_the_app() {
     assert_eq!(h.state().session.mode, Mode::New);
     assert!(h.state().session.deleted_on_github);
     steps(&mut h, 2);
-    click_button(&mut h, "Review and push demo-app");
-    assert!(h.state().session.confirm, "review page didn't open");
-    std::thread::sleep(std::time::Duration::from_millis(600));
-    steps(&mut h, 2);
-    if h.query_by_label_contains("I understand this will be public")
+    // This time, push straight from the pop-up.
+    assert!(h.state().batch.in_popup, "the pop-up has its rows");
+    if h.query_by_label_contains("Push it as a public repo: demo-app")
         .is_some()
     {
-        click_button(&mut h, "I understand this will be public");
+        click_button(&mut h, "Push it as a public repo: demo-app");
     }
-    click_button(&mut h, "to demo-app");
+    // The button waits half a second after the pop-up opens.
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    steps(&mut h, 2);
+    click_button(&mut h, "Push to GitHub");
     wait_until(&mut h, "push again", |a| {
-        a.session.outcome.is_some() && a.busy.is_none()
+        a.session.outcome.is_some() && a.busy.is_none() && a.batch.finished_at.is_some()
     });
+    steps(&mut h, 2);
+    // It says how it went, and that it's about to close, then closes.
+    assert!(h
+        .query_by_label_contains("This window will close in")
+        .is_some());
+    h.state_mut().batch.finished_at = Some(Instant::now() - Duration::from_secs(6));
+    steps(&mut h, 3);
+    assert!(h.state().batch.rows.is_empty(), "the pop-up closed itself");
+    assert!(h
+        .query_by_label_contains("This window will close in")
+        .is_none());
+    // Finished (pushed, nothing left to follow): it says it's leaving the
+    // list, can be kept, and otherwise leaves after a minute.
+    {
+        let a = h.state_mut();
+        a.build = None;
+        a.session.outcome.as_mut().unwrap().nothing_to_push = false;
+    }
+    steps(&mut h, 3);
+    let me = h.state().slot_id;
+    if h.state().leaves_in(me).is_some() {
+        assert!(h.query_by_label_contains("Leaving the list in").is_some());
+        click_button(&mut h, "Keep it here");
+        steps(&mut h, 2);
+        assert!(h.state().leaves_in(me).is_none(), "Keep it here keeps it");
+        h.state_mut().keep_done.clear();
+        h.state_mut()
+            .seen_done
+            .insert(me, Instant::now() - Duration::from_secs(61));
+        steps(&mut h, 3);
+        assert!(
+            h.state().slot_views().iter().all(|v| v.id != me),
+            "a finished project left the list after a minute"
+        );
+        assert!(h.query_by_label_contains("It's in History").is_some());
+    } else {
+        panic!("not finished: {:?}", h.state().slot_views());
+    }
     assert!(
         fake.bare("selftest-user", "demo-app").exists(),
         "repo not created again"
@@ -600,10 +639,7 @@ fn several_projects_at_once() {
     });
     steps(&mut h, 2);
     // Its pop-up (when its tests could run here): Later.
-    if h.query_all_by_label_contains("Review and push slow-one")
-        .count()
-        > 0
-    {
+    if h.query_all_by_label_contains("Review slow-one").count() > 0 {
         click_button(&mut h, "Later");
     }
     h.state_mut().load_zip(quick.clone());
@@ -688,14 +724,10 @@ fn several_projects_at_once() {
     let ids: Vec<u64> = h.state().slot_views().iter().map(|v| v.id).collect();
     h.state_mut().ready = vec![ids[1]];
     steps(&mut h, 3);
-    assert!(h.query_by_label_contains("Review all and push").is_some());
+    assert!(h.query_by_label_contains("Push 2 projects").is_some());
     // …and lists the one said Later to, so the list matches the count.
-    assert!(h
-        .query_by_label_contains("Review and push slow-one")
-        .is_some());
-    assert!(h
-        .query_by_label_contains("Review and push quick-two")
-        .is_some());
+    assert!(h.query_by_label_contains("Review slow-one").is_some());
+    assert!(h.query_by_label_contains("Review quick-two").is_some());
     // One with a blocker can't be ticked, and isn't counted.
     let slow_id = ids[0];
     h.state_mut()

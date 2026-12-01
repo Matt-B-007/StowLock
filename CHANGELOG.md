@@ -4,6 +4,25 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.4.0-beta.7] - 2026-11-30
+
+The release candidate again, with two changes from using beta.6.
+
+### Changed
+- **Push straight from the ready pop-up.** The pop-up is now the push step itself. You no longer close it and look for Push in the bottom-right corner.
+  - It shows what the review page shows, in short: the repo, version, new repo or update, private or public, the checks and the files. Any blocker or extra tick (a public repo, an older version) is right there too. **Push to GitHub** pushes from the pop-up, with the same half-second wait and Ctrl+Enter.
+  - With several projects ready, it lists them all with a tick box each and pushes them one after another (**Push N projects**). Each row shows how its push is going.
+  - When everything has gone through, it says **Pushed**, with View on GitHub, and **"This window will close in 5…"** counting down before it closes. If a push didn't go through, it stays open to show why, with Close.
+  - **Full review…** on each row still opens the review page, for changing the version or details first.
+  - Closing the pop-up while it's pushing doesn't stop the pushes: Ctrl+K › Push all ready projects shows how they're going.
+- **Finished projects leave the list by themselves.** About a minute after a project finishes (pushed, and GitHub's build passed or there was none to follow), it leaves the list on the left, whether or not it's the one on screen. Before, one on screen stayed forever.
+  - On screen, a line says "Done. Leaving the list in 0:45", with **Keep it here** if you want it to stay.
+  - When it leaves, a note says it's in History.
+  - A failed GitHub build stays in the list, because it needs you.
+
+### Tidied
+- Once pushing starts, the rows' tick boxes are hidden (greyed out, they looked like empty squares).
+
 ## [0.4.0-beta.6] - 2026-11-29
 
 The release candidate for 0.4.0: fixes only. If nothing serious turns up in a week of use, this becomes 0.4.0.

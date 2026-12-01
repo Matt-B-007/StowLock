@@ -57,6 +57,14 @@ pub(super) struct Batch {
     /// When the page opened: the button waits half a second, as on the
     /// single review page, so a double-click can't push.
     pub opened: Option<Instant>,
+    /// The ready pop-up shows these rows (rather than the Push all page).
+    pub in_popup: bool,
+    /// The projects the pop-up's rows were made for (made again when the
+    /// list of ready projects changes).
+    pub popup_ids: Vec<u64>,
+    /// When the pushes finished (the pop-up closes itself 5 s later if
+    /// they all went through).
+    pub finished_at: Option<Instant>,
 }
 
 impl Batch {
@@ -140,12 +148,32 @@ impl App {
             .collect();
         self.batch = Batch {
             rows,
-            running: false,
             opened: Some(Instant::now()),
+            ..Default::default()
         };
         self.ready.clear();
         self.tab = Tab::PushAll;
         self.scroll_top = true;
+    }
+
+    /// Rows for the ready pop-up (made again when the ready list changes;
+    /// kept while pushing or showing the result).
+    pub(super) fn popup_rows(&mut self, ids: &[u64]) {
+        // Pushing, or showing how it went: keep the rows.
+        if self.batch.running || (self.batch.in_popup && self.batch.finished_at.is_some()) {
+            return;
+        }
+        if self.batch.in_popup && self.batch.popup_ids == ids {
+            return;
+        }
+        let rows = ids.iter().filter_map(|id| self.batch_row(*id)).collect();
+        self.batch = Batch {
+            rows,
+            opened: Some(Instant::now()),
+            in_popup: true,
+            popup_ids: ids.to_vec(),
+            ..Default::default()
+        };
     }
 
     /// Start the pushes.
@@ -199,6 +227,7 @@ impl App {
             .position(|r| r.state == Some(RowState::Waiting))
         else {
             self.batch.running = false;
+            self.batch.finished_at = Some(Instant::now());
             let pushed = self
                 .batch
                 .rows
@@ -211,13 +240,16 @@ impl App {
                 .iter()
                 .filter(|r| matches!(r.state, Some(RowState::Failed(_))))
                 .count();
-            self.toast(&match failed {
-                0 => format!(
-                    "Pushed {pushed} project{}.",
-                    if pushed == 1 { "" } else { "s" }
-                ),
-                _ => format!("Pushed {pushed}; {failed} didn't push."),
-            });
+            // The pop-up shows how it went itself.
+            if !self.batch.in_popup {
+                self.toast(&match failed {
+                    0 => format!(
+                        "Pushed {pushed} project{}.",
+                        if pushed == 1 { "" } else { "s" }
+                    ),
+                    _ => format!("Pushed {pushed}; {failed} didn't push."),
+                });
+            }
             return;
         };
         let id = self.batch.rows[i].id;
@@ -262,29 +294,52 @@ impl App {
             });
             return;
         }
+        if let Some(id) = self.batch_rows_ui(ui) {
+            self.select_slot(id);
+            self.open_review();
+        }
+    }
+
+    /// The rows, on the Push all page and in the ready pop-up alike: a tick
+    /// box each, what will happen, the checks, any blocker or extra tick,
+    /// and how its push is going. Returns a project whose "Full review…"
+    /// was clicked.
+    pub(super) fn batch_rows_ui(&mut self, ui: &mut egui::Ui) -> Option<u64> {
         let started = self.batch.rows.iter().any(|r| r.state.is_some());
         let mut review: Option<u64> = None;
         for r in &mut self.batch.rows {
             let active = r.state == Some(RowState::Pushing);
             ui::card_active(ui, active, |ui| {
                 ui.horizontal(|ui| {
+                    // Once pushing starts the tick box has done its job (greyed
+                    // out it looked like an empty square).
                     let can = r.blocker.is_none() && !started;
-                    ui.add_enabled_ui(can, |ui| {
-                        let t = ui::named(ui::tick(ui, &mut r.ticked, ""), &format!("Push {}", r.slug));
-                        // Unticking the row takes back its "yes" too.
-                        if t.changed() && !r.ticked {
-                            r.ack = false;
-                        }
-                    });
+                    if !started {
+                        ui.add_enabled_ui(can, |ui| {
+                            let t = ui::named(
+                                ui::tick(ui, &mut r.ticked, ""),
+                                &format!("Push {}", r.slug),
+                            );
+                            // Unticking the row takes back its "yes" too.
+                            if t.changed() && !r.ticked {
+                                r.ack = false;
+                            }
+                        });
+                    }
                     ui.label(ui::semibold(&r.slug, ui::HEADING));
                     if !r.tag.is_empty() {
                         ui.label(ui::mono(&r.tag).size(ui::SMALL).color(MUTED()));
                     }
                     if !started {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui::named(ui::small_btn(ui, "Review"), &format!("Review {}", r.slug))
-                                .on_hover_text("Open this one's review page (to change its version or details)")
-                                .clicked()
+                            if ui::named(
+                                ui::small_btn(ui, "Full review…"),
+                                &format!("Review {}", r.slug),
+                            )
+                            .on_hover_text(
+                                "Open this one's review page (to change its version or details)",
+                            )
+                            .clicked()
                             {
                                 review = Some(r.id);
                             }
@@ -373,10 +428,7 @@ impl App {
             });
             ui.add_space(8.0);
         }
-        if let Some(id) = review {
-            self.select_slot(id);
-            self.open_review();
-        }
+        review
     }
 
     /// The page's bottom bar: Back, and one button that says how many.

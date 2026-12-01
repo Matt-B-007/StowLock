@@ -255,7 +255,6 @@ impl App {
         self.put_current(s);
         self.tab = Tab::Stage;
         self.scroll_top = true;
-        self.mark_seen(id);
     }
 
     /// Do something for a project whether or not it's the one on screen.
@@ -364,7 +363,6 @@ impl App {
         self.save_watches();
     }
 
-    /// Every project in the list, in the order they were added.
     /// How many projects are in the list (what `slot_views().len()` gives,
     /// without building the list).
     pub(super) fn slot_count(&self) -> usize {
@@ -516,33 +514,60 @@ impl App {
         }
     }
 
-    /// Opened on Stage: a finished project's countdown to leaving the list.
-    pub(super) fn mark_seen(&mut self, id: u64) {
-        self.seen_done.entry(id).or_insert_with(Instant::now);
+    /// How long a finished project stays in the list.
+    pub(super) const LEAVE_AFTER: Duration = Duration::from_secs(60);
+
+    /// Seconds until a finished project leaves the list (None: it isn't
+    /// finished, or you chose to keep it).
+    pub(super) fn leaves_in(&self, id: u64) -> Option<u64> {
+        if self.keep_done.contains(&id) {
+            return None;
+        }
+        self.seen_done
+            .get(&id)
+            .map(|t| Self::LEAVE_AFTER.saturating_sub(t.elapsed()).as_secs())
     }
 
-    /// Finished projects leave the list 10 minutes after you've seen them.
+    /// Finished projects (pushed, and GitHub's build passed or there was none)
+    /// leave the list about a minute after they finish, on screen or not,
+    /// unless you chose to keep one. A failed build stays: it needs you.
     pub(super) fn tidy_slots(&mut self) {
         let views = self.slot_views();
         for v in &views {
-            if v.finished && v.current {
-                self.mark_seen(v.id);
+            if v.finished {
+                self.seen_done.entry(v.id).or_insert_with(Instant::now);
             }
         }
-        let stale: Vec<u64> = views
+        // Forget ones no longer finished (re-staged) or gone.
+        self.seen_done
+            .retain(|id, _| views.iter().any(|v| v.id == *id && v.finished));
+        let mut next: Option<Duration> = None;
+        let mut stale = Vec::new();
+        for v in views
             .iter()
-            .filter(|v| {
-                v.finished
-                    && !v.current
-                    && self
-                        .seen_done
-                        .get(&v.id)
-                        .is_some_and(|t| t.elapsed() >= Duration::from_secs(600))
-            })
-            .map(|v| v.id)
-            .collect();
-        for id in stale {
+            .filter(|v| v.finished && !self.keep_done.contains(&v.id))
+        {
+            let Some(t) = self.seen_done.get(&v.id) else {
+                continue;
+            };
+            let left = Self::LEAVE_AFTER.saturating_sub(t.elapsed());
+            if left.is_zero() {
+                stale.push((v.id, v.slug.clone(), v.current));
+            } else {
+                next = Some(next.map_or(left, |n| n.min(left)));
+            }
+        }
+        // Wake up when the next one is due (the window may be idle).
+        if let Some(n) = next {
+            self.egui_ctx.request_repaint_after(n);
+        }
+        for (id, slug, current) in stale {
             self.remove_slot(id);
+            if current {
+                self.toast(&format!(
+                    "{slug} is done and has left the list. It's in History."
+                ));
+            }
         }
     }
 
