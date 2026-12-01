@@ -47,32 +47,68 @@ pub struct BuildProgress {
     /// How long this project's recent successful builds took (the median).
     pub typical_secs: Option<u64>,
     pub jobs: Vec<JobProgress>,
+    /// Each workflow's usual length, to pass back in next time.
+    pub typicals: Vec<(String, u64)>,
 }
 
 impl BuildProgress {
-    /// Seconds left, roughly: the usual length minus the time so far (never
-    /// below zero). None without a history to go by.
+    fn elapsed(&self, now: i64) -> Option<u64> {
+        Some(now.saturating_sub(self.started?).max(0) as u64)
+    }
+
+    /// Steps finished out of all steps, 0 to 1 (a job not started yet counts
+    /// as one step to go). None before GitHub lists any jobs.
+    pub fn step_fraction(&self) -> Option<f32> {
+        if self.jobs.is_empty() {
+            return None;
+        }
+        let (d, t) = self.jobs.iter().fold((0, 0), |(d, t), j| {
+            if j.status == "completed" {
+                (d + j.steps.max(1), t + j.steps.max(1))
+            } else {
+                (d + j.done, t + j.steps.max(1))
+            }
+        });
+        Some(if t == 0 { 0.0 } else { d as f32 / t as f32 })
+    }
+
+    /// Past the usual length and still going.
+    pub fn overdue(&self, now: i64) -> bool {
+        match (self.elapsed(now), self.typical_secs) {
+            (Some(e), Some(t)) => e >= t && self.step_fraction().is_none_or(|f| f < 0.999),
+            _ => false,
+        }
+    }
+
+    /// Seconds left, roughly: the usual length minus the time so far. Once a
+    /// build runs past its usual length, it goes by the steps GitHub has
+    /// finished instead (rather than saying "any moment" for minutes). 0
+    /// only when every step is done. None without a history to go by.
     pub fn secs_left(&self, now: i64) -> Option<u64> {
-        let (start, typical) = (self.started?, self.typical_secs?);
-        Some(typical.saturating_sub(now.saturating_sub(start).max(0) as u64))
+        let (elapsed, typical) = (self.elapsed(now)?, self.typical_secs?);
+        if elapsed < typical {
+            return Some(typical - elapsed);
+        }
+        let f = self.step_fraction().unwrap_or(0.0);
+        if f >= 0.999 {
+            return Some(0);
+        }
+        // Too early in the steps to say: a minute at a time.
+        if f < 0.05 {
+            return Some(60);
+        }
+        let est = elapsed as f32 * (1.0 - f) / f;
+        Some((est.round() as u64).max(30))
     }
 
     /// How far along, 0 to 1, by time (or by steps without a history).
     pub fn fraction(&self, now: i64) -> f32 {
-        if let (Some(start), Some(typical)) = (self.started, self.typical_secs) {
-            if typical > 0 {
-                return ((now - start).max(0) as f32 / typical as f32).clamp(0.0, 0.99);
+        if let (Some(e), Some(left)) = (self.elapsed(now), self.secs_left(now)) {
+            if e + left > 0 {
+                return (e as f32 / (e + left) as f32).clamp(0.0, 0.99);
             }
         }
-        let (d, t) = self
-            .jobs
-            .iter()
-            .fold((0, 0), |(d, t), j| (d + j.done, t + j.steps.max(1)));
-        if t == 0 {
-            0.0
-        } else {
-            (d as f32 / t as f32).clamp(0.0, 0.99)
-        }
+        self.step_fraction().unwrap_or(0.0).clamp(0.0, 0.99)
     }
 }
 
@@ -268,15 +304,17 @@ pub trait GitHubApi: Send + Sync {
     /// Re-run only the failed jobs of a run (its web address, from Build::Failed).
     fn rerun_failed(&self, owner: &str, slug: &str, run_url: &str) -> Res<()>;
     /// How far GitHub's build of a commit has got: each job's step, and how
-    /// long the same workflows usually take (for the countdown). The usual
-    /// time doesn't change while a build runs: pass it back in as `typical`
-    /// once it's known, and the history isn't fetched again.
+    /// long the same workflows usually take (for the countdown). A
+    /// workflow's usual time doesn't change while a build runs: pass the
+    /// ones already known back in (`known`), and only a workflow that has
+    /// just appeared (a release workflow starting a little later) is looked
+    /// up.
     fn build_progress(
         &self,
         _owner: &str,
         _slug: &str,
         _commit: &str,
-        _typical: Option<u64>,
+        _known: &std::collections::HashMap<String, u64>,
     ) -> Res<BuildProgress> {
         Ok(BuildProgress::default())
     }
@@ -586,7 +624,7 @@ impl GitHubApi for RealGh {
         owner: &str,
         slug: &str,
         commit: &str,
-        known_typical: Option<u64>,
+        known: &std::collections::HashMap<String, u64>,
     ) -> Res<BuildProgress> {
         let repo = format!("{owner}/{slug}");
         let o = gh(&[
@@ -625,11 +663,13 @@ impl GitHubApi for RealGh {
                     p.jobs.extend(parse_jobs(&jobs.stdout));
                 }
             }
-            // How long this workflow usually takes, from its last successful runs.
-            if let Some(name) = r["workflowName"]
-                .as_str()
-                .filter(|_| known_typical.is_none())
-            {
+            // How long this workflow usually takes, from its last successful
+            // runs (looked up once per workflow).
+            if let Some(&t) = r["workflowName"].as_str().and_then(|n| known.get(n)) {
+                typical.push(t);
+                p.typicals
+                    .push((r["workflowName"].as_str().unwrap_or("").into(), t));
+            } else if let Some(name) = r["workflowName"].as_str() {
                 let past = gh(&[
                     "run",
                     "list",
@@ -646,11 +686,12 @@ impl GitHubApi for RealGh {
                 ]);
                 if let Some(t) = past.ok().then(|| typical_secs(&past.stdout)).flatten() {
                     typical.push(t);
+                    p.typicals.push((name.to_string(), t));
                 }
             }
         }
         // Workflows run side by side: the longest one sets the time.
-        p.typical_secs = known_typical.or(typical.into_iter().max());
+        p.typical_secs = typical.into_iter().max();
         Ok(p)
     }
 
@@ -867,7 +908,7 @@ impl GitHubApi for FakeGh {
         _owner: &str,
         _slug: &str,
         _commit: &str,
-        known_typical: Option<u64>,
+        _known: &std::collections::HashMap<String, u64>,
     ) -> Res<BuildProgress> {
         let Ok(t) = std::fs::read_to_string(self.root.join("progress.json")) else {
             return Ok(BuildProgress::default());
@@ -875,8 +916,9 @@ impl GitHubApi for FakeGh {
         let v: serde_json::Value = serde_json::from_str(&t).map_err(|e| e.to_string())?;
         Ok(BuildProgress {
             started: v["started"].as_i64(),
-            typical_secs: known_typical.or(v["typical"].as_u64()),
+            typical_secs: v["typical"].as_u64(),
             jobs: parse_jobs(&v["jobs"].to_string()),
+            typicals: Vec::new(),
         })
     }
 
@@ -923,10 +965,20 @@ mod tests {
             started: Some(start),
             typical_secs: Some(600),
             jobs: j,
+            typicals: Vec::new(),
         };
         assert_eq!(p.secs_left(start + 372), Some(228));
-        assert_eq!(p.secs_left(start + 900), Some(0), "never below zero");
         assert!((p.fraction(start + 300) - 0.5).abs() < 0.01);
+        // Past the usual 10 minutes with 1 of 3 steps done: it goes by the
+        // steps (15 min so far, so about 30 more), not "any moment".
+        assert!(p.overdue(start + 900));
+        assert_eq!(p.secs_left(start + 900), Some(1800));
+        assert!(p.fraction(start + 900) < 0.4);
+        // Every step done: any moment now.
+        let mut all = p.clone();
+        all.jobs[0].status = "completed".into();
+        assert_eq!(all.secs_left(start + 900), Some(0));
+        assert!(!all.overdue(start + 900));
         let no_history = BuildProgress {
             typical_secs: None,
             ..p

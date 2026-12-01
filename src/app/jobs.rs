@@ -845,8 +845,8 @@ impl App {
         std::thread::spawn(move || {
             let start = std::time::Instant::now();
             std::thread::sleep(std::time::Duration::from_secs(first));
-            // How long these workflows usually take: fetched once per build.
-            let mut typical: Option<u64> = None;
+            // How long each workflow usually takes: looked up once each.
+            let mut known: std::collections::HashMap<String, u64> = Default::default();
             loop {
                 let r = gh.build_status(&owner, &slug, &commit);
                 let done = match &r {
@@ -857,8 +857,8 @@ impl App {
                     Err(_) => start.elapsed().as_secs() > 300,
                 };
                 if matches!(r, Ok(crate::github::Build::Running { .. })) {
-                    if let Ok(p) = gh.build_progress(&owner, &slug, &commit, typical) {
-                        typical = typical.or(p.typical_secs);
+                    if let Ok(p) = gh.build_progress(&owner, &slug, &commit, &known) {
+                        known.extend(p.typicals.iter().cloned());
                         Self::send(
                             &tx,
                             &ctx,

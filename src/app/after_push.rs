@@ -109,8 +109,10 @@ impl App {
                     ui::section_title(ui, &title);
                     ui.horizontal(|ui| {
                         let left = progress.secs_left(now);
+                        let overdue = progress.overdue(now);
                         let (big, small) = match left {
                             Some(0) => ("soon".to_string(), "any moment".to_string()),
+                            Some(s) if overdue => (clock(s), "left, maybe".to_string()),
                             Some(s) => (clock(s), "left, about".to_string()),
                             None => (
                                 format!("{}%", (progress.fraction(now) * 100.0) as u32),
@@ -137,7 +139,12 @@ impl App {
                                 .started
                                 .map(|t| format!("Started {} min ago. ", ((now - t).max(0)) / 60))
                                 .unwrap_or_default();
+                            let steps = progress
+                                .step_fraction()
+                                .map(|f| format!(" ({}% of the steps are done)", (f * 100.0) as u32))
+                                .unwrap_or_default();
                             let basis = match progress.typical_secs {
+                                Some(t) if overdue => format!("This build is taking longer than this project's usual {} min, so the time left now goes by the steps GitHub has finished{steps}. Some steps take longer than others, so it's a rough guess.", (t + 30) / 60),
                                 Some(t) => format!("This project's recent builds took about {} min, so this is a good guess, not a promise: GitHub sometimes queues a build first.", (t + 30) / 60),
                                 None => "There's no earlier build to go by yet, so this shows the steps instead of a time.".to_string(),
                             };

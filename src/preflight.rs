@@ -561,6 +561,44 @@ const SESSION_VARS: &[&str] = &[
 /// Variables to set, and variables to leave out.
 type EnvChanges = (Vec<(String, String)>, Vec<String>);
 
+/// A short name for something long (8 hex digits).
+fn short_id(s: &str) -> String {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in s.bytes() {
+        h ^= u32::from(b);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    format!("{h:08x}")
+}
+
+/// A job's runtime folder with a short path: (where it is, the path the
+/// job sees). In the sandbox, /tmp is the project's own sandbox folder, so
+/// the job sees "/tmp/stowlock-run/<id>". Without it, it's
+/// "/tmp/stowlock-run-<you>/<id>", in a folder only you can open.
+fn runtime_dir(env: &TestEnv, job: &str) -> Option<(PathBuf, PathBuf)> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let cache = env.build_cache.as_ref();
+    let id = short_id(&format!(
+        "{}/{job}",
+        cache.map(|c| c.display().to_string()).unwrap_or_default()
+    ));
+    if sandboxed(env) {
+        let real = cache?.join("stowlock-tmp").join("stowlock-run").join(&id);
+        return Some((real, PathBuf::from("/tmp/stowlock-run").join(id)));
+    }
+    let me = std::fs::metadata(crate::util::home_dir()).ok()?.uid();
+    let base = std::env::temp_dir().join(format!("stowlock-run-{me}"));
+    let _ = std::fs::create_dir(&base);
+    // Only a folder that's ours and closed to everyone else.
+    let m = std::fs::symlink_metadata(&base).ok()?;
+    if !m.is_dir() || m.uid() != me {
+        return None;
+    }
+    std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700)).ok()?;
+    let real = base.join(id);
+    Some((real.clone(), real))
+}
+
 fn clean_home(dir: &Path, env: &TestEnv, job: &str) -> Option<EnvChanges> {
     let real = std::env::var("HOME").ok().filter(|h| !h.is_empty())?;
     // Each job its own fresh home, like GitHub's separate machines.
@@ -569,15 +607,24 @@ fn clean_home(dir: &Path, env: &TestEnv, job: &str) -> Option<EnvChanges> {
         None => python_env_dir(dir, env, job).with_extension("home"),
     };
     let _ = std::fs::remove_dir_all(&home);
-    let runtime = home.join(".run");
     for d in [".config", ".local/share", ".local/state", ".cache"] {
         std::fs::create_dir_all(home.join(d)).ok()?;
     }
+    // The runtime folder (where PipeWire, D-Bus and the like put their
+    // sockets) has a short path, like GitHub's /run/user/1001: a socket's
+    // path can't be longer than 108 bytes, and one under the build cache
+    // could be ("pa_context_connect() failed: Connection refused").
+    let (runtime, runtime_seen) = runtime_dir(env, job).unwrap_or_else(|| {
+        let r = home.join(".run");
+        (r.clone(), r)
+    });
+    let _ = std::fs::remove_dir_all(&runtime);
     std::fs::create_dir_all(&runtime).ok()?;
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700));
     }
+    let runtime = runtime_seen;
     let h = |p: &str| home.join(p).display().to_string();
     let keep = |var: &str, default: String| std::env::var(var).unwrap_or(default);
     let set = vec![
@@ -709,6 +756,27 @@ fn pacman_line(output: &str) -> Option<String> {
 
 /// The tool a "not installed" message names, and the project's own advice
 /// for installing it ("Install it with: …"), if it gives one.
+/// Did the step stop because something isn't installed? Only a "not
+/// installed" line among the last lines before it ended counts, and never a
+/// heading: a project printing "== Tests (the Rust engine is not installed)"
+/// at the start of its tests isn't saying it stopped for a missing tool.
+fn stopped_for_missing_tool(output: &str) -> bool {
+    let text = crate::util::strip_ansi(output);
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let heading = |l: &str| {
+        ["==", "##", "--", "**", ">>"]
+            .iter()
+            .any(|h| l.starts_with(h))
+    };
+    lines[lines.len().saturating_sub(15)..]
+        .iter()
+        .any(|l| !heading(l) && crate::logbook::is_missing_line(l))
+}
+
 fn named_missing_tool(output: &str) -> (Option<String>, Option<String>) {
     let mut tool = missing_command(output);
     let mut hint = None;
@@ -1143,7 +1211,7 @@ fn run_plan(dir: &Path, plan: &crate::workflows::Plan, env: &TestEnv) -> TestRes
             .iter()
             .rev()
             .find(|sk| sk.job == step.job && sk.is_install() && sk.before <= i);
-        let missing_evidence = out.lines().any(crate::logbook::is_missing_line);
+        let missing_evidence = stopped_for_missing_tool(&out);
         // House Standard: a check script exits 3 when only tools are missing.
         let tools_missing_exit =
             o.code == Some(3) && (step.run.contains("check.sh") || missing_evidence);
@@ -1307,17 +1375,26 @@ fn run_plan(dir: &Path, plan: &crate::workflows::Plan, env: &TestEnv) -> TestRes
         let each: Vec<String> = job_order
             .iter()
             .map(|j| {
+                let cant = done
+                    .iter()
+                    .filter(|d| d.starts_with(&format!("Can't run here: [{j}]")))
+                    .count();
                 let state = if failed_jobs.iter().any(|f| f == j) {
-                    "failed"
+                    "failed".to_string()
                 } else if done
                     .iter()
                     .any(|d| d.starts_with(&format!("Passed: [{j}]")))
                 {
-                    "passed"
+                    // A step that couldn't run here never counts as passing.
+                    match cant {
+                        0 => "passed".to_string(),
+                        1 => "passed, 1 step couldn't run here".to_string(),
+                        n => format!("passed, {n} steps couldn't run here"),
+                    }
                 } else if !env.only_jobs.is_empty() && !env.only_jobs.iter().any(|o| o == j) {
-                    "not re-checked"
+                    "not re-checked".to_string()
                 } else {
-                    "couldn't run here"
+                    "couldn't run here".to_string()
                 };
                 format!("{j} {state}")
             })
@@ -1333,11 +1410,17 @@ fn run_plan(dir: &Path, plan: &crate::workflows::Plan, env: &TestEnv) -> TestRes
     };
     if let Some(first) = failures.first() {
         let blocks: Vec<String> = failures.iter().map(|f| f.block.clone()).collect();
+        // Steps that couldn't run here are said even when another failed.
+        let cant_note = match cant_run.len() {
+            0 => String::new(),
+            1 => " · 1 step couldn't run here".to_string(),
+            n => format!(" · {n} steps couldn't run here"),
+        };
         return finish(
             &done,
             TestStatus::Failed,
             format!(
-                "GitHub step \"{}\" {} · {}{}{}{jobs_line}",
+                "GitHub step \"{}\" {} · {}{}{}{cant_note}{jobs_line}",
                 first.step,
                 first.what,
                 ran_of(ran),
@@ -2284,6 +2367,33 @@ mod tests {
             "{:?}",
             r.hint
         );
+    }
+
+    #[test]
+    fn a_heading_that_says_not_installed_doesnt_hide_a_failure() {
+        // From a beta.8 report: the project's test script prints which engine
+        // it tests ("the Rust engine is not installed"), then fails. That was
+        // filed as "can't run here", and the job showed as passed.
+        let d = tempfile::tempdir().unwrap();
+        let wf = d.path().join(".github/workflows");
+        std::fs::create_dir_all(&wf).unwrap();
+        std::fs::write(
+            wf.join("ci.yml"),
+            "on: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Run the tests\n        run: |\n          echo '== Tests (Python engine; the Rust engine is not installed for python3)'\n          echo 'Qt libraries check: libQt6Widgets.so.6 is too old'\n          exit 1\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Lint\n        run: echo fine\n",
+        )
+        .unwrap();
+        let log = Logger::new(None);
+        let r = run_tests(d.path(), Stack::Python, &env(&log));
+        assert_eq!(r.status, TestStatus::Failed, "{}", r.summary);
+        assert!(r.summary.contains("test failed"), "{}", r.summary);
+        assert!(!r.summary.contains("test passed"), "{}", r.summary);
+        // A tool that's really missing, at the end, still can't run here.
+        assert!(stopped_for_missing_tool(
+            "test result: ok. 3 passed\nCheck failed: shellcheck isn't installed."
+        ));
+        assert!(!stopped_for_missing_tool(
+            "== Tests (the Rust engine is not installed)\nsomething broke"
+        ));
     }
 
     #[test]

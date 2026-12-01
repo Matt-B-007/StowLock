@@ -4,6 +4,18 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.4.0-beta.9] - 2026-11-30
+
+The release candidate again: two fixes from a beta.8 report, and a better time estimate for GitHub's build.
+
+### Fixed
+- **A failed step could be shown as passed.** If a project's own output said something "is not installed" (for example a heading like "== Tests (the Rust engine is not installed)"), StowLock took that to mean a tool was missing on this computer, filed the step as "can't run here", and showed the job as passed. Now that only counts when it's what the step stopped on, near the end of its output, and never from a heading. A step that couldn't run here is never counted as passing: the jobs line says "test passed, 1 step couldn't run here", and the summary lists steps that couldn't run even when another one failed.
+- **Checks that start their own PipeWire (or anything with a socket) failed with "Connection refused".** Each job's runtime folder sat deep inside the build cache, and a socket's path can't be longer than 108 bytes, so with a long project or user name the socket couldn't be made. The runtime folder now has a short path, like GitHub's: /tmp/stowlock-run/… in the sandbox, and a private /tmp/stowlock-run-<you>/… without it.
+
+### Changed
+- **GitHub build countdown when a build runs long.** Before, once a build passed this project's usual time, the countdown said "soon · any moment" until it finished, however long that took. Now it goes by the steps GitHub has finished, says "left, maybe", and explains that the build is taking longer than usual. "Any moment" only shows once every step is done.
+- A workflow that starts a little after the others (often the release workflow on a tag) now counts toward the usual time too. Before, only the workflows seen first did.
+
 ## [0.4.0-beta.8] - 2026-11-30
 
 The release candidate again: fixes from using beta.6 and beta.7, and times that read the way you'd say them.
