@@ -26,6 +26,19 @@ impl Output {
     pub fn ok(&self) -> bool {
         self.code == Some(0) && !self.timed_out && !self.cancelled
     }
+    /// How it ended, in words: "exit 0", "exit 101", "timed out", "stopped".
+    pub fn ending(&self) -> String {
+        if self.timed_out {
+            "timed out".into()
+        } else if self.cancelled {
+            "stopped".into()
+        } else {
+            match self.code {
+                Some(c) => format!("exit {c}"),
+                None => "ended by a signal".into(),
+            }
+        }
+    }
     /// The command as a person would type it (for logs).
     pub fn command_line(&self) -> String {
         let mut s = self.program.clone();

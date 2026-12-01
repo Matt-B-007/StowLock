@@ -772,18 +772,22 @@ fn count_hidden(text: &str) -> usize {
     RE.find_iter(text).count()
 }
 
-/// "2026-11-23-111459" -> "Nov 23, 11:14".
+/// "2026-11-23-111459" -> "Nov 23, 11:14 AM".
 fn nice_stamp(stamp: &str) -> String {
+    use chrono::TimeZone;
     chrono::NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d-%H%M%S")
-        .map(|t| t.format("%b %-d, %H:%M").to_string())
-        .unwrap_or_else(|_| stamp.to_string())
+        .ok()
+        .and_then(|t| chrono::Local.from_local_datetime(&t).single())
+        .map(|t| crate::clock::when(&t))
+        .unwrap_or_else(|| stamp.to_string())
 }
 
 /// Report sections the user can leave out.
-const REPORT_SECTIONS: [&str; 6] = [
+const REPORT_SECTIONS: [&str; 7] = [
     "Current project",
     "Other active projects",
     "Recent runs",
+    "GitHub build",
     "Health",
     "Warnings and errors",
     "Latest log lines",
@@ -976,6 +980,7 @@ impl eframe::App for App {
                     }),
             )
             .show(root, |ui| {
+                crate::clock::set_24h(self.config.clock_24h);
                 // A faint dot grid behind empty areas (House Standard v1.3).
                 if !self.config.plain_look {
                     ui::dot_grid(ui.painter(), ui.max_rect());

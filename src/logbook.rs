@@ -191,17 +191,23 @@ pub(crate) fn mark_important(lines: &[&str]) -> Vec<bool> {
 /// before a verdict), at most `max`, newest kept. GitHub's log lines start
 /// with "job\tstep\ttime": only the message is kept.
 pub fn key_lines(log: &str, max: usize) -> Vec<String> {
-    let msgs: Vec<&str> = log
+    let owned: Vec<String> = log
         .lines()
         .map(|l| {
             let m = l.rsplit('\t').next().unwrap_or(l);
             // "2026-11-27T12:00:00.1234567Z message"
-            match m.split_once(' ') {
+            let m = match m.split_once(' ') {
                 Some((t, rest)) if t.len() > 20 && t.ends_with('Z') && t.contains('T') => rest,
                 _ => m,
-            }
+            };
+            // GitHub's own markers: "##[error]Process completed…".
+            m.strip_prefix("##[error]")
+                .or_else(|| m.strip_prefix("##[warning]"))
+                .unwrap_or(m)
+                .to_string()
         })
         .collect();
+    let msgs: Vec<&str> = owned.iter().map(String::as_str).collect();
     let keep = mark_important(&msgs);
     let picked: Vec<String> = msgs
         .iter()
@@ -290,6 +296,27 @@ pub struct Logger {
 }
 
 const MAX_ENTRIES: usize = 3000;
+/// Runs kept for each project.
+const RUNS_EACH: usize = 3;
+
+/// Add a run, then drop that project's oldest beyond `RUNS_EACH`.
+fn push_run(runs: &mut VecDeque<Run>, project: String, label: &str) {
+    runs.push_back(Run {
+        project: project.clone(),
+        label: label.to_string(),
+        started: chrono::Local::now().format("%H:%M").to_string(),
+        steps: Vec::new(),
+    });
+    while runs.iter().filter(|r| r.project == project).count() > RUNS_EACH {
+        if let Some(i) = runs.iter().position(|r| r.project == project) {
+            runs.remove(i);
+        }
+    }
+    // Every project's runs together stay bounded too.
+    while runs.len() > RUNS_EACH * 12 {
+        runs.pop_front();
+    }
+}
 const MAX_FILE: u64 = 1024 * 1024;
 
 impl Logger {
@@ -377,10 +404,10 @@ impl Logger {
             lvl,
             stage,
             &format!(
-                "$ {}  (exit {:?}, {} ms)",
+                "$ {}  ({}, {})",
                 out.command_line(),
-                out.code,
-                out.duration.as_millis()
+                out.ending(),
+                crate::clock::took(out.duration.as_millis())
             ),
         );
         let text = crate::util::strip_ansi(&out.combined());
@@ -446,30 +473,23 @@ impl Logger {
 
     // ----- step timeline of the latest run -----
 
-    /// Start a new run (the last 3 are kept for bug reports).
+    /// Start a new run (the last 3 of each project are kept for bug reports).
     pub fn begin_run(&self, label: &str) {
-        let mut g = self.inner.lock().unwrap();
-        // A run that never got a step (e.g. a stage that was replaced by a
-        // push straight away) is reused instead of leaving an empty entry.
         let me = self.project();
-        if let Some(last) = g.runs.back_mut() {
+        let mut g = self.inner.lock().unwrap();
+        // This project's run that never got a step (e.g. a stage that was
+        // replaced by a push straight away) is reused instead of leaving an
+        // empty entry. Another project's empty run is left alone: with
+        // several zips loaded at once each one gets its own.
+        if let Some(last) = g.runs.iter_mut().rev().find(|r| r.project == me) {
             if last.steps.is_empty() {
-                last.project = me;
                 last.label = label.to_string();
                 last.started = chrono::Local::now().format("%H:%M").to_string();
                 g.failing_command = None;
                 return;
             }
         }
-        g.runs.push_back(Run {
-            project: self.project(),
-            label: label.to_string(),
-            started: chrono::Local::now().format("%H:%M").to_string(),
-            steps: Vec::new(),
-        });
-        while g.runs.len() > 3 {
-            g.runs.pop_front();
-        }
+        push_run(&mut g.runs, me, label);
         g.failing_command = None;
     }
 
@@ -488,22 +508,21 @@ impl Logger {
     }
 
     pub fn step(&self, name: &str, status: StepStatus, millis: u128, detail: &str) {
-        let mut g = self.inner.lock().unwrap();
-        if g.runs.is_empty() {
-            g.runs.push_back(Run {
-                project: self.project(),
-                label: "Run".into(),
-                started: chrono::Local::now().format("%H:%M").to_string(),
-                steps: Vec::new(),
-            });
-        }
-        // This project's latest run (another project's may have started since).
         let me = self.project();
-        let i = g
+        let mut g = self.inner.lock().unwrap();
+        // This project's latest run (another project's may have started
+        // since). A project without one gets its own, never another's.
+        let i = match g
             .runs
             .iter()
             .rposition(|r| r.project == me || me.is_empty())
-            .unwrap_or(g.runs.len() - 1);
+        {
+            Some(i) => i,
+            None => {
+                push_run(&mut g.runs, me, "Run");
+                g.runs.len() - 1
+            }
+        };
         let run = &mut g.runs[i];
         if let Some(s) = run.steps.iter_mut().find(|s| s.name == name) {
             s.status = status;
@@ -519,18 +538,21 @@ impl Logger {
         }
     }
 
-    /// Steps of the current run.
+    /// Steps of this project's current run.
     pub fn steps(&self) -> Vec<Step> {
+        let me = self.project();
         self.inner
             .lock()
             .unwrap()
             .runs
-            .back()
+            .iter()
+            .rev()
+            .find(|r| r.project == me || me.is_empty())
             .map(|r| r.steps.clone())
             .unwrap_or_default()
     }
 
-    /// The last (up to 3) runs, oldest first.
+    /// The last runs (up to 3 per project), oldest first.
     pub fn runs(&self) -> Vec<Run> {
         self.inner.lock().unwrap().runs.iter().cloned().collect()
     }
@@ -592,6 +614,7 @@ mod tests {
         assert!(k.iter().any(|l| l.starts_with("error[E0425]")), "{k:?}");
         assert!(!k.iter().any(|l| l.contains("Compiling")), "{k:?}");
         assert!(!k.iter().any(|l| l.contains("2026-11-27T")), "{k:?}");
+        assert!(!k.iter().any(|l| l.contains("##[")), "{k:?}");
     }
 
     #[test]
@@ -657,7 +680,7 @@ mod tests {
             l.step("Stage", StepStatus::Passed, 1, "");
         }
         let runs = l.runs();
-        assert_eq!(runs.len(), 3, "last 3 runs kept");
+        assert_eq!(runs.len(), 3, "last 3 runs of a project kept");
         assert_eq!(runs[2].label, "run 3");
         // A run that never got a step is reused, not left empty.
         l.begin_run("Stage x");
@@ -666,6 +689,43 @@ mod tests {
         assert_eq!(runs.len(), 3);
         assert_eq!(runs[2].label, "Push x");
         assert_eq!(runs[1].label, "run 3");
+    }
+
+    #[test]
+    fn each_project_keeps_its_own_runs() {
+        // Five zips loaded at once: each starts a run before any has a step.
+        let l = Logger::new(None);
+        let names = ["one", "two", "three", "four", "five"];
+        for n in names {
+            l.for_project(n).begin_run(&format!("Stage {n}"));
+        }
+        for n in names.iter().rev() {
+            let p = l.for_project(n);
+            p.set_run_label(&format!("Push {n} v1"));
+            p.step("Commit & push", StepStatus::Passed, 5, n);
+        }
+        let runs = l.runs();
+        assert_eq!(runs.len(), 5, "one run each");
+        for n in names {
+            let mine = l.runs_for(Some(n));
+            assert_eq!(mine.len(), 1, "{n}");
+            assert_eq!(mine[0].label, format!("Push {n} v1"));
+            assert_eq!(mine[0].steps[0].detail, n);
+            assert_eq!(l.for_project(n).steps()[0].detail, n);
+        }
+        // A project with no run yet gets its own, not another's.
+        l.for_project("six")
+            .step("Stage", StepStatus::Passed, 1, "six");
+        assert_eq!(l.runs_for(Some("six"))[0].steps[0].detail, "six");
+        assert_eq!(l.runs_for(Some("five"))[0].steps.len(), 1);
+        // Three per project, so a busy project can't push another's out.
+        for i in 0..5 {
+            let p = l.for_project("busy");
+            p.begin_run(&format!("busy {i}"));
+            p.step("Stage", StepStatus::Passed, 1, "");
+        }
+        assert_eq!(l.runs_for(Some("busy")).len(), 3);
+        assert_eq!(l.runs_for(Some("one")).len(), 1);
     }
 
     #[test]

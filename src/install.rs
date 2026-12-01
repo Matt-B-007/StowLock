@@ -94,11 +94,7 @@ pub fn other_downloads(exe: &Path) -> Vec<(String, String)> {
             let when = e
                 .metadata()
                 .and_then(|m| m.modified())
-                .map(|t| {
-                    chrono::DateTime::<chrono::Local>::from(t)
-                        .format("%b %-d, %H:%M")
-                        .to_string()
-                })
+                .map(|t| crate::clock::when(&chrono::DateTime::<chrono::Local>::from(t)))
                 .unwrap_or_default();
             Some((name, when))
         })

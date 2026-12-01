@@ -125,7 +125,7 @@ impl App {
                                     let at = chrono::Local::now()
                                         + chrono::Duration::seconds(s as i64);
                                     ui.label(ui::semibold(
-                                        format!("Ready around {}", at.format("%H:%M")),
+                                        format!("Ready around {}", crate::clock::hm(&at)),
                                         ui::HEADING,
                                     ));
                                 }

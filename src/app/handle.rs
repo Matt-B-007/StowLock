@@ -175,9 +175,26 @@ impl App {
                             Some(t) => format!("{}/{} {t}", w.owner, w.slug),
                             None => format!("{}/{}", w.owner, w.slug),
                         };
+                        let log = self.log.for_project(&w.slug);
+                        match &b {
+                            crate::github::Build::Failed {
+                                step, log: tail, ..
+                            } => {
+                                log.warn(
+                                    "build",
+                                    &format!("GitHub's build failed: {what} at {step}"),
+                                );
+                                for l in crate::logbook::key_lines(tail, 20) {
+                                    log.warn("build", &format!("  {l}"));
+                                }
+                            }
+                            crate::github::Build::Passed { .. } => {
+                                log.info("build", &format!("GitHub's build passed: {what}"))
+                            }
+                            _ => {}
+                        }
                         w.status = Some(b);
                         let note = if failed {
-                            self.log.warn("build", "GitHub's build failed");
                             Some((
                                 "GitHub's build failed",
                                 format!("{what}: open StowLock to see where, or re-run it."),
@@ -357,7 +374,7 @@ impl App {
             Msg::UpdateChecked(r) => match r {
                 Ok(c) => {
                     HealthState::record(&self.paths, "Self-update", true, "");
-                    let when = chrono::Local::now().format("%H:%M");
+                    let when = crate::clock::hm(&chrono::Local::now());
                     let newest = c.newest_tag.clone().unwrap_or_else(|| "none yet".into());
                     let how = if c.via_sign_in {
                         " (through your GitHub sign-in)"

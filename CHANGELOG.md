@@ -4,6 +4,27 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.4.0-beta.8] - 2026-11-30
+
+The release candidate again: fixes from using beta.6 and beta.7, and times that read the way you'd say them.
+
+### Fixed
+- **With several projects loaded, each push is recorded under its own name.** Loading five zips at once could file one project's steps under another's run in bug reports, because they all shared the first empty run. Each project now gets its own run, and the last 3 runs of each project are kept (before, 3 in total).
+- **A failed GitHub build says where and why in the log.** The log line now names the project, version and the step that failed ("GitHub's build failed: me/app v1.2.0 at Tests (Arch) (cargo test)"), followed by the key lines of that step's log. Bug reports have a new **GitHub build** section for the current project, which you can leave out like the others.
+
+### Changed
+- **12-hour clock.** Times on screen read "7:42 PM": Ready around, Last checked, when a zip was saved, History, saved reports, Health and About. Turn on **Settings › Appearance › 24-hour clock** for "19:42". Logs and bug reports keep 24-hour times with seconds, so they sort and can't be mixed up.
+- **Lengths of time read naturally**: "1 min 43 s" and "1.8 s" instead of "102601 ms", in the log and in bug reports.
+- **Commands in the log end with "exit 0"**, "timed out" or "stopped", instead of "exit Some(0)".
+- **History groups pushes under "Today", "Yesterday" or "Monday, Nov 23"** instead of "2026-11-23", with the times lined up.
+
+### Tidied
+- The projects list on Stage and the Projects page show the last push as "today 7:59 PM" (it read "2026-11-30 19:59").
+- GitHub's "##[error]" markers are left off the lines quoted from a failed build's log.
+- "0 possible secret(s)" reads "No secrets found" (or "1 possible secret", "3 possible secrets").
+- The check summary no longer says Passed twice, and reads "Ran 2 of 5 GitHub steps here · "Tests (Arch)" runs only on GitHub · 3 steps only for GitHub's machine · 213 tests passed".
+- A project whose check script runs the same tests twice shows "213 tests passed (run twice)" instead of counting every test twice.
+
 ## [0.4.0-beta.7] - 2026-11-30
 
 The release candidate again, with two changes from using beta.6.

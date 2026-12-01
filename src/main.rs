@@ -19,6 +19,7 @@ mod archive;
 mod attempts;
 mod auth;
 mod cleanup;
+mod clock;
 mod config;
 mod detect;
 mod errors;

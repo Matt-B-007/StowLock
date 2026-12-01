@@ -671,12 +671,14 @@ pub fn run_checks_of(
             preflight::TestStatus::Skipped => StepStatus::Skipped,
             _ => StepStatus::Failed,
         };
-        ctx.log.step(
-            "Pre-flight tests",
-            status,
-            t.elapsed().as_millis(),
-            &r.summary,
-        );
+        // The Result column already says Passed or Skipped.
+        let detail = r
+            .summary
+            .strip_prefix("Passed: ")
+            .or_else(|| r.summary.strip_prefix("Skipped: "))
+            .unwrap_or(&r.summary);
+        ctx.log
+            .step("Pre-flight tests", status, t.elapsed().as_millis(), detail);
         r
     } else {
         TestResult {
@@ -703,7 +705,11 @@ pub fn run_checks_of(
             StepStatus::Failed
         },
         t.elapsed().as_millis(),
-        &format!("{} possible secret(s)", unresolved.len()),
+        &match unresolved.len() {
+            0 => "No secrets found".to_string(),
+            1 => "1 possible secret".to_string(),
+            n => format!("{n} possible secrets"),
+        },
     );
     for h in &unresolved {
         ctx.log.warn(
@@ -750,7 +756,10 @@ pub fn push_blockers(
                 v.push("Only some jobs were re-checked: run the full check before pushing".into());
             }
             if !c.secrets.is_empty() && (config.block_on_secrets || public) {
-                v.push(format!("{} possible secret(s) found", c.secrets.len()));
+                v.push(match c.secrets.len() {
+                    1 => "1 possible secret found".to_string(),
+                    n => format!("{n} possible secrets found"),
+                });
             }
         }
     }
@@ -1158,9 +1167,7 @@ pub fn scan_projects(paths: &AppPaths, config: &Config) -> Vec<ProjectInfo> {
         out.push(ProjectInfo {
             stack: detect::detect_stack(&dir),
             remote: if is_repo { git::remote_url(&dir) } else { None },
-            last_push: history
-                .last_for(&name)
-                .map(|r| format!("{} {}", r.date(), r.time())),
+            last_push: history.last_for(&name).map(|r| r.pushed_at.clone()),
             archives: archive::count_archives(&archive_root, &name),
             slug: name,
             dir,

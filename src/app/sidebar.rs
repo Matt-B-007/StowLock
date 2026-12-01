@@ -198,7 +198,7 @@ impl App {
                     if ui.cursor().top() > ui.min_rect().top() + 30.0 {
                         ui.add_space(6.0);
                     }
-                    ui::section_title(ui, &last_date);
+                    ui::section_title(ui, &crate::clock::day(&last_date));
                 }
                 self.today_row(ui, r);
             }
@@ -367,6 +367,12 @@ impl App {
                 &mut self.config.plain_look,
                 "Plain look",
                 "No dot pattern behind the screens.",
+            );
+            ui::setting_switch(
+                ui,
+                &mut self.config.clock_24h,
+                "24-hour clock",
+                "Show times as 19:42 instead of 7:42 PM. Logs and bug reports always use 24-hour times.",
             );
             // Only matters on a Wayland desktop that has XWayland as well.
             let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some()

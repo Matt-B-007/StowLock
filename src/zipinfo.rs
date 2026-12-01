@@ -85,16 +85,11 @@ pub fn problem(path: &Path) -> Option<String> {
 }
 
 impl ZipInfo {
-    /// "870 KB · saved today 10:59" (or "saved 26 Nov 18:38").
+    /// "870 KB · saved today 10:59 AM" (or "saved Nov 26, 6:38 PM").
     pub fn describe(&self) -> String {
         let when = self.modified.map(|t| {
             let t: chrono::DateTime<chrono::Local> = t.into();
-            let today = chrono::Local::now().date_naive();
-            if t.date_naive() == today {
-                format!("saved today {}", t.format("%H:%M"))
-            } else {
-                format!("saved {}", t.format("%-d %b %H:%M"))
-            }
+            format!("saved {}", crate::clock::when(&t))
         });
         match when {
             Some(w) => format!("{} · {w}", util::human_size(self.size)),

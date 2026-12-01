@@ -190,7 +190,7 @@ impl App {
                         ui.label(ui::muted(format!("Latest tag {t}")));
                     }
                     if let Some(lp) = &p.last_push {
-                        ui.label(ui::muted(format!("· Last push {lp}")));
+                        ui.label(ui::muted(format!("· Last push {}", crate::clock::iso(lp))));
                     }
                     ui.label(ui::muted(format!(
                         "· {} archived zip{}",
@@ -398,7 +398,10 @@ impl App {
 
     pub(super) fn today_row(&mut self, ui: &mut egui::Ui, r: &PushRecord) {
         ui.horizontal_wrapped(|ui| {
-            ui.label(ui::mono(r.time()).color(MUTED()));
+            // Padded so the names line up ("7:59 PM" and "10:05 AM").
+            let t = r.time();
+            let w = if t.ends_with('M') { 8 } else { 5 };
+            ui.label(ui::mono(format!("{t:>w$}")).color(MUTED()));
             if ui
                 .link(RichText::new(&r.slug).monospace().color(ACCENT()))
                 .clicked()

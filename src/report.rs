@@ -402,6 +402,8 @@ pub struct ReportInput {
     pub panic: Option<String>,
     /// The other projects in the list and where each is (when included).
     pub others: Vec<String>,
+    /// The current project's GitHub build: a heading line, then details.
+    pub build: Vec<String>,
 }
 
 /// Split "HH:MM:SS LEVEL [stage]   text" into its prefix and text.
@@ -737,10 +739,10 @@ pub fn build_report(input: &ReportInput, rc: &RedactContext) -> String {
             for st in &r.steps {
                 let detail = st.detail.lines().next().unwrap_or("").replace('|', "/");
                 s.push_str(&format!(
-                    "| {} | {} | {} ms | {} |\n",
+                    "| {} | {} | {} | {} |\n",
                     st.name,
                     status_word(st.status),
-                    st.millis,
+                    crate::clock::took(st.millis),
                     detail
                 ));
             }
@@ -756,6 +758,17 @@ pub fn build_report(input: &ReportInput, rc: &RedactContext) -> String {
             "\n**{label}:** `{cmd}` (exit code {})\n",
             code.map(|c| c.to_string()).unwrap_or_else(|| "none".into())
         ));
+    }
+    if let Some((head, rest)) = input.build.split_first() {
+        s.push_str(&format!("\n## GitHub build\n\n{head}\n"));
+        if !rest.is_empty() {
+            s.push_str("\n```text\n");
+            for l in rest {
+                s.push_str(l);
+                s.push('\n');
+            }
+            s.push_str("```\n");
+        }
     }
     if !input.health.is_empty() {
         s.push_str("\n## Health\n\n");
@@ -851,7 +864,11 @@ pub fn build_report(input: &ReportInput, rc: &RedactContext) -> String {
             .as_ref()
             .filter(|(_, c)| !couldnt_run(*c))
         {
-            s.push_str(&format!("Failing command: {cmd} (exit {:?})\n", code));
+            s.push_str(&format!(
+                "Failing command: {cmd} ({})\n",
+                code.map(|c| format!("exit {c}"))
+                    .unwrap_or_else(|| "no exit code".into())
+            ));
         }
         s.push_str("Find the cause in the StowLock source, fix it without changing behaviour elsewhere, and add a regression test.\n```\n");
     }
@@ -1086,6 +1103,21 @@ mod tests {
         .collect()
     }
 
+    #[test]
+    fn a_failed_github_build_is_in_the_report() {
+        let mut i = input_with(vec![], "");
+        i.build = vec![
+            "**Failed:** me/app v1.0.0 at Tests (Arch) (cargo test).".into(),
+            "error[E0425]: cannot find value `x`".into(),
+        ];
+        let text = build_report(&i, &rc());
+        assert!(text.contains("## GitHub build"), "{text}");
+        assert!(text.contains("at Tests (Arch) (cargo test)"), "{text}");
+        assert!(text.contains("error[E0425]"), "{text}");
+        let none = build_report(&input_with(vec![], ""), &rc());
+        assert!(!none.contains("## GitHub build"));
+    }
+
     fn input_with(lines: Vec<String>, note: &str) -> ReportInput {
         ReportInput {
             title: "t".into(),
@@ -1106,6 +1138,7 @@ mod tests {
             log_lines: lines,
             panic: None,
             others: vec![],
+            build: vec![],
         }
     }
 

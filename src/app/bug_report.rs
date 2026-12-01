@@ -256,6 +256,14 @@ impl App {
             },
             panic: None,
             others,
+            build: if self.excluded("GitHub build") {
+                vec![]
+            } else {
+                self.build
+                    .as_ref()
+                    .map(BuildWatch::report_lines)
+                    .unwrap_or_default()
+            },
         };
         let text = report::build_report(&input, &self.redact_ctx());
         let created = format!(
@@ -266,5 +274,68 @@ impl App {
             Some(i) => format!("{}{}{}", &text[..i + 2], created, &text[i + 2..]),
             None => text,
         }
+    }
+}
+
+impl BuildWatch {
+    /// "Failed: owner/repo v1 at Tests (Arch) (cargo test)", then the key
+    /// lines of the failed step's log.
+    pub(super) fn report_lines(&self) -> Vec<String> {
+        use crate::github::Build;
+        let what = match &self.tag {
+            Some(t) => format!("{}/{} {t}", self.owner, self.slug),
+            None => format!("{}/{}", self.owner, self.slug),
+        };
+        let checks = if self.local_passed {
+            " The checks here had passed."
+        } else {
+            ""
+        };
+        match &self.status {
+            None | Some(Build::Running { .. }) => vec![format!("Still building: {what}")],
+            Some(Build::None) => vec![format!("No GitHub build for {what}")],
+            Some(Build::Passed { .. }) => vec![format!("Passed: {what}")],
+            Some(Build::Failed { step, log, .. }) => {
+                let mut v = vec![format!("**Failed:** {what} at {step}.{checks}")];
+                v.extend(crate::logbook::key_lines(log, 20));
+                v
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_build_says_where_in_the_report() {
+        let mut w = BuildWatch {
+            id: 1,
+            owner: "me".into(),
+            slug: "app".into(),
+            tag: Some("v1.2.0".into()),
+            commit: String::new(),
+            status: None,
+            local_passed: true,
+            dismissed: false,
+            progress: None,
+        };
+        assert_eq!(w.report_lines(), vec!["Still building: me/app v1.2.0"]);
+        w.status = Some(crate::github::Build::Failed {
+            url: String::new(),
+            step: "arch (cargo test)".into(),
+            log: "arch\tcargo test\t2026-11-27T12:00:01.1234567Z error[E0425]: cannot find value `x`\narch\tcargo test\t2026-11-27T12:00:02.1234567Z ##[error]Process completed with exit code 101.".into(),
+        });
+        let lines = w.report_lines();
+        assert_eq!(
+            lines[0],
+            "**Failed:** me/app v1.2.0 at arch (cargo test). The checks here had passed."
+        );
+        assert!(
+            lines.iter().any(|l| l.starts_with("error[E0425]")),
+            "{lines:?}"
+        );
+        assert!(!lines.iter().any(|l| l.contains("##[")), "{lines:?}");
     }
 }

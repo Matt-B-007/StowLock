@@ -233,14 +233,43 @@ pub fn with_failed_names(counts: String, transcript: &str) -> String {
 /// Pull the pass/fail counts out of test output (cargo, pytest, go, jest).
 pub fn result_summary(transcript: &str) -> Option<String> {
     let cargo = crate::re!(r"test result: \w+\. (\d+) passed; (\d+) failed");
-    let (mut p, mut f, mut found) = (0u64, 0u64, false);
-    for c in cargo.captures_iter(transcript) {
-        p += c[1].parse::<u64>().unwrap_or(0);
-        f += c[2].parse::<u64>().unwrap_or(0);
-        found = true;
-    }
-    if found {
-        return Some(format!("{p} passed, {f} failed"));
+    let results: Vec<(u64, u64)> = cargo
+        .captures_iter(transcript)
+        .map(|c| {
+            (
+                c[1].parse::<u64>().unwrap_or(0),
+                c[2].parse::<u64>().unwrap_or(0),
+            )
+        })
+        .collect();
+    if !results.is_empty() {
+        // A check script that runs the same suite more than once (say, in
+        // debug and then release) repeats the same results: count the
+        // tests once and say how many times they ran.
+        let times = (2..=results.len())
+            .rev()
+            .find(|&k| {
+                results.len().is_multiple_of(k) && {
+                    let n = results.len() / k;
+                    results.chunks(n).all(|c| c == &results[..n])
+                }
+            })
+            .filter(|_| results.iter().any(|r| r.0 + r.1 > 0))
+            .unwrap_or(1);
+        let once = &results[..results.len() / times];
+        let p: u64 = once.iter().map(|r| r.0).sum();
+        let f: u64 = once.iter().map(|r| r.1).sum();
+        let tests = if p + f == 1 { "test" } else { "tests" };
+        let ran = match times {
+            1 => String::new(),
+            2 => " (run twice)".into(),
+            k => format!(" (run {k} times)"),
+        };
+        return Some(if f == 0 {
+            format!("{p} {tests} passed{ran}")
+        } else {
+            format!("{p} passed, {f} failed{ran}")
+        });
     }
     let jest = transcript
         .lines()
@@ -942,8 +971,8 @@ fn run_plan(dir: &Path, plan: &crate::workflows::Plan, env: &TestEnv) -> TestRes
     let jobs = plan.github_only_jobs();
     let jobs_note = match jobs.len() {
         0 => String::new(),
-        1 => format!(" (\"{}\" runs only on GitHub)", jobs[0]),
-        _ => format!(" ({} jobs run only on GitHub)", jobs.len()),
+        1 => format!(" · \"{}\" runs only on GitHub", jobs[0]),
+        _ => format!(" · {} jobs run only on GitHub", jobs.len()),
     };
     let ran_of = |n: usize| format!("Ran {n} of {} GitHub steps here{jobs_note}", plan.total());
     let mut py_env: Vec<(String, String)> = Vec::new();
@@ -1330,7 +1359,11 @@ fn run_plan(dir: &Path, plan: &crate::workflows::Plan, env: &TestEnv) -> TestRes
     let skipped = if step_skips == 0 {
         String::new()
     } else {
-        format!(" · {step_skips} GitHub-only skipped")
+        // Steps that only make sense on GitHub's machine (checkout, caches).
+        format!(
+            " · {step_skips} step{} only for GitHub's machine",
+            if step_skips == 1 { "" } else { "s" }
+        )
     };
     if cant_run.is_empty() {
         return finish(
@@ -1747,9 +1780,16 @@ mod tests {
     #[test]
     fn extracts_result_counts() {
         let cargo = "running 3 tests\ntest result: ok. 3 passed; 0 failed; 0 ignored\nrunning 51\ntest result: ok. 51 passed; 0 failed; 0 ignored\n";
+        assert_eq!(result_summary(cargo).as_deref(), Some("54 tests passed"));
+        // The same suite run twice by a check script is counted once.
+        let suite = "test result: ok. 1 passed; 0 failed\ntest result: ok. 11 passed; 0 failed\ntest result: ok. 201 passed; 0 failed\ntest result: ok. 0 passed; 0 failed\n";
         assert_eq!(
-            result_summary(cargo).as_deref(),
-            Some("54 passed, 0 failed")
+            result_summary(&suite.repeat(2)).as_deref(),
+            Some("213 tests passed (run twice)")
+        );
+        assert_eq!(
+            result_summary("test result: FAILED. 3 passed; 1 failed\n").as_deref(),
+            Some("3 passed, 1 failed")
         );
         let py = "....\n============ 4 passed, 1 failed in 0.12s ============\n";
         assert_eq!(result_summary(py).as_deref(), Some("4 passed, 1 failed"));
@@ -2268,7 +2308,7 @@ mod tests {
             "{}",
             r.summary
         );
-        assert!(r.summary.contains("162 passed"), "{}", r.summary);
+        assert!(r.summary.contains("162 tests passed"), "{}", r.summary);
         assert!(
             r.summary
                 .contains("1 step can't run here (needs `stowlock-shellcheck-not-here`"),
@@ -2310,7 +2350,7 @@ mod tests {
         let r = run_tests(d.path(), Stack::Rust, &env(&log));
         assert_eq!(r.status, TestStatus::Skipped, "{}", r.summary);
         assert!(r.summary.contains("needs `shellcheck`"), "{}", r.summary);
-        assert!(r.summary.contains("162 passed"), "{}", r.summary);
+        assert!(r.summary.contains("162 tests passed"), "{}", r.summary);
         assert_eq!(
             r.hint.as_deref(),
             Some("pip install shellcheck-py==0.11.0.1")

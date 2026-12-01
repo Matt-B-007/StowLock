@@ -756,7 +756,7 @@ impl App {
                             }
                             if let Some(when) = &p.last_push {
                                 ui.label(
-                                    ui::muted(when.get(..16).unwrap_or(when).replace('T', " "))
+                                    ui::muted(format!("pushed {}", crate::clock::iso(when)))
                                         .size(ui::SMALL),
                                 );
                             }
@@ -1006,9 +1006,7 @@ impl App {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             ui.label(ui::mono(r.tag.clone().unwrap_or_else(|| "(no tag)".into())));
-                            ui.label(
-                                ui::muted(format!("{} {}", r.date(), r.time())).size(ui::SMALL),
-                            );
+                            ui.label(ui::muted(r.when()).size(ui::SMALL));
                         });
                     });
                 }
@@ -1378,7 +1376,7 @@ impl App {
                     txt.push_str(&format!(" Latest tag {t}."));
                 }
                 if let Some(l) = last {
-                    txt.push_str(&format!(" Last pushed {} {}.", l.date(), l.time()));
+                    txt.push_str(&format!(" Last pushed {}.", l.when()));
                 }
                 ui.colored_label(SUCCESS(), txt);
             }

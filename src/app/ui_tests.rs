@@ -691,6 +691,18 @@ fn several_projects_at_once() {
         .runs_for(Some("slow-one"))
         .iter()
         .all(|r| r.project != "quick-two"));
+    // Each run is named for its own project (two loaded at once used to
+    // share one run, filed under whichever loaded last).
+    for (me, other) in [("slow-one", "quick-two"), ("quick-two", "slow-one")] {
+        let runs = log.runs_for(Some(me));
+        assert!(!runs.is_empty(), "{me} has no run");
+        assert!(
+            runs.iter()
+                .all(|r| r.label.contains(me) && !r.label.contains(other)),
+            "{me}'s runs: {:?}",
+            runs.iter().map(|r| &r.label).collect::<Vec<_>>()
+        );
+    }
     // Switching shows the other one; Alt+Down goes round the list.
     let first = h.state().slot_views()[0].id;
     h.state_mut().select_slot(first);

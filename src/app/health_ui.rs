@@ -199,12 +199,20 @@ impl App {
                             let note = if s.status == Health::NotUsed {
                                 "Not used yet".to_string()
                             } else if s.hint.is_empty() {
-                                format!("{} · {}", s.status.label(), s.checked_at)
+                                format!(
+                                    "{} · {}",
+                                    s.status.label(),
+                                    crate::clock::stamp(&s.checked_at)
+                                )
                             } else {
                                 format!("{} · {}", s.status.label(), s.hint)
                             };
                             ui.add(egui::Label::new(ui::muted(&note).size(ui::SMALL)).truncate())
-                                .on_hover_text(format!("{note}\n{} · {}", s.source, s.checked_at));
+                                .on_hover_text(format!(
+                                    "{note}\n{} · {}",
+                                    s.source,
+                                    crate::clock::stamp(&s.checked_at)
+                                ));
                         })
                     });
                     if (i + 1) % cols == 0 {

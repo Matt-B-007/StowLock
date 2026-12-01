@@ -26,8 +26,19 @@ impl PushRecord {
     pub fn date(&self) -> &str {
         self.pushed_at.get(..10).unwrap_or("")
     }
-    pub fn time(&self) -> &str {
-        self.pushed_at.get(11..16).unwrap_or("")
+    /// The push time on the clock ("7:42 PM", or "19:42").
+    pub fn time(&self) -> String {
+        match chrono::DateTime::parse_from_rfc3339(&self.pushed_at) {
+            Ok(t) => crate::clock::hm(&t.with_timezone(&chrono::Local)),
+            Err(_) => self.pushed_at.get(11..16).unwrap_or("").to_string(),
+        }
+    }
+    /// "today 7:42 PM" or "Nov 26, 6:38 PM".
+    pub fn when(&self) -> String {
+        match chrono::DateTime::parse_from_rfc3339(&self.pushed_at) {
+            Ok(t) => crate::clock::when(&t.with_timezone(&chrono::Local)),
+            Err(_) => format!("{} {}", self.date(), self.time()),
+        }
     }
     /// The push time as YYYY-MM-DD-HHMMSS (how saved attempts are stamped).
     pub fn stamp(&self) -> String {
@@ -128,7 +139,11 @@ mod tests {
         .unwrap();
         let h = History::load(&paths);
         assert_eq!(h.today().len(), 3);
-        assert_eq!(h.last_for("old").unwrap().time(), "10:00");
+        let ten = chrono::DateTime::parse_from_rfc3339("2020-01-01T10:00:00+00:00").unwrap();
+        assert_eq!(
+            h.last_for("old").unwrap().time(),
+            crate::clock::hm(&ten.with_timezone(&chrono::Local))
+        );
         assert!(h.today()[0].chip().starts_with("sluice v0.1.0 · "));
     }
 }

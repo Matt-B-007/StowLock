@@ -121,6 +121,8 @@ pub struct Config {
     pub theme: String,
     /// No faint dot pattern behind the screens.
     pub plain_look: bool,
+    /// Times on screen as "19:42" instead of "7:42 PM".
+    pub clock_24h: bool,
     /// Run the project's own GitHub workflow steps in Stage & check.
     pub match_github_checks: bool,
     /// Run the GitHub workflows exactly with act (needs act and Docker).
@@ -184,6 +186,7 @@ impl Default for Config {
             report_hide_words: Vec::new(),
             theme: String::new(),
             plain_look: false,
+            clock_24h: false,
             match_github_checks: true,
             exact_github_checks: false,
             clean_test_home: true,

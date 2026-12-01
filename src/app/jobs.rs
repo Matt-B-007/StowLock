@@ -132,7 +132,7 @@ impl App {
     }
 
     pub(super) fn record_health(&mut self, update_mode: bool) {
-        for s in self.log.steps() {
+        for s in self.log.for_project(&self.session.slug).steps() {
             for area in health::areas_for_step(&s.name, update_mode) {
                 match s.status {
                     crate::logbook::StepStatus::Passed => {
@@ -597,7 +597,7 @@ impl App {
                 format!(" {}", req.tag)
             }
         );
-        self.log.set_run_label(&label);
+        self.log.for_project(&req.slug).set_run_label(&label);
         self.spawn_job("Pushing", move |pctx| {
             Msg::Pushed(pipeline::push(&pctx, &req))
         });
@@ -610,7 +610,9 @@ impl App {
         let slug = self.session.slug.clone();
         let tag = self.session.tag.trim().to_string();
         let mv = self.session.archive_move;
-        self.log.begin_run(&format!("Archive Only {slug}"));
+        self.log
+            .for_project(&slug)
+            .begin_run(&format!("Archive Only {slug}"));
         self.spawn_job("Archiving", move |pctx| {
             Msg::Archived(pipeline::archive_only(
                 &pctx,
