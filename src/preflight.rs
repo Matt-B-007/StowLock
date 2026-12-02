@@ -277,14 +277,8 @@ pub fn result_summary(transcript: &str) -> Option<String> {
     if let Some(l) = jest {
         return Some(l.trim().trim_start_matches("Tests:").trim().to_string());
     }
-    let py = crate::re!(r"(?m)^=+ (.*(?:passed|failed|error).*?) (?:in [\d.]+s )?=+$");
-    if let Some(c) = py.captures_iter(transcript).last() {
-        return Some(c[1].to_string());
-    }
-    // pytest -q ends with a bare line: "5 failed, 1154 passed, 6 skipped in 116.08s"
-    let quiet = crate::re!(r"(?m)^\s*(\d+ (?:failed|passed|errors?)\b[^\n]*?) in [\d.]+s");
-    if let Some(c) = quiet.captures_iter(transcript).last() {
-        return Some(c[1].to_string());
+    if let Some(t) = pytest_totals(transcript) {
+        return Some(t);
     }
     let ok = transcript
         .lines()
@@ -298,6 +292,61 @@ pub fn result_summary(transcript: &str) -> Option<String> {
         return Some(format!("{ok} package(s) passed, {fail} failed"));
     }
     None
+}
+
+/// Every pytest result in the output added up: a job often runs pytest
+/// more than once (say, with and without an optional engine, then a small
+/// extra suite), and the last result alone undercounts. Reads both the
+/// "=== 5 passed in 1.2s ===" line and pytest -q's bare
+/// "5 failed, 1154 passed, 6 skipped in 116.08s".
+fn pytest_totals(transcript: &str) -> Option<String> {
+    let banner =
+        crate::re!(r"^=+ (.*(?:passed|failed|error).*?) (?:in [\d.]+s(?: \([\d:]+\))? )?=+$");
+    let quiet = crate::re!(r"^(\d+ (?:failed|passed|errors?)\b.*?) in [\d.]+s");
+    let part =
+        crate::re!(r"(\d+) (passed|failed|skipped|errors?|xfailed|xpassed|deselected|warnings?)");
+    // pytest's own order: failures first.
+    let words = [
+        "failed",
+        "passed",
+        "skipped",
+        "error",
+        "xfailed",
+        "xpassed",
+        "deselected",
+    ];
+    let mut totals = [0u64; 7];
+    let mut found = false;
+    for line in transcript.lines() {
+        let line = line.trim();
+        let Some(c) = banner.captures(line).or_else(|| quiet.captures(line)) else {
+            continue;
+        };
+        found = true;
+        for p in part.captures_iter(&c[1]) {
+            let w = if &p[2] == "errors" { "error" } else { &p[2] };
+            if let Some(i) = words.iter().position(|x| *x == w) {
+                totals[i] += p[1].parse::<u64>().unwrap_or(0);
+            }
+        }
+    }
+    if !found {
+        return None;
+    }
+    let parts: Vec<String> = words
+        .iter()
+        .zip(totals)
+        .filter(|(_, n)| *n > 0)
+        .map(|(w, n)| {
+            let w = if *w == "error" && n != 1 { "errors" } else { w };
+            format!("{n} {w}")
+        })
+        .collect();
+    Some(if parts.is_empty() {
+        "no tests ran".to_string()
+    } else {
+        parts.join(", ")
+    })
 }
 
 fn run_step(dir: &Path, program: &str, args: &[&str], env: &TestEnv) -> Output {
@@ -756,6 +805,14 @@ fn pacman_line(output: &str) -> Option<String> {
 
 /// The tool a "not installed" message names, and the project's own advice
 /// for installing it ("Install it with: …"), if it gives one.
+/// A summary without its leading "Passed: " or "Skipped: ", for places
+/// that already show the result next to it.
+pub fn summary_detail(s: &str) -> &str {
+    s.strip_prefix("Passed: ")
+        .or_else(|| s.strip_prefix("Skipped: "))
+        .unwrap_or(s)
+}
+
 /// Did the step stop because something isn't installed? Only a "not
 /// installed" line among the last lines before it ended counts, and never a
 /// heading: a project printing "== Tests (the Rust engine is not installed)"
@@ -1864,6 +1921,21 @@ mod tests {
     fn extracts_result_counts() {
         let cargo = "running 3 tests\ntest result: ok. 3 passed; 0 failed; 0 ignored\nrunning 51\ntest result: ok. 51 passed; 0 failed; 0 ignored\n";
         assert_eq!(result_summary(cargo).as_deref(), Some("54 tests passed"));
+        // Every pytest run in a job is added up (the last alone said "6 passed").
+        let py = "== Tests\n1134 passed, 2 skipped in 100.01s (0:01:40)\n1123 passed, 9 skipped in 100.49s (0:01:40)\nAll checks passed: rust tests\n6 passed in 2.61s\n";
+        assert_eq!(
+            result_summary(py).as_deref(),
+            Some("2263 passed, 11 skipped")
+        );
+        let banner = "===== 3 failed, 40 passed, 1 error in 2.10s =====\n";
+        assert_eq!(
+            result_summary(banner).as_deref(),
+            Some("3 failed, 40 passed, 1 error")
+        );
+        assert_eq!(
+            result_summary("=== 2 errors in 0.12s ===").as_deref(),
+            Some("2 errors")
+        );
         // The same suite run twice by a check script is counted once.
         let suite = "test result: ok. 1 passed; 0 failed\ntest result: ok. 11 passed; 0 failed\ntest result: ok. 201 passed; 0 failed\ntest result: ok. 0 passed; 0 failed\n";
         assert_eq!(
@@ -1875,7 +1947,7 @@ mod tests {
             Some("3 passed, 1 failed")
         );
         let py = "....\n============ 4 passed, 1 failed in 0.12s ============\n";
-        assert_eq!(result_summary(py).as_deref(), Some("4 passed, 1 failed"));
+        assert_eq!(result_summary(py).as_deref(), Some("1 failed, 4 passed"));
         assert_eq!(
             result_summary("Tests:       2 failed, 10 passed, 12 total").as_deref(),
             Some("2 failed, 10 passed, 12 total")

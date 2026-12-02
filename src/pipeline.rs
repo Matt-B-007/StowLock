@@ -672,11 +672,7 @@ pub fn run_checks_of(
             _ => StepStatus::Failed,
         };
         // The Result column already says Passed or Skipped.
-        let detail = r
-            .summary
-            .strip_prefix("Passed: ")
-            .or_else(|| r.summary.strip_prefix("Skipped: "))
-            .unwrap_or(&r.summary);
+        let detail = crate::preflight::summary_detail(&r.summary);
         ctx.log
             .step("Pre-flight tests", status, t.elapsed().as_millis(), detail);
         r

@@ -1859,10 +1859,11 @@ ui::named(cb.response, "License");
         let summary = if stopped {
             "You stopped the checks before they finished. Nothing was pushed.".to_string()
         } else {
+            // The badge above already says Passed or Skipped.
             format!(
-                "{} · {:.1}s",
-                c.tests.summary,
-                c.tests.duration.as_secs_f32()
+                "{} · {}",
+                crate::preflight::summary_detail(&c.tests.summary),
+                crate::clock::took(c.tests.duration.as_millis())
             )
         };
         ui.add(egui::Label::new(ui::muted(summary)).wrap());
@@ -2125,7 +2126,7 @@ ui::named(cb.response, "License");
     fn secrets_block(&mut self, ui: &mut egui::Ui, c: &Checks) {
         if c.secrets.is_empty() {
             ui.horizontal_wrapped(|ui| {
-                ui::badge(ui, "0 secrets found", SUCCESS());
+                ui::badge(ui, "No secrets found", SUCCESS());
                 if c.ignored_secrets > 0 {
                     ui.label(ui::muted(format!(
                         "({} marked not a secret)",

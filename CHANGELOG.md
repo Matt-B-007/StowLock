@@ -4,6 +4,17 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.4.0-beta.10] - 2026-12-01
+
+The release candidate again, with small fixes to what the check summary says. Nothing here changes whether a push is allowed.
+
+### Fixed
+- **The test count added up only the last result.** A job that runs pytest more than once (with and without an optional engine, then a small extra suite) showed only the last run's count: "6 passed" instead of "2263 passed, 11 skipped". Every pytest result in a job is now added up.
+
+### Tidied
+- The check card says "No secrets found", like the steps table, instead of "0 secrets found".
+- The check card's summary no longer starts with "Passed:" (the badge above it already says so), and its time reads "1 min 43 s" instead of "103.2s".
+
 ## [0.4.0-beta.9] - 2026-11-30
 
 The release candidate again: two fixes from a beta.8 report, and a better time estimate for GitHub's build.
