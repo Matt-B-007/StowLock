@@ -248,20 +248,9 @@ impl App {
                                 }
                             });
                     }
+                    // The fix first: Copy for AI, then Re-run and the log.
                     ui.horizontal_wrapped(|ui| {
-                        if ui::button_enabled(ui, self.busy.is_none(), ui::icon::REFRESH, "Re-run on GitHub")
-                            .on_hover_text("Re-runs only the failed jobs, then StowLock watches again")
-                            .clicked()
-                        {
-                            self.rerun_build(url.clone());
-                        }
-                        if ui.link("Check again").on_hover_text("If you re-ran it on GitHub yourself").clicked() {
-                            self.rewatch_build();
-                        }
-                        if ui::button(ui, ui::icon::EXTERNAL, "Open the build log").clicked() {
-                            let _ = proc::xdg_open(&url);
-                        }
-                        if ui::button(ui, ui::icon::COPY, "Copy for AI").clicked() {
+                        if ui::primary(ui, &ui::with_icon(ui::icon::COPY, "Copy fix prompt for AI"), true).clicked() {
                             let lines: Vec<String> = log.lines().map(|l| l.to_string()).collect();
                             let prompt = format!(
                                 "My project built and passed its tests on my computer, but GitHub's build failed at: {step}\n\n{}",
@@ -270,16 +259,43 @@ impl App {
                             ui.ctx().copy_text(report::redact(&prompt, &self.redact_ctx()));
                             self.toast("Copied. Paste it into your AI chat, then load the fixed zip.");
                         }
+                        if ui::button_enabled(ui, self.busy.is_none(), ui::icon::REFRESH, "Re-run on GitHub")
+                            .on_hover_text("Re-runs only the failed jobs, then StowLock watches again")
+                            .clicked()
+                        {
+                            self.rerun_build(url.clone());
+                        }
+                        if ui::button(ui, ui::icon::EXTERNAL, "Open the build log").clicked() {
+                            let _ = proc::xdg_open(&url);
+                        }
+                        if ui.link("Check again").on_hover_text("If you re-ran it on GitHub yourself").clicked() {
+                            self.rewatch_build();
+                        }
+                    });
+                    // Taking the release down: set apart, below a line, with
+                    // what it's for.
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
                         if let Some(tag) = w.tag.clone() {
+                            ui.add(
+                                egui::Label::new(ui::muted(format!(
+                                    "Shouldn't {tag} stay up? Take the release down, fix it and reuse the same version."
+                                )))
+                                .wrap(),
+                            );
                             if self.confirm_remove_tag {
                                 if ui.add(egui::Button::new(ui::semibold(format!("Delete {tag} from GitHub"), ui::BODY).color(ui::CARD())).fill(ERROR())).clicked() {
                                     self.fix_release(false, w.owner.clone(), w.slug.clone(), tag.clone(), false);
                                 }
-                            } else if ui::button(ui, ui::icon::TRASH, "Delete the release and tag…").on_hover_text("So you can fix it and reuse the same version").clicked() {
+                                if ui::small_btn(ui, "Cancel").clicked() {
+                                    self.confirm_remove_tag = false;
+                                }
+                            } else if ui::danger_small(ui, "Delete release and tag…").clicked() {
                                 self.confirm_remove_tag = true;
                             }
                         }
-                        if ui::button(ui, "", "Keep it").clicked() {
+                        if ui::small_btn(ui, "Keep it").on_hover_text("Leave the release up and close this").clicked() {
                             self.confirm_remove_tag = false;
                             if let Some(b) = self.build.as_mut() {
                                 b.dismissed = true;

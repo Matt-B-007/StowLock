@@ -313,9 +313,14 @@ impl App {
         // before the job ends, and a frame drawn in between used to lose the
         // pop-up.
         let views = self.slot_views();
+        // Blocked ones stay too: their row says why (Push all lists them).
         self.ready.retain(|id| {
             views.iter().any(|v| {
-                v.id == *id && matches!(v.state, SlotState::Ready | SlotState::Working { .. })
+                v.id == *id
+                    && matches!(
+                        v.state,
+                        SlotState::Ready | SlotState::Working { .. } | SlotState::Blocked(_)
+                    )
             })
         });
         // The one you're reviewing already doesn't need telling.
@@ -323,10 +328,7 @@ impl App {
             let me = self.slot_id;
             self.ready.retain(|id| *id != me);
         }
-        // The Push all page is open (or pushing): it already lists them.
-        if !self.batch.in_popup && (self.tab == Tab::PushAll || self.batch.running) {
-            return;
-        }
+
         if self.palette.is_some() || self.tour_step.is_some() {
             return;
         }
@@ -343,7 +345,10 @@ impl App {
                 .filter_map(|id| {
                     views
                         .iter()
-                        .find(|v| v.id == *id && v.state == SlotState::Ready)
+                        .find(|v| {
+                            v.id == *id
+                                && matches!(v.state, SlotState::Ready | SlotState::Blocked(_))
+                        })
                         .cloned()
                 })
                 .collect();

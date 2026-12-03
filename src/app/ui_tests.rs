@@ -177,12 +177,20 @@ fn click_through_the_app() {
     });
     steps(&mut h, 2);
 
-    // A "Ready to push" pop-up; its button opens the review page, where an
-    // instant click can't push.
+    // The project on screen: a "Ready to push" card at the top of Stage
+    // with the push button, and no pop-up as well (docs/notices.md).
     assert!(
         h.get_all_by_label_contains("Ready to push").count() > 0,
-        "no ready-to-push pop-up"
+        "no Ready to push card"
     );
+    assert!(h.query_by_label_contains("Push v0.2.0 to GitHub").is_some());
+    assert!(h.state().ready.is_empty(), "a pop-up as well as the card");
+    // Finished sections fold to one line each.
+    assert!(h.query_by_label_contains("Checks, folded").is_some());
+    assert!(h.query_by_label_contains("Unpacked, folded").is_some());
+    click_button(&mut h, "Checks, folded");
+    assert!(h.query_by_label_contains("Checks, open").is_some());
+    click_button(&mut h, "Checks, open");
     // A passing check that can't be pushed (here, a version that isn't
     // valid) isn't "ready": no pop-up, and the review page can't push.
     {
@@ -220,7 +228,7 @@ fn click_through_the_app() {
     }
     steps(&mut h, 2);
     // The checks' result arrives a moment before the job ends. A frame
-    // drawn in between must not lose the pop-up.
+    // drawn in between must not lose the Ready card.
     {
         let c = (*h.state().session.checks.clone().unwrap()).clone();
         let a = h.state_mut();
@@ -232,7 +240,7 @@ fn click_through_the_app() {
     steps(&mut h, 3);
     h.state_mut().handle(Msg::Done);
     steps(&mut h, 2);
-    click_button(&mut h, "Review demo-app");
+    click_button(&mut h, "Review files first");
     assert!(h.state().session.confirm, "the review page didn't open");
     assert!(
         h.query_by_label_contains("Everyone using an older version")
@@ -336,7 +344,7 @@ fn click_through_the_app() {
     assert!(h
         .query_by_label_contains("passing problem on GitHub's side")
         .is_some());
-    click_button(&mut h, "Delete the release and tag");
+    click_button(&mut h, "Delete release and tag");
     click_button(&mut h, "Delete v0.2.0 from GitHub");
     wait_until(&mut h, "release removed", |a| {
         a.busy.is_none() && a.session.outcome.as_ref().is_some_and(|o| o.tag.is_none())
@@ -383,17 +391,25 @@ fn click_through_the_app() {
     assert_eq!(h.state().session.mode, Mode::New);
     assert!(h.state().session.deleted_on_github);
     steps(&mut h, 2);
-    // This time, push straight from the pop-up.
+    // This time, push straight from the Ready card: the pop-up shows it
+    // going through (and asks first, for a new public repo).
+    assert!(h.state().ready.is_empty(), "a pop-up as well as the card");
+    // (No version this time, so the button says just that.)
+    click_button(&mut h, "Push to GitHub");
+    steps(&mut h, 2);
     assert!(h.state().batch.in_popup, "the pop-up has its rows");
     if h.query_by_label_contains("Push it as a public repo: demo-app")
         .is_some()
     {
         click_button(&mut h, "Push it as a public repo: demo-app");
     }
-    // The button waits half a second after the pop-up opens.
-    std::thread::sleep(std::time::Duration::from_millis(600));
-    steps(&mut h, 2);
-    click_button(&mut h, "Push to GitHub");
+    // Nothing needed a tick, so it's already going through; otherwise the
+    // pop-up's button waits half a second after it opens.
+    if !h.state().batch.running {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        steps(&mut h, 2);
+        click_button(&mut h, "Push to GitHub");
+    }
     wait_until(&mut h, "push again", |a| {
         a.session.outcome.is_some() && a.busy.is_none() && a.batch.finished_at.is_some()
     });
@@ -758,11 +774,12 @@ fn several_projects_at_once() {
         "{slow_state:?}"
     );
     assert!(h.query_all_by_label_contains("slow-one: Blocked").count() > 0);
-    // Only one is ready now, so no "Review all"; the page still opens from
-    // Ctrl+K, with the blocked one listed and not ticked.
+    // Only one is ready now, so no "Review all"; Ctrl+K's Push all still
+    // opens the ready pop-up, with the blocked one listed and not ticked.
     h.state_mut().run_cmd(help::Cmd::PushAll);
     steps(&mut h, 2);
-    assert_eq!(h.state().tab, Tab::PushAll);
+    assert_eq!(h.state().ready.len(), 2, "both in the pop-up");
+    assert!(h.state().batch.in_popup);
     assert_eq!(h.state().batch.rows.len(), 2);
     let blocked = h
         .state()
@@ -783,23 +800,24 @@ fn several_projects_at_once() {
     h.key_press(egui::Key::Escape);
     steps(&mut h, 2);
     assert!(h.state().palette.is_none());
-    assert_eq!(h.state().tab, Tab::PushAll, "one Esc, one thing closed");
-    // Back, unblock it, and open the page again (from the command palette's
-    // command): both now.
+    assert!(!h.state().ready.is_empty(), "one Esc, one thing closed");
+    // Close the pop-up, unblock it, and open it again (from the command
+    // palette's command): both now.
     h.key_press(egui::Key::Escape);
     steps(&mut h, 2);
+    assert!(h.state().ready.is_empty());
     assert_eq!(h.state().tab, Tab::Stage);
     h.state_mut()
         .with_slot(slow_id, |a| a.session.tag = "v1.0.0".into());
     h.state_mut().run_cmd(help::Cmd::PushAll);
     steps(&mut h, 2);
     assert!(h.state().batch.rows.iter().all(|r| r.will_push()));
-    // The button waits half a second after the page opens.
+    // The button waits half a second after the pop-up opens.
     h.state_mut().batch.opened = Some(Instant::now() - Duration::from_secs(1));
     steps(&mut h, 2);
     click_button(&mut h, "Push 2 projects");
-    // Opening the page again while pushing shows the pushes; it doesn't
-    // start a new list (that dropped the ones still waiting).
+    // Opening it again while pushing shows the pushes; it doesn't start a
+    // new list (that dropped the ones still waiting).
     assert!(h.state().batch.running);
     h.state_mut().open_push_all();
     assert!(h.state().batch.running);

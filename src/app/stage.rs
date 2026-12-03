@@ -398,6 +398,7 @@ impl App {
                             .is_some_and(|o| !o.nothing_to_push);
                         if self.session.archive_only {
                             ui::pill(ui, "ARCHIVE ONLY", MUTED(), true);
+                            ui::help_mark(ui, "The zip is filed with the project. Nothing is unpacked, checked or pushed.");
                         } else {
                             if pushed {
                                 ui::pill(ui, "PUSHED", SUCCESS(), false);
@@ -627,13 +628,13 @@ impl App {
         if s.archive_only {
             return vec![
                 ("Zip", Done),
-                ("Route", if pushed { Done } else { Active }),
+                ("Where it goes", if pushed { Done } else { Active }),
                 ("Archive", if pushed { Done } else { Todo }),
             ];
         }
         let mut steps = vec![
             ("Zip", Done),
-            ("Route", if staged { Done } else { Active }),
+            ("Where it goes", if staged { Done } else { Active }),
             ("Check", check),
             ("Review", review),
         ];
@@ -773,22 +774,7 @@ impl App {
     /// One row per workflow job: waiting, running, passed, failed, or only
     /// on GitHub.
     fn job_lanes(&mut self, ui: &mut egui::Ui, dir: &Path) {
-        if self.session.jobs.as_ref().is_none_or(|(d, _, _)| d != dir) {
-            let containers = self.config.container_jobs && crate::preflight::containers_available();
-            let (here, only) = match crate::workflows::plan_with(dir, containers) {
-                Some(plan) => {
-                    let mut here: Vec<String> = Vec::new();
-                    for st in &plan.steps {
-                        if !here.contains(&st.job) {
-                            here.push(st.job.clone());
-                        }
-                    }
-                    (here, plan.github_only_jobs())
-                }
-                None => (Vec::new(), Vec::new()),
-            };
-            self.session.jobs = Some((dir.to_path_buf(), here, only));
-        }
+        self.ensure_jobs(dir);
         let Some((_, here, only)) = self.session.jobs.clone() else {
             return;
         };
@@ -813,14 +799,7 @@ impl App {
         let at = current
             .as_ref()
             .and_then(|c| here.iter().position(|j| j == c));
-        // When the running job changes, its clock starts again.
-        if running {
-            if let Some(c) = &current {
-                if self.session.job_clock.as_ref().is_none_or(|(j, _)| j != c) {
-                    self.session.job_clock = Some((c.clone(), Instant::now()));
-                }
-            }
-        }
+        let job_secs = proc::live_job_of(&self.session.slug);
         for (i, job) in here.iter().enumerate() {
             let tag = format!("[{job}]");
             let lines: Vec<&str> = tail.lines().filter(|l| l.contains(&tag)).collect();
@@ -837,8 +816,14 @@ impl App {
                 match at {
                     Some(a) if i < a => (ui::Lane::Finished, String::new()),
                     Some(a) if i == a => {
-                        if let Some((_, since)) = &self.session.job_clock {
-                            right = super::after_push::clock(since.elapsed().as_secs());
+                        // Counting down from last time, then up once past it.
+                        if let Some((_, el)) = job_secs.as_ref().filter(|(j, _)| j == job) {
+                            right = match self.session.usual.get(job) {
+                                Some(&u) if *el < u => {
+                                    format!("{} left", super::after_push::clock(u - el))
+                                }
+                                _ => super::after_push::clock(*el),
+                            };
                         }
                         (
                             ui::Lane::Running,
@@ -893,13 +878,219 @@ impl App {
             ui::job_lane(
                 ui,
                 job,
-                "Runs in a container: on GitHub only",
+                "Runs in a container, so on GitHub only (Settings › Checks › Advanced can run it here)",
                 ui::Lane::GitHubOnly,
                 "",
             );
             ui.add_space(4.0);
         }
         ui.add_space(4.0);
+    }
+
+    /// A finished section as one line you can open: true while it's folded
+    /// (so its card isn't drawn). Not foldable: nothing drawn, false.
+    fn folded(
+        &mut self,
+        ui: &mut egui::Ui,
+        key: &'static str,
+        title: &str,
+        summary: &str,
+        foldable: bool,
+    ) -> bool {
+        if !foldable {
+            return false;
+        }
+        let open = self.session.opened.contains(key);
+        if ui::fold_row(ui, open, title, summary).clicked() {
+            if open {
+                self.session.opened.remove(key);
+            } else {
+                self.session.opened.insert(key);
+            }
+        }
+        ui.add_space(6.0);
+        !self.session.opened.contains(key)
+    }
+
+    /// While the checks run: a ring counting down from last time, with
+    /// what's happening beside it (or the time so far, the first time).
+    fn checks_ring(&mut self, ui: &mut egui::Ui) {
+        let so_far = self
+            .session
+            .busy_since
+            .map(|t| t.elapsed().as_secs())
+            .unwrap_or(0);
+        let eta = super::eta::check_left(&self.session);
+        let last: u64 = self.session.usual.values().sum();
+        let clock = super::after_push::clock;
+        let (frac, big, small, head, line) = match eta {
+            Some(e) if e.secs > 0 => (
+                so_far as f32 / (so_far + e.secs).max(1) as f32,
+                clock(e.secs),
+                "left",
+                format!("Checking, about {} left", clock(e.secs)),
+                format!(
+                    "Running the project's GitHub workflow here, one job at a time. Last time the checks took {}.",
+                    crate::clock::took(u128::from(last) * 1000)
+                ),
+            ),
+            Some(e) if e.longer => (
+                0.99,
+                clock(so_far),
+                "so far",
+                "Taking longer than last time".to_string(),
+                format!(
+                    "Last time the checks took {}. Slow steps or new tests can make a run longer.",
+                    crate::clock::took(u128::from(last) * 1000)
+                ),
+            ),
+            Some(_) => (
+                0.99,
+                "0:00".to_string(),
+                "left",
+                "Finishing up".to_string(),
+                "The last job is wrapping up, then the secret scan.".to_string(),
+            ),
+            None => (
+                0.0,
+                clock(so_far),
+                "so far",
+                "Checking".to_string(),
+                "The first check of this project: it's timing this run so it can count down next time.".to_string(),
+            ),
+        };
+        ui.horizontal(|ui| {
+            ui::ring(ui, 92.0, frac, &big, small);
+            ui.add_space(6.0);
+            ui.vertical(|ui| {
+                ui.add_space(14.0);
+                ui.label(ui::semibold(head, ui::HEADING).color(TEXT()));
+                ui.add(egui::Label::new(ui::muted(line)).wrap());
+            });
+        });
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
+    }
+
+    /// The checks passed and nothing's pushed yet.
+    pub(super) fn checks_passed(&self) -> bool {
+        self.busy.is_none()
+            && self.session.outcome.is_none()
+            && self
+                .session
+                .checks
+                .as_ref()
+                .is_some_and(|c| c.tests.status == TestStatus::Passed && !c.partial)
+    }
+
+    /// Push the project on screen: the pop-up shows it going through (or
+    /// asks first, when something needs a tick: a public repo, an older
+    /// version).
+    pub(super) fn push_from_card(&mut self) {
+        let id = self.slot_id;
+        self.ready = vec![id];
+        self.popup_rows(&[id]);
+        if self.batch.rows.first().is_some_and(|r| r.will_push()) {
+            self.start_push_all();
+        }
+    }
+
+    /// At the top of Stage once the checks pass: ready, and the push button
+    /// right there (or what's in the way).
+    fn ready_card(&mut self, ui: &mut egui::Ui) {
+        let Some(c) = self.session.checks.clone() else {
+            return;
+        };
+        let blockers = self.push_blockers_now();
+        if !blockers.is_empty() {
+            ui::banner(ui, ERROR(), |ui| {
+                ui.label(ui::semibold("Can't push yet", ui::HEADING).color(ERROR()));
+                for b in &blockers {
+                    ui.add(egui::Label::new(b.as_str()).wrap());
+                }
+            });
+            ui.add_space(8.0);
+            return;
+        }
+        let tag = self.session.tag.trim().to_string();
+        let mut push = false;
+        let mut review = false;
+        egui::Frame::new()
+            .fill(ui::ACCENT_SOFT())
+            .stroke(egui::Stroke::new(1.0_f32, ui::accent_alpha(0.6)))
+            .corner_radius(egui::CornerRadius::same(16))
+            .inner_margin(egui::Margin::same(20))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(ui::icon::CIRCLE_CHECK)
+                            .size(26.0)
+                            .color(SUCCESS()),
+                    );
+                    ui.vertical(|ui| {
+                        ui.label(ui::semibold("Ready to push", ui::HEADING + 2.0).color(TEXT()));
+                        let secrets = if c.secrets.is_empty() {
+                            " · no secrets found"
+                        } else {
+                            ""
+                        };
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!(
+                                    "{} · {}{secrets}",
+                                    crate::preflight::summary_detail(&c.tests.summary),
+                                    crate::clock::took(c.tests.duration.as_millis())
+                                ))
+                                .color(TEXT()),
+                            )
+                            .wrap(),
+                        );
+                    });
+                });
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    let label = if tag.is_empty() {
+                        "Push to GitHub".to_string()
+                    } else {
+                        format!("Push {tag} to GitHub")
+                    };
+                    push |= ui::primary_glow(ui, &ui::with_icon(ui::icon::UPLOAD, &label), true)
+                        .clicked();
+                    review |= ui::button(ui, ui::icon::FILE_TEXT, "Review files first").clicked();
+                    ui.label(ui::muted("Ctrl+Enter pushes").size(ui::SMALL));
+                });
+            });
+        // Ctrl+Enter here, unless a pop-up or Ctrl+K has it.
+        if self.ready.is_empty() && self.palette.is_none() {
+            push |= ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Enter));
+        }
+        if push {
+            self.push_from_card();
+        } else if review {
+            self.open_review();
+        }
+        ui.add_space(10.0);
+    }
+
+    /// The project's workflow jobs: those run here, in order, and those
+    /// that run only on GitHub (read once per staged folder).
+    pub(super) fn ensure_jobs(&mut self, dir: &Path) {
+        if self.session.jobs.as_ref().is_none_or(|(d, _, _)| d != dir) {
+            let containers = self.config.container_jobs && crate::preflight::containers_available();
+            let (here, only) = match crate::workflows::plan_with(dir, containers) {
+                Some(plan) => {
+                    let mut here: Vec<String> = Vec::new();
+                    for st in &plan.steps {
+                        if !here.contains(&st.job) {
+                            here.push(st.job.clone());
+                        }
+                    }
+                    (here, plan.github_only_jobs())
+                }
+                None => (Vec::new(), Vec::new()),
+            };
+            self.session.jobs = Some((dir.to_path_buf(), here, only));
+        }
     }
 
     /// The side panel: this release, what to do when a check fails, and the
@@ -1017,6 +1208,9 @@ impl App {
     /// The work for the current step.
     fn stage_body(&mut self, ui: &mut egui::Ui) {
         ui.add_space(8.0);
+        if self.checks_passed() && !self.session.archive_only {
+            self.ready_card(ui);
+        }
         // Pushed: what GitHub is doing with it comes first.
         let pushed = self.session.outcome.is_some();
         if let Some(out) = self.session.outcome.clone() {
@@ -1124,7 +1318,7 @@ impl App {
         let staged = self.session.stage.is_some();
         ui::card(ui, |ui| {
             // The zip and the NEW REPO / BETA badges are in the header above.
-            ui::section_title(ui, "Route");
+            ui::section_title(ui, "Where it goes");
             let dest = if self.session.archive_only {
                 format!("~/…/_archive/{}/", self.session.slug)
             } else {
@@ -1600,65 +1794,100 @@ ui::named(cb.response, "License");
             });
             return;
         };
-        ui::card(ui, |ui| {
-            ui::section_title(ui, "UNPACKED");
-            for n in st.notes.iter().chain(st.cleanup.lines().iter()) {
-                ui.label(
-                    RichText::new(format!("{} {n}", ui::icon::CHECK))
-                        .color(SUCCESS())
-                        .size(ui::SMALL),
-                );
-            }
-            if let Some(ch) = &st.changes {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(format!("Changes: {}", ch.summary())).strong());
-                    if ch.total() > 0
-                        && ui::small_btn(
-                            ui,
-                            if self.session.show_changes {
-                                "Hide files"
-                            } else {
-                                "Show files"
-                            },
-                        )
-                        .clicked()
-                    {
-                        self.session.show_changes = !self.session.show_changes;
-                    }
-                });
-                if self.session.show_changes {
-                    for f in &ch.added {
-                        ui.label(ui::mono(format!("+ {f}")).color(SUCCESS()));
-                    }
-                    for f in &ch.changed {
-                        ui.label(ui::mono(format!("~ {f}")).color(WARNING()));
-                    }
-                    for f in &ch.removed {
-                        ui.label(ui::mono(format!("− {f}")).color(ERROR()));
+        // Once the checks have run, Unpacked folds to one line (unless a file
+        // needs your attention).
+        let unpacked_sum = st
+            .changes
+            .as_ref()
+            .map(|ch| format!("Changes: {}", ch.summary()))
+            .into_iter()
+            .chain(st.notes.iter().cloned())
+            .chain(st.cleanup.lines())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let quiet = st.warn_files.is_empty() && st.block_files.is_empty();
+        let ran = self.session.checks.is_some() && self.busy.is_none();
+        if !self.folded(ui, "unpacked", "Unpacked", &unpacked_sum, ran && quiet) {
+            ui::card(ui, |ui| {
+                ui::section_title(ui, "UNPACKED");
+                for n in st.notes.iter().chain(st.cleanup.lines().iter()) {
+                    ui.label(
+                        RichText::new(format!("{} {n}", ui::icon::CHECK))
+                            .color(SUCCESS())
+                            .size(ui::SMALL),
+                    );
+                }
+                if let Some(ch) = &st.changes {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(format!("Changes: {}", ch.summary())).strong());
+                        if ch.total() > 0
+                            && ui::small_btn(
+                                ui,
+                                if self.session.show_changes {
+                                    "Hide files"
+                                } else {
+                                    "Show files"
+                                },
+                            )
+                            .clicked()
+                        {
+                            self.session.show_changes = !self.session.show_changes;
+                        }
+                    });
+                    if self.session.show_changes {
+                        for f in &ch.added {
+                            ui.label(ui::mono(format!("+ {f}")).color(SUCCESS()));
+                        }
+                        for f in &ch.changed {
+                            ui.label(ui::mono(format!("~ {f}")).color(WARNING()));
+                        }
+                        for f in &ch.removed {
+                            ui.label(ui::mono(format!("− {f}")).color(ERROR()));
+                        }
                     }
                 }
-            }
-            for (f, n) in &st.warn_files {
-                ui.colored_label(
-                    WARNING(),
-                    format!("Large file: {f} ({})", util::human_size(*n)),
-                );
-            }
-            for (f, n) in &st.block_files {
-                ui.colored_label(
-                    ERROR(),
-                    format!(
+                for (f, n) in &st.warn_files {
+                    ui.colored_label(
+                        WARNING(),
+                        format!("Large file: {f} ({})", util::human_size(*n)),
+                    );
+                }
+                for (f, n) in &st.block_files {
+                    ui.colored_label(
+                        ERROR(),
+                        format!(
                         "Over GitHub's 100 MB limit: {f} ({}). Remove it or add it to .gitignore.",
                         util::human_size(*n)
                     ),
-                );
-            }
-        });
-        ui.add_space(8.0);
-        // ---- checks
+                    );
+                }
+            });
+            ui.add_space(8.0);
+        }
+        // ---- checks: folded to one line once they've passed
+        let passed = self
+            .session
+            .checks
+            .as_ref()
+            .is_some_and(|c| c.tests.status == TestStatus::Passed && !c.partial)
+            && self.busy.is_none();
+        let checks_sum = self
+            .session
+            .checks
+            .as_ref()
+            .map(|c| {
+                format!(
+                    "{} · {}",
+                    crate::preflight::summary_detail(&c.tests.summary),
+                    crate::clock::took(c.tests.duration.as_millis())
+                )
+            })
+            .unwrap_or_default();
+        let checks_folded = self.folded(ui, "checks", "Checks", &checks_sum, passed);
         let working = self.busy.is_some();
-        ui::card_active(ui, working, |ui| {
-            ui.horizontal(|ui| {
+        if !checks_folded {
+            ui::card_active(ui, working, |ui| {
+                ui.horizontal(|ui| {
                 ui::section_title(ui, "Checks, like GitHub");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // How the checks run, at a glance (plain text, not buttons).
@@ -1674,6 +1903,10 @@ ui::named(cb.response, "License");
                         how.push("GitHub's fonts");
                     }
                     if !how.is_empty() {
+                        ui::help_mark(
+                            ui,
+                            "How close to GitHub's machine the checks run.\n\nSandboxed: the project's code can't touch your files, desktop or network.\nClean home: a fresh, empty home folder, so none of your own settings leak in.\nGitHub's fonts: the same fonts GitHub's machines have, for tests that draw text.\n\nChange these in Settings › Checks.",
+                        );
                         let mut line = how.join(" · ");
                         if let Some(f) = line.get_mut(0..1) {
                             f.make_ascii_uppercase();
@@ -1682,48 +1915,70 @@ ui::named(cb.response, "License");
                     }
                 });
             });
-            ui.add_space(4.0);
-            // Text here can't be selected with the mouse (that would copy it
-            // unhidden): the Copy buttons hide private things first.
-            ui.style_mut().interaction.selectable_labels = false;
-            self.job_lanes(ui, &st.dir);
-            match self.session.checks.clone() {
-                None => {
-                    ui.horizontal_wrapped(|ui| {
-                        if self.busy.is_some() {
-                            ui::spinner(ui);
-                            ui.label("Running the checks and the secret scan…");
-                        } else {
+                ui.add_space(4.0);
+                // Text here can't be selected with the mouse (that would copy it
+                // unhidden): the Copy buttons hide private things first.
+                ui.style_mut().interaction.selectable_labels = false;
+                if self.session.checks.is_none() && self.busy.is_some() {
+                    self.checks_ring(ui);
+                    ui.add_space(8.0);
+                }
+                self.job_lanes(ui, &st.dir);
+                match self.session.checks.clone() {
+                    None => {
+                        if self.busy.is_none() {
                             ui.label(ui::muted("Checks haven't run yet."));
                         }
-                    });
-                    // The newest output, so a slow or stuck step is easy to see.
-                    if self.busy.is_some() {
-                        let lines = proc::live_lines_of(&self.session.slug);
-                        if !lines.is_empty() {
-                            ui::inset(ui, |ui| {
-                                for l in &lines {
-                                    ui.add(
-                                        egui::Label::new(
-                                            ui::mono(l).size(ui::SMALL).color(MUTED()),
-                                        )
-                                        .truncate(),
-                                    );
-                                }
-                            });
+                        // The newest output, so a slow or stuck step is easy to see.
+                        if self.busy.is_some() {
+                            let lines = proc::live_lines_of(&self.session.slug);
+                            if !lines.is_empty() {
+                                ui::inset(ui, |ui| {
+                                    // A long row of test dots is cut down to fit, so
+                                    // the line ends with its "[ 45%]", not "…".
+                                    let w = ui.fonts_mut(|f| {
+                                        f.glyph_width(&egui::FontId::monospace(ui::SMALL), '.')
+                                    });
+                                    let max = (ui.available_width() / w.max(1.0)) as usize;
+                                    for l in &lines {
+                                        ui.add(
+                                            egui::Label::new(
+                                                ui::mono(super::eta::fit_progress(
+                                                    l,
+                                                    max.saturating_sub(1),
+                                                ))
+                                                .size(ui::SMALL)
+                                                .color(MUTED()),
+                                            )
+                                            .truncate(),
+                                        );
+                                    }
+                                });
+                            }
+                            ui.ctx()
+                                .request_repaint_after(std::time::Duration::from_millis(500));
                         }
-                        ui.ctx()
-                            .request_repaint_after(std::time::Duration::from_millis(500));
                     }
+                    Some(c) => self.check_results(ui, &st, &c),
                 }
-                Some(c) => self.check_results(ui, &st, &c),
-            }
-        });
+            });
+        }
         if self.session.outcome.is_some() {
             return;
         }
-        ui.add_space(8.0);
+        if !checks_folded {
+            ui.add_space(8.0);
+        }
         // ---- try it
+        if self.folded(
+            ui,
+            "try",
+            "Try it first",
+            "Run the project, open its folder or editor, or check again",
+            passed,
+        ) {
+            return;
+        }
         ui::card(ui, |ui| {
             ui::section_title(ui, "TRY IT BEFORE PUSHING");
             ui.horizontal_wrapped(|ui| {

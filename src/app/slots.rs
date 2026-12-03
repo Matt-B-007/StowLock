@@ -32,6 +32,8 @@ pub(super) enum SlotState {
     Working {
         label: String,
         secs: u64,
+        /// Time left on the checks, from last time.
+        left: Option<super::eta::Eta>,
     },
     ChecksFailed,
     Stopped,
@@ -55,7 +57,17 @@ impl SlotState {
         match self {
             SlotState::Loaded => "Not checked yet".into(),
             SlotState::Waiting => "Waiting for its turn".into(),
-            SlotState::Working { label, secs } => {
+            SlotState::Working {
+                label,
+                left: Some(e),
+                ..
+            } if e.secs > 0 => format!("{label} · {} left", after_push::clock(e.secs)),
+            SlotState::Working {
+                label,
+                left: Some(e),
+                ..
+            } if e.longer => format!("{label} · longer than last time"),
+            SlotState::Working { label, secs, .. } => {
                 format!("{label} · {}", after_push::clock(*secs))
             }
             SlotState::ChecksFailed => "Checks failed".into(),
@@ -170,6 +182,7 @@ pub(super) fn state_of(
         return SlotState::Working {
             label: b.clone(),
             secs,
+            left: super::eta::check_left(s),
         };
     }
     if let Some((f, _)) = error {

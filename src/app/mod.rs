@@ -36,6 +36,7 @@ mod action_bar;
 mod active_ui;
 mod after_push;
 mod bug_report;
+mod eta;
 mod handle;
 mod health_ui;
 mod help;
@@ -134,8 +135,6 @@ enum Tab {
     Settings,
     /// Everything going on: every project in the list.
     Overview,
-    /// Push several projects at once.
-    PushAll,
 }
 
 enum UpdateState {
@@ -170,8 +169,11 @@ struct Session {
     job_memo: std::collections::BTreeMap<String, (ui::Lane, String)>,
     /// The jobs being re-checked alone (empty = everything).
     rechecking: Vec<String>,
-    /// The job running now and when it started (for its elapsed time).
-    job_clock: Option<(String, Instant)>,
+    /// How long each job took the last time the checks passed (seconds).
+    usual: std::collections::BTreeMap<String, u64>,
+    /// Finished sections on Stage you've opened again (they fold up once
+    /// the checks pass).
+    opened: std::collections::BTreeSet<&'static str>,
     /// The next check runs without the sandbox (once).
     no_sandbox_once: bool,
     /// Waiting its turn for checks, and since when.
@@ -248,7 +250,8 @@ impl Session {
             jobs: None,
             job_memo: Default::default(),
             rechecking: Vec::new(),
-            job_clock: None,
+            usual: Default::default(),
+            opened: Default::default(),
             no_sandbox_once: false,
             queued: None,
             queued_at: None,
@@ -453,6 +456,8 @@ pub struct App {
     settings_seen: &'static str,
     /// The section last picked from the list, lit until you scroll.
     settings_picked: Option<&'static str>,
+    /// Settings › Checks › Advanced is open.
+    checks_advanced: bool,
     /// Where the About card starts (for the room left below it).
     about_top: f32,
     /// The "Push several projects" page.
@@ -654,6 +659,7 @@ impl App {
             settings_side: false,
             settings_seen: "",
             settings_picked: None,
+            checks_advanced: false,
             about_top: 0.0,
             batch: Default::default(),
             tags_cache: Default::default(),
@@ -965,9 +971,6 @@ impl eframe::App for App {
         if self.tab == Tab::Stage {
             self.action_bar(root);
         }
-        if self.tab == Tab::PushAll {
-            self.push_all_bar(root);
-        }
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -1034,7 +1037,6 @@ impl eframe::App for App {
                         Tab::Report => self.report_screen(ui),
                         Tab::Settings => self.settings_screen(ui),
                         Tab::Overview => self.overview_screen(ui),
-                        Tab::PushAll => self.push_all_screen(ui),
                     }
                     ui.add_space(16.0);
                 });
@@ -1046,7 +1048,13 @@ impl eframe::App for App {
         self.quit_window(ctx);
         self.tidy_slots();
         self.show_progress_outside(ctx);
-        if let Some((t, at)) = &self.toast {
+        // A toast waits while a pop-up is open, so two things don't talk
+        // at once (docs/notices.md); it shows when the pop-up closes.
+        if ctx.memory(|m| m.top_modal_layer().is_some()) {
+            if let Some((_, at)) = &mut self.toast {
+                *at = Instant::now();
+            }
+        } else if let Some((t, at)) = &self.toast {
             let gap = if self.tab == Tab::Stage { 88.0 } else { 24.0 };
             if !ui::toast(ctx, t, at.elapsed().as_secs_f32(), gap) {
                 self.toast = None;

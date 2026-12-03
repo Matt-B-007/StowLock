@@ -469,7 +469,6 @@ impl App {
         self.session.jobs = None;
         self.session.job_memo.clear();
         self.session.rechecking.clear();
-        self.session.job_clock = None;
         self.log
             .for_project(&self.session.slug)
             .begin_run(&format!("Stage {}", self.session.slug));
@@ -526,7 +525,6 @@ impl App {
         self.session.checks = None;
         // The workflow may have changed (a fixed zip, or an edit by hand).
         self.session.jobs = None;
-        self.session.job_clock = None;
         self.session.rechecking = jobs.clone();
         if jobs.is_empty() {
             self.session.job_memo.clear();

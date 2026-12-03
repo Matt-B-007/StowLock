@@ -133,8 +133,15 @@ impl App {
                     if self.session.tag.is_empty() && self.session.mode == Mode::Update {
                         self.session.tag = String::new();
                     }
+                    let dir = st.dir.clone();
                     self.session.stage = Some(Arc::new(st));
                     self.session.jobs = None;
+                    // For the countdown: the jobs, and how long each took
+                    // the last time the checks passed.
+                    self.ensure_jobs(&dir);
+                    self.session.usual = ProjectsState::load(&self.paths)
+                        .get(&self.session.slug)
+                        .check_secs;
                     // Unpacked; the checks run next.
                     if self.busy.is_some() {
                         self.busy = Some("Checking".into());
@@ -240,6 +247,24 @@ impl App {
             Msg::Checked(c) => {
                 let ready =
                     c.tests.status == TestStatus::Passed && c.secrets.is_empty() && !c.partial;
+                // How long each job took, kept for next time's countdown
+                // when they passed (a re-check updates just its jobs).
+                let times = crate::proc::take_job_times(&self.session.slug);
+                if c.tests.status == TestStatus::Passed && !times.is_empty() {
+                    let mut usual = std::mem::take(&mut self.session.usual);
+                    // A full check replaces the old times (jobs come and go).
+                    if !c.partial {
+                        usual.clear();
+                    }
+                    for (job, secs) in times {
+                        usual.insert(job, secs.max(1));
+                    }
+                    let keep = usual.clone();
+                    let _ = ProjectsState::update(&self.paths, &self.session.slug, |p| {
+                        p.check_secs = keep;
+                    });
+                    self.session.usual = usual;
+                }
                 self.session.checks = Some(Arc::new(c));
                 self.record_health(self.session.mode == Mode::Update);
                 // Ready means pushable: a passing check with a blocker (the
@@ -247,9 +272,13 @@ impl App {
                 let ready = ready && self.push_blockers_now().is_empty();
                 if ready && self.session.review_when_ready && self.config.ready_popup {
                     // The pop-up (or a corner notice) says so, for whichever
-                    // project it is.
+                    // project it is. Not for the one you're looking at on
+                    // Stage: its Ready card says so, with the push button
+                    // (docs/notices.md: one notice per thing).
                     self.session.review_when_ready = false;
-                    if !self.ready.contains(&self.slot_id) {
+                    let watching =
+                        !self.in_background && self.tab == Tab::Stage && self.was_focused;
+                    if !watching && !self.ready.contains(&self.slot_id) {
                         self.ready.push(self.slot_id);
                     }
                     let slot = self.slot_id;

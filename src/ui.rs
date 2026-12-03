@@ -45,7 +45,7 @@ const DARK: Pal = Pal {
     hover: rgb(0x212A37),
     border: rgb(0x263040),
     text: rgb(0xE8EDF4),
-    muted: rgb(0x9AA6B8),
+    muted: rgb(0xB0BBCB),
     accent: rgb(0x34D399),
     accent_btn: rgb(0x34D399),
     on_accent: rgb(0x0C1016),
@@ -64,7 +64,7 @@ const LIGHT: Pal = Pal {
     hover: rgb(0xE9EEF4),
     border: rgb(0xDCE3EB),
     text: rgb(0x0F1620),
-    muted: rgb(0x556274),
+    muted: rgb(0x465264),
     accent: rgb(0x047857),
     accent_btn: rgb(0x047857),
     on_accent: rgb(0xFFFFFF),
@@ -108,6 +108,9 @@ pub fn TEXT() -> Color32 {
 }
 pub fn MUTED() -> Color32 {
     pal().muted
+}
+pub fn HOVER() -> Color32 {
+    pal().hover
 }
 pub fn ACCENT() -> Color32 {
     pal().accent
@@ -405,7 +408,7 @@ pub const HEADING: f32 = 16.0;
 /// Normal text and buttons.
 pub const BODY: f32 = 14.0;
 /// Help lines, details, badges.
-pub const SMALL: f32 = 12.5;
+pub const SMALL: f32 = 13.0;
 
 /// A screen's title.
 pub fn title(ui: &mut Ui, text: &str, subtitle: &str) {
@@ -524,6 +527,84 @@ pub fn card_active<R>(ui: &mut Ui, active: bool, add: impl FnOnce(&mut Ui) -> R)
             add(ui)
         })
         .inner
+}
+
+/// A small "?" that explains a term when you hover over it (or focus it).
+pub fn help_mark(ui: &mut Ui, text: &str) -> egui::Response {
+    let r = ui.add(
+        egui::Label::new(
+            RichText::new(icon::CIRCLE_HELP)
+                .size(SMALL + 1.0)
+                .color(MUTED()),
+        )
+        .sense(egui::Sense::hover()),
+    );
+    named(r, "What does this mean?").on_hover_text(text)
+}
+
+/// A finished section folded to one line: a chevron, its name and a short
+/// summary. Clicking it opens (or folds) the section. Named for screen
+/// readers: "Checks, folded" or "Checks, open".
+pub fn fold_row(ui: &mut Ui, open: bool, title: &str, summary: &str) -> egui::Response {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 44.0), egui::Sense::click());
+    let p = ui.painter();
+    let fill = if resp.hovered() { HOVER() } else { CARD() };
+    p.rect(
+        rect,
+        CornerRadius::same(12),
+        fill,
+        Stroke::new(1.0_f32, accent_alpha(0.18)),
+        egui::StrokeKind::Inside,
+    );
+    // The chevron, drawn: right when folded, down when open.
+    let mut x = rect.left() + 18.0;
+    let c = egui::pos2(x + 5.0, rect.center().y);
+    let pts = if open {
+        [
+            c + Vec2::new(-4.5, -2.5),
+            c + Vec2::new(0.0, 2.5),
+            c + Vec2::new(4.5, -2.5),
+        ]
+    } else {
+        [
+            c + Vec2::new(-2.0, -5.0),
+            c + Vec2::new(3.0, 0.0),
+            c + Vec2::new(-2.0, 5.0),
+        ]
+    };
+    p.line(pts.to_vec(), Stroke::new(1.8_f32, MUTED()));
+    x += 24.0;
+    let t = p.layout_no_wrap(
+        title.to_string(),
+        egui::FontId::new(BODY, egui::FontFamily::Name("semibold".into())),
+        TEXT(),
+    );
+    let tw = t.size().x;
+    p.galley(egui::pos2(x, rect.center().y - t.size().y / 2.0), t, TEXT());
+    x += tw.max(120.0) + 16.0;
+    let room = rect.right() - 16.0 - x;
+    if room > 40.0 {
+        let job = egui::text::LayoutJob {
+            wrap: egui::text::TextWrapping::truncate_at_width(room),
+            ..egui::text::LayoutJob::single_section(
+                summary.to_string(),
+                egui::TextFormat::simple(egui::FontId::proportional(SMALL), MUTED()),
+            )
+        };
+        let s = ui.fonts_mut(|f| f.layout_job(job));
+        ui.painter().galley(
+            egui::pos2(x, rect.center().y - s.size().y / 2.0),
+            s,
+            MUTED(),
+        );
+    }
+    let state = if open { "open" } else { "folded" };
+    resp.ctx.accesskit_node_builder(resp.id, |n| {
+        n.set_role(egui::accesskit::Role::Button);
+        n.set_label(format!("{title}, {state}"));
+    });
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// An on/off switch with its label (one control: clicking either part
@@ -1124,25 +1205,13 @@ pub fn job_lane(ui: &mut Ui, name: &str, detail: &str, lane: Lane, right: &str) 
                 };
                 if !right.is_empty() {
                     // This job alone; the bottom bar has the total.
-                    ui.label(mono(right).size(SMALL).color(MUTED()))
-                        .on_hover_text("How long this job has taken");
+                    ui.label(mono(right).size(SMALL).color(TEXT()))
+                        .on_hover_text("This job's time: left, from last time, or so far");
                 }
                 if running {
-                    // An indeterminate bar: a band sweeping across.
-                    let (r, _) =
-                        ui.allocate_exact_size(Vec2::new(120.0, 6.0), egui::Sense::hover());
-                    let p = ui.painter();
-                    p.rect_filled(r, CornerRadius::same(3), BORDER());
-                    let t = (ui.input(|i| i.time) as f32 * 0.6).fract();
-                    let w = r.width() * 0.35;
-                    let x = r.left() + (r.width() + w) * t - w;
-                    let band = egui::Rect::from_min_max(
-                        egui::pos2(x.max(r.left()), r.top()),
-                        egui::pos2((x + w).min(r.right()), r.bottom()),
-                    );
-                    if band.width() > 0.0 {
-                        p.rect_filled(band, CornerRadius::same(3), ACCENT());
-                    }
+                    // The ring on the checks card shows how far along; the
+                    // row says it's the one running.
+                    ui.label(semibold("Running", SMALL).color(ACCENT()));
                 } else {
                     ui.label(RichText::new(word).size(SMALL).color(col));
                 }
@@ -1496,14 +1565,14 @@ mod tests {
     }
 
     /// House Standard v1.3: every text colour on every surface, both themes
-    /// (text ≥ 12.3:1, muted ≥ 5.0:1, accent and status ≥ 4.5:1), plus the
+    /// (text ≥ 12.3:1, muted ≥ 6.7:1, small text included, accent and status ≥ 4.5:1), plus the
     /// ink or white on filled accent buttons.
     #[test]
     fn every_text_colour_is_readable_in_both_themes() {
         for (name, p) in [("dark", &DARK), ("light", &LIGHT)] {
             for (fg, fg_name, min) in [
                 (p.text, "text", 12.3),
-                (p.muted, "muted", 5.0),
+                (p.muted, "muted", 6.7),
                 (p.accent, "accent", 4.5),
                 (p.success, "success", 4.5),
                 (p.warning, "warning", 4.5),

@@ -96,9 +96,55 @@ thread_local! {
     static LIVE_KEY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
+/// The check job running for each project, and since when; and how long
+/// each finished job took (for the countdown and for next time).
+static LIVE_JOB: LiveMap<(String, std::time::Instant)> = std::sync::Mutex::new(None);
+static JOB_TIMES: LiveMap<Vec<(String, u64)>> = std::sync::Mutex::new(None);
+
 /// Say which project the work on this thread is for (at a job's start).
 pub fn set_live_key(project: &str) {
     LIVE_KEY.with(|k| *k.borrow_mut() = project.to_string());
+    // New work: the last run's job timings don't carry over.
+    if let Ok(mut m) = LIVE_JOB.lock() {
+        m.get_or_insert_with(Default::default).remove(project);
+    }
+    if let Ok(mut m) = JOB_TIMES.lock() {
+        m.get_or_insert_with(Default::default).remove(project);
+    }
+}
+
+/// The check job running for a project and how many seconds it has run.
+pub fn live_job_of(project: &str) -> Option<(String, u64)> {
+    let m = LIVE_JOB.lock().ok()?;
+    let (job, since) = m.as_ref()?.get(project)?;
+    Some((job.clone(), since.elapsed().as_secs()))
+}
+
+/// How long each job of a project's check took, in order, the last one
+/// ending now; and forget them.
+pub fn take_job_times(project: &str) -> Vec<(String, u64)> {
+    let last = LIVE_JOB
+        .lock()
+        .ok()
+        .and_then(|mut m| m.get_or_insert_with(Default::default).remove(project));
+    let mut times = JOB_TIMES
+        .lock()
+        .ok()
+        .and_then(|mut m| m.get_or_insert_with(Default::default).remove(project))
+        .unwrap_or_default();
+    if let Some((job, since)) = last {
+        times.push((job, since.elapsed().as_secs()));
+    }
+    times
+}
+
+/// "[test] Run the tests" -> "test".
+fn job_of(label: &str) -> Option<&str> {
+    label
+        .strip_prefix('[')?
+        .split(']')
+        .next()
+        .filter(|j| !j.is_empty())
 }
 
 fn live_key() -> String {
@@ -116,6 +162,24 @@ pub fn live_label_of(project: &str) -> String {
 
 pub fn set_live_label(label: &str) {
     let key = live_key();
+    // A new job starting: the one before it has finished.
+    if let Some(job) = job_of(label) {
+        if let Ok(mut m) = LIVE_JOB.lock() {
+            let m = m.get_or_insert_with(Default::default);
+            if m.get(&key).is_none_or(|(j, _)| j != job) {
+                if let Some((done, since)) =
+                    m.insert(key.clone(), (job.to_string(), std::time::Instant::now()))
+                {
+                    if let Ok(mut t) = JOB_TIMES.lock() {
+                        t.get_or_insert_with(Default::default)
+                            .entry(key.clone())
+                            .or_default()
+                            .push((done, since.elapsed().as_secs()));
+                    }
+                }
+            }
+        }
+    }
     if let Ok(mut m) = LIVE_LABEL.lock() {
         m.get_or_insert_with(Default::default)
             .insert(key, label.to_string());
@@ -162,6 +226,33 @@ fn live_push(key: &str, text: &str) {
         while l.len() > LIVE_LINES {
             l.pop_front();
         }
+    }
+}
+
+#[cfg(test)]
+mod live_job_tests {
+    use super::*;
+
+    #[test]
+    fn job_times_follow_the_labels() {
+        std::thread::spawn(|| {
+            set_live_key("timing-test");
+            assert!(live_job_of("timing-test").is_none());
+            set_live_label("[test] Install tools");
+            set_live_label("[test] Run the tests");
+            set_live_label("downloading something");
+            assert_eq!(live_job_of("timing-test").unwrap().0, "test");
+            set_live_label("[lint] Check");
+            let t = take_job_times("timing-test");
+            assert_eq!(
+                t.iter().map(|(j, _)| j.as_str()).collect::<Vec<_>>(),
+                ["test", "lint"]
+            );
+            assert!(live_job_of("timing-test").is_none());
+            assert!(take_job_times("timing-test").is_empty());
+        })
+        .join()
+        .unwrap();
     }
 }
 

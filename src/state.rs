@@ -30,6 +30,9 @@ pub struct ProjectState {
     pub pass_env: bool,
     /// "Keep it" was chosen for a folder whose repo was deleted on GitHub.
     pub keep_without_github: bool,
+    /// How long each check job took the last time it passed (seconds), for
+    /// the countdown while the checks run.
+    pub check_secs: BTreeMap<String, u64>,
     pub updated_at: Option<String>,
 }
 

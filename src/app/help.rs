@@ -18,10 +18,12 @@ pub(super) enum Cmd {
     Overview,
     /// Push every project that's ready, from one page.
     PushAll,
+    /// Run the checks again on the project on screen.
+    Recheck,
 }
 
 /// Every command: (what it's called, its shortcut, what it does).
-pub(super) const COMMANDS: [(&str, &str, Cmd); 16] = [
+pub(super) const COMMANDS: [(&str, &str, Cmd); 17] = [
     ("Open a project zip", "Ctrl+O", Cmd::OpenZip),
     ("Go to Stage", "Ctrl+1", Cmd::Go(Tab::Stage)),
     ("Go to Projects", "Ctrl+2", Cmd::Go(Tab::Projects)),
@@ -36,6 +38,7 @@ pub(super) const COMMANDS: [(&str, &str, Cmd); 16] = [
     ("Push (on the review screen)", "Ctrl+Enter", Cmd::Shortcuts),
     ("Everything going on", "", Cmd::Overview),
     ("Push all ready projects", "", Cmd::PushAll),
+    ("Re-check this project", "", Cmd::Recheck),
     ("Next project in the list", "Alt+Down", Cmd::Shortcuts),
     ("Previous project in the list", "Alt+Up", Cmd::Shortcuts),
 ];
@@ -123,6 +126,16 @@ impl App {
                 self.scroll_top = true;
             }
             Cmd::PushAll => self.open_push_all(),
+            Cmd::Recheck => {
+                if self.busy.is_some() {
+                    self.toast("Please wait for the current step to finish.");
+                } else if self.session.stage.is_none() {
+                    self.toast("Load a project zip first: there's nothing to check yet.");
+                } else {
+                    self.tab = Tab::Stage;
+                    self.recheck();
+                }
+            }
         }
     }
 

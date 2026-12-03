@@ -68,6 +68,7 @@ pub(super) struct Batch {
 }
 
 impl Batch {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn finished(&self) -> bool {
         !self.rows.is_empty()
             && self.rows.iter().all(|r| {
@@ -126,34 +127,28 @@ impl App {
         })
     }
 
-    /// Open the page with every project that's ready to push.
+    /// Every project that's ready to push, in the ready pop-up (blocked ones
+    /// too: their row says why, and can't be ticked). One place to push
+    /// several from.
     pub(super) fn open_push_all(&mut self) {
-        // Pushes running: show them, rather than starting a new list (that
-        // threw away the ones still waiting).
+        // Pushes running: the pop-up shows them, rather than starting a new
+        // list (that threw away the ones still waiting).
         if self.batch.running {
-            self.tab = Tab::PushAll;
-            self.ready.clear();
+            self.ready = self.batch.rows.iter().map(|r| r.id).collect();
             return;
         }
         let ids: Vec<u64> = self
             .slot_views()
             .into_iter()
-            // Blocked ones too: their row says why, and can't be ticked.
             .filter(|v| matches!(v.state, SlotState::Ready | SlotState::Blocked(_)))
             .map(|v| v.id)
             .collect();
-        let rows = ids
-            .into_iter()
-            .filter_map(|id| self.batch_row(id))
-            .collect();
-        self.batch = Batch {
-            rows,
-            opened: Some(Instant::now()),
-            ..Default::default()
-        };
-        self.ready.clear();
-        self.tab = Tab::PushAll;
-        self.scroll_top = true;
+        if ids.is_empty() {
+            self.toast("Nothing is ready to push yet.");
+            return;
+        }
+        self.ready = ids.clone();
+        self.popup_rows(&ids);
     }
 
     /// Rows for the ready pop-up (made again when the ready list changes;
@@ -276,31 +271,7 @@ impl App {
         }
     }
 
-    /// The page.
-    pub(super) fn push_all_screen(&mut self, ui: &mut egui::Ui) {
-        if self.batch.rows.len() == 1 {
-            ui::title(ui, "Push a project", "Check it over, then push it.");
-        } else {
-            ui::title(
-                ui,
-                "Push several projects",
-                "Each is pushed in turn. One that doesn't push doesn't stop the others.",
-            );
-        }
-        ui.add_space(8.0);
-        if self.batch.rows.is_empty() {
-            ui::card(ui, |ui| {
-                ui.label(ui::muted("Nothing is ready to push right now."));
-            });
-            return;
-        }
-        if let Some(id) = self.batch_rows_ui(ui) {
-            self.select_slot(id);
-            self.open_review();
-        }
-    }
-
-    /// The rows, on the Push all page and in the ready pop-up alike: a tick
+    /// The rows in the ready pop-up: a tick
     /// box each, what will happen, the checks, any blocker or extra tick,
     /// and how its push is going. Returns a project whose "Full review…"
     /// was clicked.
@@ -429,80 +400,6 @@ impl App {
             ui.add_space(8.0);
         }
         review
-    }
-
-    /// The page's bottom bar: Back, and one button that says how many.
-    pub(super) fn push_all_bar(&mut self, root: &mut egui::Ui) {
-        egui::Panel::bottom("push_all_actions")
-            .frame(
-                egui::Frame::new()
-                    .fill(ui::CARD())
-                    .inner_margin(egui::Margin::symmetric(16, 12))
-                    .stroke(egui::Stroke::new(1.0_f32, BORDER())),
-            )
-            .show(root, |ui| {
-                let n = self.batch.rows.iter().filter(|r| r.will_push()).count();
-                let running = self.batch.running;
-                let finished = self.batch.finished();
-                let armed = self
-                    .batch
-                    .opened
-                    .map(|t| t.elapsed() >= Duration::from_millis(500))
-                    .unwrap_or(true);
-                if let (false, Some(t)) = (armed, self.batch.opened) {
-                    ui.ctx().request_repaint_after(
-                        Duration::from_millis(500).saturating_sub(t.elapsed()),
-                    );
-                }
-                let mut back = false;
-                let mut go = false;
-                ui.horizontal(|ui| {
-                    if running {
-                        let done = self
-                            .batch
-                            .rows
-                            .iter()
-                            .filter(|r| {
-                                matches!(r.state, Some(RowState::Done(_) | RowState::Failed(_)))
-                            })
-                            .count();
-                        let total = self.batch.rows.iter().filter(|r| r.state.is_some()).count();
-                        ui.label(format!("Pushing {} of {total}…", (done + 1).min(total)));
-                    } else if finished {
-                        ui.label(ui::muted(
-                            "Done. Each project's GitHub build shows in its row in the list.",
-                        ));
-                    } else {
-                        ui.label(ui::muted("Ctrl+Enter pushes · Esc goes back"));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if !running && !finished {
-                            let label =
-                                format!("Push {n} project{}", if n == 1 { "" } else { "s" });
-                            go =
-                                ui::primary_glow(ui, &label, n > 0 && armed && self.busy.is_none())
-                                    .clicked();
-                        }
-                        let back_label = if finished { "Back to Stage" } else { "Back" };
-                        back = ui::button(ui, "", back_label).clicked();
-                    });
-                });
-                // Keys: the same as the single review page.
-                if !running && !finished && n > 0 && armed {
-                    go |= ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Enter));
-                }
-                if !running {
-                    back |=
-                        ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-                }
-                if go {
-                    self.start_push_all();
-                }
-                if back {
-                    self.tab = Tab::Stage;
-                    self.batch = Batch::default();
-                }
-            });
     }
 }
 

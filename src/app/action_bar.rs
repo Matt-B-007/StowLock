@@ -223,6 +223,12 @@ impl App {
                             }
                             return;
                         }
+                        // Passed: the Ready card on the page has the push
+                        // button (one place to push from). This one stays for
+                        // pushing past a check, which goes through the review.
+                        if self.checks_passed() || busy.is_some() || s.checks.is_none() {
+                            return;
+                        }
                         let ok = busy.is_none() && blockers.is_empty();
                         if ui::primary_glow(ui, &ui::with_icon(ui::icon::UPLOAD, "Review & push…"), ok).clicked() {
                             self.session.confirm = true;
@@ -259,10 +265,25 @@ impl App {
                 } else {
                     format!("Waiting: starts after {}", ahead.join(", "))
                 }
-            } else if several {
-                format!("{busy} {slug} · {} total", after_push::clock(secs))
             } else {
-                format!("{busy} · {} total", after_push::clock(secs))
+                let who = if several {
+                    format!("{busy} {slug}")
+                } else {
+                    busy.to_string()
+                };
+                // A countdown from last time's checks; counting up on a
+                // project's first check, or once past last time's length.
+                match super::eta::check_left(&self.session) {
+                    Some(e) if e.secs > 0 => {
+                        format!("{who} · about {} left", after_push::clock(e.secs))
+                    }
+                    Some(e) if e.longer => format!(
+                        "{who} · taking longer than last time · {} so far",
+                        after_push::clock(secs)
+                    ),
+                    Some(_) => format!("{who} · finishing up"),
+                    None => format!("{who} · {} total", after_push::clock(secs)),
+                }
             };
             ui.add(egui::Label::new(text).truncate());
             let cancel = if self.session.queued.is_some() {

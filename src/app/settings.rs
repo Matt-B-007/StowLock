@@ -124,6 +124,8 @@ impl App {
         ui.add_space(8.0);
         self.checks_cards(ui);
         ui.add_space(8.0);
+        self.safety_card(ui);
+        ui.add_space(8.0);
         self.privacy_card(ui);
         ui.add_space(8.0);
         self.help_card(ui);
@@ -256,16 +258,111 @@ impl App {
         });
     }
 
+    /// Checks: the three recommended switches, then everything else under
+    /// Advanced (folded, unless something there was changed).
     fn checks_cards(&mut self, ui: &mut egui::Ui) {
         self.jump_here(ui, "Checks");
+        let bwrap = crate::sandbox::available();
         ui::card(ui, |ui| {
             ui::section_title(ui, "Checks before pushing");
+            ui.add(
+                egui::Label::new(ui::muted(
+                    "What runs before anything is pushed. The recommended settings suit most projects.",
+                ))
+                .wrap(),
+            );
+            ui.add_space(6.0);
             ui::setting_switch(
                 ui,
                 &mut self.config.run_tests_before_push,
-                "Run tests",
-                "Checks the project before anything goes to GitHub.",
+                "Run the project's tests before pushing",
+                "Runs the jobs in .github/workflows here first. A failure blocks the push.",
             );
+            // One switch for the four that make the checks behave like
+            // GitHub's machine (each is under Advanced too).
+            let c = &self.config;
+            let like = c.match_github_checks
+                && c.clean_test_home
+                && c.github_fonts
+                && (c.sandbox_checks || !bwrap);
+            let mut on = like;
+            ui::setting_switch(
+                ui,
+                &mut on,
+                "Behave like GitHub's machine",
+                "A sandbox, a fresh home folder and GitHub's fonts, so a pass here should pass there.",
+            );
+            if on != like {
+                let c = &mut self.config;
+                c.match_github_checks = on;
+                c.clean_test_home = on;
+                c.github_fonts = on;
+                c.sandbox_checks = on && bwrap;
+            }
+            ui::setting_switch(
+                ui,
+                &mut self.config.block_on_secrets,
+                "Block pushes with possible secrets",
+                "Keys and passwords found in the project stop the push until you check them. You can mark a finding as not a secret.",
+            );
+            let d = crate::config::Config::default();
+            let c = &self.config;
+            let recommended = c.run_tests_before_push
+                && like
+                && c.block_on_secrets
+                && !c.offline_checks
+                && c.checks_at_once == d.checks_at_once
+                && c.test_timeout_secs == d.test_timeout_secs;
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if recommended {
+                    ui.label(
+                        RichText::new(format!(
+                            "{}  You're on the recommended settings.",
+                            ui::icon::CHECK
+                        ))
+                        .color(ui::SUCCESS())
+                        .size(ui::SMALL),
+                    );
+                } else {
+                    ui.label(
+                        ui::muted("Some checks differ from the recommended settings.")
+                            .size(ui::SMALL),
+                    );
+                    if ui::small_btn(ui, "Use the recommended settings").clicked() {
+                        let c = &mut self.config;
+                        c.run_tests_before_push = true;
+                        c.match_github_checks = true;
+                        c.clean_test_home = true;
+                        c.github_fonts = true;
+                        c.sandbox_checks = bwrap;
+                        c.offline_checks = false;
+                        c.block_on_secrets = true;
+                        c.checks_at_once = d.checks_at_once;
+                        c.test_timeout_secs = d.test_timeout_secs;
+                    }
+                }
+            });
+        });
+        ui.add_space(8.0);
+        // Advanced: folded to one line until you open it.
+        let open = self.checks_advanced;
+        if ui::fold_row(
+            ui,
+            open,
+            "Advanced",
+            "How many at once, time limit, the pop-up, each GitHub-like setting, container jobs, exact mode",
+        )
+        .clicked()
+        {
+            self.checks_advanced = !open;
+        }
+        if !self.checks_advanced {
+            return;
+        }
+        ui.add_space(6.0);
+        ui::card(ui, |ui| {
+            ui::section_title(ui, "Advanced");
             ui::setting(
                 ui,
                 "Projects checked at once",
@@ -298,10 +395,8 @@ impl App {
                 "Pop-up when ready to push",
                 "Off: the list under Stage still shows it, and a desktop notification when StowLock isn't in front.",
             );
-        });
-        ui.add_space(8.0);
-        ui::card(ui, |ui| {
-            ui::section_title(ui, "Match GitHub");
+            ui.add_space(6.0);
+            ui::section_title(ui, "Match GitHub, one by one");
             ui::setting_switch(
                 ui,
                 &mut self.config.match_github_checks,
@@ -320,7 +415,6 @@ impl App {
                 "GitHub's fonts only",
                 "DejaVu, Liberation and emoji, as on GitHub's machine.",
             );
-            let bwrap = crate::sandbox::available();
             ui.add_enabled_ui(bwrap && self.config.clean_test_home, |ui| {
                 ui::setting_switch(
                     ui,
@@ -392,15 +486,11 @@ impl App {
                 );
             }
         });
-        ui.add_space(8.0);
+    }
+
+    fn safety_card(&mut self, ui: &mut egui::Ui) {
         ui::card(ui, |ui| {
-            ui::section_title(ui, "Safety and space");
-            ui::setting_switch(
-                ui,
-                &mut self.config.block_on_secrets,
-                "Block pushes with possible secrets",
-                "You can mark a finding as not a secret.",
-            );
+            ui::section_title(ui, "Space");
             if self.cache_size.is_none() {
                 self.cache_size = Some(u64::MAX); // measuring
                 let paths = self.paths.clone();

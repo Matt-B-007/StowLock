@@ -4,6 +4,30 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.4.0-beta.12] - 2026-12-01
+
+The release candidate again, with the layout cleaned up after a UX review: less on screen at once, clearer text, and one obvious place to push from.
+
+### Changed
+- **Ready to push, at the top of Stage.** Once the checks pass, a card at the top says so (what passed, how long it took, no secrets) with **Push vX to GitHub** and **Review files first** right there, and Ctrl+Enter pushes. Pushing shows the pop-up with the push going through, which then closes itself.
+- **One place to push from.** With the checks passed, the bottom bar only shows where things stand; its push button is gone. (It still appears for pushing past a check, which goes through the review.) The Push all page is folded into the ready pop-up: Ctrl+K › Push all ready projects opens it with every ready project, and blocked ones listed with the reason.
+- **Finished sections fold up.** After the checks pass, Unpacked, Checks and Try it first each shrink to one line with a short summary. Click one to open it. A section that needs you (a large file, a failed check) stays open.
+- **The checks count down on a ring.** While the checks run, a ring at the top of the checks card shows the time left (from last time) with what's happening beside it. The first check of a project shows the time so far and says it's timing the run. The running job's row says "Running" with its own time instead of the moving bar.
+- **A failed GitHub build puts the fix first.** **Copy fix prompt for AI** is the main button, then Re-run on GitHub and the build log. **Delete release and tag…** is set apart below a line, with what it's for.
+- **Simpler Settings › Checks.** Three recommended switches in plain words (run the tests, behave like GitHub's machine, block possible secrets), a line saying when you're on the recommended settings or a button to go back to them, and everything else folded under **Advanced**.
+- **Plainer words.** "Route" is now **Where it goes**. A "?" explains sandbox, clean home and GitHub's fonts on the checks card, and Archive only; a container job's row says how to run it here.
+- **Easier-to-read text.** Secondary text is lighter in the dark theme and darker in the light one (at least 6.7:1 contrast everywhere, up from 5:1), and small text is a little bigger.
+- **One rule for notices** (docs/notices.md): the page says where things stand; a pop-up only for projects you're not looking at; a toast for a quick "done", and it waits while a pop-up is open; a desktop notification only when StowLock isn't in front. So the project on screen gets the Ready card, not a pop-up as well.
+
+## [0.4.0-beta.11] - 2026-12-01
+
+The release candidate again: the checks count down, and test progress reads cleanly.
+
+### Changed
+- **The checks count down.** After a project's checks pass, StowLock keeps how long each job took. Next time, the bar at the bottom reads "Checking · about 4:20 left", the project in the list shows "Checking · 4:20 left", and the running job's row counts down too. A project's first check still counts up, since there's nothing to go by yet. A check that runs past last time's length says "taking longer than last time" rather than sitting at 0:00, and for Python projects it uses pytest's "[ 45%]" to guess what's left.
+- **Test progress reads cleanly while the checks run.** A long row of pytest's dots used to run off the edge and end in "…", which looked like dots piled on top of each other, and the "[ 45%]" at the end was cut off. Now the row of dots is shortened to fit, keeping the newest ones (so an F for a failed test stays visible), and the line always ends with its percentage.
+- **Ctrl+K can re-check the project** on screen ("Re-check this project").
+
 ## [0.4.0-beta.10] - 2026-12-01
 
 The release candidate again, with small fixes to what the check summary says. Nothing here changes whether a push is allowed.
