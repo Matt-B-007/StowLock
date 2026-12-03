@@ -323,6 +323,20 @@ impl App {
                     )
             })
         });
+        // Every one left is blocked: nothing to push here, so the pop-up
+        // closes; each project's row in the list says why.
+        let pushing =
+            self.batch.in_popup && (self.batch.running || self.batch.finished_at.is_some());
+        if !pushing
+            && !self.ready.is_empty()
+            && self.ready.iter().all(|id| {
+                views
+                    .iter()
+                    .any(|v| v.id == *id && matches!(v.state, SlotState::Blocked(_)))
+            })
+        {
+            self.ready.clear();
+        }
         // The one you're reviewing already doesn't need telling.
         if self.session.confirm {
             let me = self.slot_id;
@@ -641,6 +655,28 @@ impl App {
     /// Closing while projects are being checked or pushed: ask first. GitHub
     /// builds don't count: they keep going and are followed again next time.
     pub(super) fn quit_window(&mut self, ctx: &egui::Context) {
+        // The system asked (restart, shutdown, logout): close without asking,
+        // and say in the log what was cut off.
+        if crate::shutdown::asked() && !self.quit_ok {
+            self.quit_ok = true;
+            let running = self.work_running();
+            if running.is_empty() {
+                self.log.info(
+                    "app",
+                    "Closing: the system asked (restart, shutdown or logout)",
+                );
+            } else {
+                self.log.warn(
+                    "app",
+                    &format!(
+                        "Stopped by the system (restart, shutdown or logout) while running: {}",
+                        running.join(", ")
+                    ),
+                );
+            }
+            self.save_config();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         if ctx.input(|i| i.viewport().close_requested())
             && !self.quit_ok
             && !self.work_running().is_empty()

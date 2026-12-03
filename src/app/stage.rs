@@ -2,6 +2,55 @@
 //! The App's stage code (part of the StowLock window).
 use super::*;
 
+/// The Ready card's one line: "3 jobs passed · 2,263 tests · no secrets ·
+/// 4 min 48 s".
+pub(super) fn ready_headline(summary: &str, jobs: usize, no_secrets: bool, ms: u128) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    match jobs {
+        0 => {}
+        1 => parts.push("1 job passed".into()),
+        n => parts.push(format!("{n} jobs passed")),
+    }
+    // The last "N passed" (or "N tests passed") in the summary.
+    let re = crate::re!(r"(\d+) (?:tests? )?passed");
+    if let Some(n) = re
+        .captures_iter(summary)
+        .last()
+        .and_then(|c| c[1].parse::<u64>().ok())
+    {
+        let digits = n.to_string();
+        let mut grouped = String::new();
+        for (i, ch) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i) % 3 == 0 {
+                grouped.push(',');
+            }
+            grouped.push(ch);
+        }
+        parts.push(format!("{grouped} test{}", if n == 1 { "" } else { "s" }));
+    }
+    if no_secrets {
+        parts.push("no secrets".into());
+    }
+    parts.push(crate::clock::took(ms));
+    parts.join(" · ")
+}
+
+#[cfg(test)]
+mod headline_tests {
+    #[test]
+    fn the_ready_line_is_short() {
+        let s = "Passed: Ran 8 of 11 GitHub steps here · 3 steps only for GitHub's machine · 3436 passed, 19 skipped · jobs: test passed, rust passed, lint passed";
+        assert_eq!(
+            super::ready_headline(s, 3, true, 403_000),
+            "3 jobs passed · 3,436 tests · no secrets · 6 min 43 s"
+        );
+        assert_eq!(
+            super::ready_headline("Passed: 1 test passed", 1, false, 900),
+            "1 job passed · 1 test · 900 ms"
+        );
+    }
+}
+
 impl App {
     pub(super) fn banners(&mut self, ui: &mut egui::Ui) {
         self.downloads_banner(ui);
@@ -1029,17 +1078,20 @@ impl App {
                     );
                     ui.vertical(|ui| {
                         ui.label(ui::semibold("Ready to push", ui::HEADING + 2.0).color(TEXT()));
-                        let secrets = if c.secrets.is_empty() {
-                            " · no secrets found"
-                        } else {
-                            ""
-                        };
+                        // The headline; the full summary is in the Checks row.
+                        let jobs = self
+                            .session
+                            .jobs
+                            .as_ref()
+                            .map(|(_, here, _)| here.len())
+                            .unwrap_or(0);
                         ui.add(
                             egui::Label::new(
-                                RichText::new(format!(
-                                    "{} · {}{secrets}",
-                                    crate::preflight::summary_detail(&c.tests.summary),
-                                    crate::clock::took(c.tests.duration.as_millis())
+                                RichText::new(ready_headline(
+                                    &c.tests.summary,
+                                    jobs,
+                                    c.secrets.is_empty(),
+                                    c.tests.duration.as_millis(),
                                 ))
                                 .color(TEXT()),
                             )

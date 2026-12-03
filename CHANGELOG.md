@@ -4,6 +4,23 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.4.0-beta.13] - 2026-12-02
+
+The release candidate again: actionlint without installing it, a clean close on restart, and smaller fixes from using beta.12.
+
+### Added
+- **StowLock fetches actionlint itself.** A project whose workflows or scripts use actionlint (the GitHub Actions workflow checker) no longer has its checks skipped when actionlint isn't installed: StowLock downloads version 1.7.12 from actionlint's GitHub releases into its own tools folder, checks it against the release's published checksums, and uses it. Nothing system-wide, no password. Clear caches removes it with the other tools. Offline, the step says it can't run here, as before.
+
+### Fixed
+- **A restart, shutdown or logout counts as a normal close.** StowLock now hears the system's "please quit" and closes as if you'd closed the window: settings saved, a clean exit recorded, and the log says so (and what was cut off, if a push or check was running). Restarting with StowLock open used to flag it as an unexpected close.
+- **Health no longer blames Settings for an unexpected close.** "Settings & state" only flags settings that can't be read or saved. How the last run ended has its own line, **Last close**: working after a clean close, "needs attention" after a crash or power loss, with where to find its report.
+- **The pop-up closes when everything in it is blocked**, rather than staying open with nothing to push; each project's row in the list says why. Ctrl+K › Push all says so too.
+- **The countdown counts setting up toward the first job** (making a Python environment before its first step, say), so it no longer reads a little low at the start.
+
+### Tidied
+- **The Ready card says the headline:** "3 jobs passed · 3,436 tests · no secrets · 6 min 43 s". The full summary is in the folded Checks row.
+- A step that can't run here reads "1 step needs `actionlint`, which isn't installed here · GitHub runs it", and the check card no longer repeats "Can't run here:" beside a badge that says it.
+
 ## [0.4.0-beta.12] - 2026-12-01
 
 The release candidate again, with the layout cleaned up after a UX review: less on screen at once, clearer text, and one obvious place to push from.

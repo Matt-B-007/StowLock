@@ -805,6 +805,22 @@ fn several_projects_at_once() {
     // palette's command): both now.
     h.key_press(egui::Key::Escape);
     steps(&mut h, 2);
+    // A pop-up holding only blocked projects has nothing to push: it closes.
+    {
+        let blocked_id = h
+            .state()
+            .slot_views()
+            .into_iter()
+            .find(|v| matches!(v.state, slots::SlotState::Blocked(_)))
+            .map(|v| v.id)
+            .unwrap();
+        h.state_mut().ready = vec![blocked_id];
+    }
+    steps(&mut h, 2);
+    assert!(
+        h.state().ready.is_empty(),
+        "a pop-up of only blocked projects"
+    );
     assert!(h.state().ready.is_empty());
     assert_eq!(h.state().tab, Tab::Stage);
     h.state_mut()

@@ -143,8 +143,16 @@ impl App {
             .filter(|v| matches!(v.state, SlotState::Ready | SlotState::Blocked(_)))
             .map(|v| v.id)
             .collect();
-        if ids.is_empty() {
-            self.toast("Nothing is ready to push yet.");
+        let pushable = self
+            .slot_views()
+            .into_iter()
+            .any(|v| v.state == SlotState::Ready);
+        if !pushable {
+            self.toast(if ids.is_empty() {
+                "Nothing is ready to push yet."
+            } else {
+                "Nothing can be pushed yet: each project's row in the list says why."
+            });
             return;
         }
         self.ready = ids.clone();

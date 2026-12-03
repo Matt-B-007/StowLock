@@ -1,6 +1,6 @@
 [package]
 name = "stowlock"
-version = "0.4.0-beta.12"
+version = "0.4.0-beta.13"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Drop in a project zip, get a clean, tested GitHub repo, with old versions neatly archived."
@@ -30,6 +30,8 @@ sha2 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 minisign-verify = "0.3.0"
 ureq = { version = "2", default-features = false, features = ["tls", "native-certs"] }
+# Hearing the system's "please quit" (restart, shutdown, logout).
+libc = "0.2"
 
 [dev-dependencies]
 egui_kittest = { version = "0.37", features = ["eframe"] }

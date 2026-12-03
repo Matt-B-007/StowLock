@@ -100,6 +100,10 @@ thread_local! {
 /// each finished job took (for the countdown and for next time).
 static LIVE_JOB: LiveMap<(String, std::time::Instant)> = std::sync::Mutex::new(None);
 static JOB_TIMES: LiveMap<Vec<(String, u64)>> = std::sync::Mutex::new(None);
+/// When each project's current work started: the first job's time counts
+/// from here, so setting up before its first step (a Python environment,
+/// say) is part of it.
+static WORK_START: LiveMap<std::time::Instant> = std::sync::Mutex::new(None);
 
 /// Say which project the work on this thread is for (at a job's start).
 pub fn set_live_key(project: &str) {
@@ -110,6 +114,10 @@ pub fn set_live_key(project: &str) {
     }
     if let Ok(mut m) = JOB_TIMES.lock() {
         m.get_or_insert_with(Default::default).remove(project);
+    }
+    if let Ok(mut m) = WORK_START.lock() {
+        m.get_or_insert_with(Default::default)
+            .insert(project.to_string(), std::time::Instant::now());
     }
 }
 
@@ -167,9 +175,18 @@ pub fn set_live_label(label: &str) {
         if let Ok(mut m) = LIVE_JOB.lock() {
             let m = m.get_or_insert_with(Default::default);
             if m.get(&key).is_none_or(|(j, _)| j != job) {
-                if let Some((done, since)) =
-                    m.insert(key.clone(), (job.to_string(), std::time::Instant::now()))
-                {
+                // The first job starts when the work did (its setup counts).
+                let first = !m.contains_key(&key);
+                let start = first
+                    .then(|| {
+                        WORK_START
+                            .lock()
+                            .ok()
+                            .and_then(|w| w.as_ref().and_then(|w| w.get(&key).copied()))
+                    })
+                    .flatten()
+                    .unwrap_or_else(std::time::Instant::now);
+                if let Some((done, since)) = m.insert(key.clone(), (job.to_string(), start)) {
                     if let Ok(mut t) = JOB_TIMES.lock() {
                         t.get_or_insert_with(Default::default)
                             .entry(key.clone())
@@ -238,7 +255,10 @@ mod live_job_tests {
         std::thread::spawn(|| {
             set_live_key("timing-test");
             assert!(live_job_of("timing-test").is_none());
+            // Setting up before the first step counts toward the first job.
+            std::thread::sleep(std::time::Duration::from_millis(1100));
             set_live_label("[test] Install tools");
+            assert!(live_job_of("timing-test").unwrap().1 >= 1);
             set_live_label("[test] Run the tests");
             set_live_label("downloading something");
             assert_eq!(live_job_of("timing-test").unwrap().0, "test");

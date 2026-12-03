@@ -7,7 +7,7 @@ use crate::util::{self, Res};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const AREAS: [&str; 16] = [
+pub const AREAS: [&str; 17] = [
     "Tools & sign-in",
     "Zip intake",
     "Extraction",
@@ -24,6 +24,7 @@ pub const AREAS: [&str; 16] = [
     "Self-update",
     "Uninstall",
     "Settings & state",
+    "Last close",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

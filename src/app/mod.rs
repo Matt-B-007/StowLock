@@ -520,22 +520,24 @@ impl App {
         let config = Config::load(&paths);
         let light = wants_light(&config.theme, cc.egui_ctx.system_theme());
         ui::apply_theme(&cc.egui_ctx, light);
+        crate::shutdown::set_ctx(&cc.egui_ctx);
         let (tx, rx) = channel();
         let crash_report = std::fs::read_to_string(paths.crash_marker())
             .ok()
             .map(|s| PathBuf::from(s.trim()));
         let _ = std::fs::remove_file(paths.crash_marker());
         let rollback_offer = updater::take_rollback_offer(&paths);
+        // Settings read fine. How the last run ended is its own line: an
+        // unexpected close (a crash, power loss) isn't a settings problem.
+        HealthState::record(&paths, "Settings & state", true, "");
         if crash_report.is_some() {
-            HealthState::record(
+            HealthState::attention(
                 &paths,
-                "Settings & state",
-                false,
-                "StowLock closed unexpectedly last time",
+                "Last close",
+                "StowLock closed unexpectedly last time. Its report is in Settings › Privacy › saved reports.",
             );
         } else {
-            // Settings read fine and the last run ended cleanly.
-            HealthState::record(&paths, "Settings & state", true, "");
+            HealthState::record(&paths, "Last close", true, "");
         }
         report::apply_retention(&paths, config.report_retention_days);
         pipeline::clean_stale_temp(&config);

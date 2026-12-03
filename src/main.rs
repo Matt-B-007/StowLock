@@ -42,6 +42,7 @@ mod rustcheck;
 mod sandbox;
 mod secrets;
 mod selftest;
+mod shutdown;
 mod signing;
 mod state;
 mod tools;
@@ -469,6 +470,7 @@ fn main() {
         report::record_unexpected_close(&paths, &log, &v, &config.workspace());
     }
     let paths_at_exit = paths.clone();
+    shutdown::install(paths.clone());
 
     // --window-size WIDTHxHEIGHT: open at a given size (used for layout checks).
     let size = args

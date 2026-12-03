@@ -810,6 +810,7 @@ fn pacman_line(output: &str) -> Option<String> {
 pub fn summary_detail(s: &str) -> &str {
     s.strip_prefix("Passed: ")
         .or_else(|| s.strip_prefix("Skipped: "))
+        .or_else(|| s.strip_prefix("Can't run here: "))
         .unwrap_or(s)
 }
 
@@ -1107,6 +1108,14 @@ fn run_plan(dir: &Path, plan: &crate::workflows::Plan, env: &TestEnv) -> TestRes
     // Tools StowLock installed for checks: its Python environment and its
     // shared Cargo tools folder, searched before the system's.
     let tools_root = tools_dir(dir, env);
+    // A project whose checks use actionlint: fetched into the tools folder
+    // when it isn't installed, so those checks run here too.
+    if crate::tools::project_uses_actionlint(dir)
+        && proc::which("actionlint").is_none()
+        && !tools_root.join("bin").join("actionlint").exists()
+    {
+        let _ = crate::tools::fetch_actionlint(&tools_root, env.log);
+    }
     // The project's Python environment comes first (its packages), then the
     // system's own tools, and StowLock's tools folder only as a fallback, so a
     // copy StowLock built earlier never hides the version you installed.
@@ -1516,12 +1525,16 @@ fn run_plan(dir: &Path, plan: &crate::workflows::Plan, env: &TestEnv) -> TestRes
     }
     // Everything that could run here passed; a few steps need something this
     // computer doesn't have. That's a pass with a note, not a problem.
-    let needs: Vec<&str> = cant_run.iter().map(|(w, _)| w.as_str()).collect();
+    let mut needs: Vec<&str> = cant_run.iter().map(|(w, _)| w.as_str()).collect();
+    needs.dedup();
     let n = cant_run.len();
+    // "1 step needs `actionlint`, which isn't installed here · GitHub runs it"
     let note = format!(
-        "{n} step{} can't run here (needs {}; GitHub runs {})",
+        "{n} step{} {} {}, which {} installed here · GitHub runs {}",
         if n == 1 { "" } else { "s" },
+        if n == 1 { "needs" } else { "need" },
         needs.join(", "),
+        if needs.len() == 1 { "isn't" } else { "aren't" },
         if n == 1 { "it" } else { "them" }
     );
     let hint = cant_run.iter().find_map(|(_, h)| h.clone());
@@ -2039,7 +2052,11 @@ mod tests {
         let r = run_tests(d.path(), Stack::Python, &env(&log));
         // The later steps still ran; the library check is a note, not a failure.
         assert_eq!(r.status, TestStatus::Passed, "{}", r.summary);
-        assert!(r.summary.contains("can't run here"), "{}", r.summary);
+        assert!(
+            r.summary.contains("which aren't installed here"),
+            "{}",
+            r.summary
+        );
         assert!(r.summary.contains("Install Qt libraries"), "{}", r.summary);
         assert!(
             r.tail.contains("Can't run here: [test] Check Qt libraries"),
@@ -2493,7 +2510,7 @@ mod tests {
         assert!(r.summary.contains("162 tests passed"), "{}", r.summary);
         assert!(
             r.summary
-                .contains("1 step can't run here (needs `stowlock-shellcheck-not-here`"),
+                .contains("1 step needs `stowlock-shellcheck-not-here`, which isn't installed here · GitHub runs it"),
             "{}",
             r.summary
         );

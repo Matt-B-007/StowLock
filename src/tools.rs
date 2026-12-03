@@ -259,6 +259,119 @@ pub fn install_for_checks(hint: &str, tools: &std::path::Path, log: &Logger) -> 
     Ok(format!("Installed {} for checks", pkgs.join(", ")))
 }
 
+/// actionlint, the GitHub Actions workflow checker some projects' checks
+/// run: StowLock fetches this version itself into its tools folder when a
+/// project needs it and it isn't installed (no password, nothing
+/// system-wide).
+pub const ACTIONLINT_VERSION: &str = "1.7.12";
+
+/// Does the project's checks use actionlint? (Its workflows or scripts name
+/// it.)
+pub fn project_uses_actionlint(dir: &std::path::Path) -> bool {
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    for sub in [".github/workflows", "scripts", "."] {
+        for e in std::fs::read_dir(dir.join(sub))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let p = e.path();
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let wanted = name.ends_with(".yml")
+                || name.ends_with(".yaml")
+                || name.ends_with(".sh")
+                || name == "Makefile"
+                || name == "justfile";
+            if p.is_file() && wanted {
+                files.push(p);
+            }
+        }
+    }
+    files.iter().any(|f| {
+        std::fs::metadata(f).is_ok_and(|m| m.len() < 1_000_000)
+            && std::fs::read_to_string(f).is_ok_and(|t| t.contains("actionlint"))
+    })
+}
+
+/// Fetch actionlint into `tools/bin`, checked against its release's
+/// published checksums. Downloads from actionlint's GitHub releases.
+pub fn fetch_actionlint(tools: &std::path::Path, log: &Logger) -> Res<std::path::PathBuf> {
+    fetch_actionlint_with(tools, log, &|url: &str, out: &std::path::Path| {
+        crate::net::download(url, out, 300).map(|_| ())
+    })
+}
+
+/// `fetch_actionlint`, with the downloading passed in (for tests).
+pub fn fetch_actionlint_with(
+    tools: &std::path::Path,
+    log: &Logger,
+    download: &dyn Fn(&str, &std::path::Path) -> Res<()>,
+) -> Res<std::path::PathBuf> {
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => {
+            return Err(format!(
+                "actionlint has no download for this computer ({other})."
+            ))
+        }
+    };
+    let v = ACTIONLINT_VERSION;
+    let base = format!("https://github.com/rhysd/actionlint/releases/download/v{v}");
+    let tarball = format!("actionlint_{v}_linux_{arch}.tar.gz");
+    let sums = format!("actionlint_{v}_checksums.txt");
+    let tmp = tools.join("download-actionlint");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).map_err(|e| format!("couldn't make the tools folder: {e}"))?;
+    let result = (|| {
+        download(&format!("{base}/{tarball}"), &tmp.join(&tarball))?;
+        download(&format!("{base}/{sums}"), &tmp.join(&sums))?;
+        // The checksum the release publishes for this file.
+        let list = std::fs::read_to_string(tmp.join(&sums)).unwrap_or_default();
+        let line = list
+            .lines()
+            .find(|l| l.split_whitespace().nth(1) == Some(tarball.as_str()))
+            .ok_or("actionlint's checksums don't list this download, so it wasn't used.")?;
+        crate::updater::verify_checksum(&tmp.join(&tarball), line)?;
+        let o = proc::run(
+            "tar",
+            &[
+                "-xzf",
+                &tmp.join(&tarball).display().to_string(),
+                "-C",
+                &tmp.display().to_string(),
+                "actionlint",
+            ],
+            &Opts::default_timeout().with_timeout(60),
+        );
+        if !o.ok() {
+            return Err(format!(
+                "couldn't unpack actionlint: {}",
+                o.combined().lines().last().unwrap_or("").trim()
+            ));
+        }
+        let bin = tools.join("bin");
+        std::fs::create_dir_all(&bin)
+            .map_err(|e| format!("couldn't make the tools folder: {e}"))?;
+        let dest = bin.join("actionlint");
+        std::fs::rename(tmp.join("actionlint"), &dest)
+            .or_else(|_| std::fs::copy(tmp.join("actionlint"), &dest).map(|_| ()))
+            .map_err(|e| format!("couldn't put actionlint in the tools folder: {e}"))?;
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755));
+        Ok(dest)
+    })();
+    let _ = std::fs::remove_dir_all(&tmp);
+    match &result {
+        Ok(_) => log.info(
+            "tools",
+            &format!("Fetched actionlint {v} for checks (checksum matched)"),
+        ),
+        Err(e) => log.warn("tools", &format!("Couldn't fetch actionlint: {e}")),
+    }
+    result
+}
+
 pub fn install(packages: &[String], log: &Logger) -> Res<String> {
     if packages.is_empty() {
         return Ok("Nothing to install".into());
@@ -297,6 +410,117 @@ pub fn install(packages: &[String], log: &Logger) -> Res<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stand-in release: a tarball holding an `actionlint` script, and
+    /// its checksums file (right, or `bad`).
+    fn fake_release(dir: &std::path::Path, bad: bool) -> (std::path::PathBuf, std::path::PathBuf) {
+        let arch = if std::env::consts::ARCH == "aarch64" {
+            "arm64"
+        } else {
+            "amd64"
+        };
+        let v = ACTIONLINT_VERSION;
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("actionlint"), "#!/bin/sh\necho 1.7.12\n").unwrap();
+        let tarball = dir.join(format!("actionlint_{v}_linux_{arch}.tar.gz"));
+        assert!(std::process::Command::new("tar")
+            .args([
+                "-czf",
+                &tarball.display().to_string(),
+                "-C",
+                &src.display().to_string(),
+                "actionlint"
+            ])
+            .status()
+            .unwrap()
+            .success());
+        let sum = if bad {
+            "0".repeat(64)
+        } else {
+            crate::updater::sha256_hex(&tarball).unwrap()
+        };
+        let sums = dir.join(format!("actionlint_{v}_checksums.txt"));
+        std::fs::write(
+            &sums,
+            format!(
+                "{sum}  {}\n{}  other.tar.gz\n",
+                tarball.file_name().unwrap().to_string_lossy(),
+                "1".repeat(64)
+            ),
+        )
+        .unwrap();
+        (tarball, sums)
+    }
+
+    #[test]
+    fn actionlint_is_fetched_and_checked() {
+        let d = tempfile::tempdir().unwrap();
+        let (tarball, sums) = fake_release(d.path(), false);
+        let tools = d.path().join("tools");
+        let log = Logger::new(None);
+        let serve = |url: &str, out: &std::path::Path| -> Res<()> {
+            assert!(url.starts_with("https://github.com/rhysd/actionlint/releases/download/v"));
+            let from = if url.ends_with("checksums.txt") {
+                &sums
+            } else {
+                &tarball
+            };
+            std::fs::copy(from, out)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        };
+        let bin = fetch_actionlint_with(&tools, &log, &serve).unwrap();
+        assert_eq!(bin, tools.join("bin/actionlint"));
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&bin).unwrap().permissions().mode() & 0o111,
+            0o111
+        );
+        assert!(
+            !tools.join("download-actionlint").exists(),
+            "the download is cleared"
+        );
+    }
+
+    #[test]
+    fn a_download_that_doesnt_match_its_checksum_isnt_used() {
+        let d = tempfile::tempdir().unwrap();
+        let (tarball, sums) = fake_release(d.path(), true);
+        let tools = d.path().join("tools");
+        let log = Logger::new(None);
+        let serve = |url: &str, out: &std::path::Path| -> Res<()> {
+            let from = if url.ends_with("checksums.txt") {
+                &sums
+            } else {
+                &tarball
+            };
+            std::fs::copy(from, out)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        };
+        let e = fetch_actionlint_with(&tools, &log, &serve).unwrap_err();
+        assert!(e.contains("checksum"), "{e}");
+        assert!(!tools.join("bin/actionlint").exists());
+        // Offline: says so, nothing installed.
+        let offline =
+            |_: &str, _: &std::path::Path| -> Res<()> { Err("Could not resolve host".into()) };
+        assert!(fetch_actionlint_with(&tools, &log, &offline).is_err());
+        assert!(!tools.join("bin/actionlint").exists());
+    }
+
+    #[test]
+    fn projects_that_use_actionlint_are_noticed() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(!project_uses_actionlint(d.path()));
+        std::fs::create_dir_all(d.path().join("scripts")).unwrap();
+        std::fs::write(
+            d.path().join("scripts/check.sh"),
+            "need actionlint shellcheck\n",
+        )
+        .unwrap();
+        assert!(project_uses_actionlint(d.path()));
+    }
 
     fn tool(name: &'static str, package: &'static str, version: Option<&str>) -> ToolInfo {
         ToolInfo {
