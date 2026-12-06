@@ -4,6 +4,12 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.6.0-beta.3] - 2026-12-06
+
+### Fixed
+- **Gradle's reason for failing is in the report.** When a Gradle build failed, the fix prompt and the failure output showed "Build failed with an exception" but not what went wrong. Gradle puts the reason under "* What went wrong:" (and the place under "* Where:"), in lines that rarely say "error": those sections are kept now, here and in GitHub build failures.
+- **The Kotlin sample builds with Gradle 9** (the Languages workflow's kotlin-gradle job). GitHub's Ubuntu machines moved to Gradle 9, which the sample's Kotlin 2.0.21 doesn't support; it uses Kotlin 2.3.21 now (Gradle 7.6.3 to 9), and declares the JUnit Platform launcher, which Gradle 9 no longer adds by itself.
+
 ## [0.6.0-beta.2] - 2026-12-06
 
 Buttons work on the first click, the window holds still while checks run, and a zip starts its checks by itself.

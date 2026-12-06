@@ -162,10 +162,23 @@ pub(crate) fn is_failure_line(line: &str) -> bool {
 pub(crate) fn mark_important(lines: &[&str]) -> Vec<bool> {
     let mut keep = vec![false; lines.len()];
     let mut after_panic = 0usize;
+    // Gradle's "* What went wrong:" and "* Where:" sections hold the reason
+    // (the lines under them rarely say "error"): kept up to the next "* ".
+    let mut in_reason = 0usize;
     for (i, l) in lines.iter().enumerate() {
         let t = l.trim();
         if t.is_empty() {
             after_panic = 0;
+        }
+        if t.starts_with("* ") {
+            in_reason = 0;
+        }
+        if t.starts_with("* What went wrong") || t.starts_with("* Where:") {
+            in_reason = 12;
+            keep[i] = true;
+        } else if in_reason > 0 && !t.is_empty() {
+            keep[i] = true;
+            in_reason -= 1;
         }
         if is_important(t) || (after_panic > 0 && !t.is_empty()) {
             keep[i] = true;
@@ -770,5 +783,26 @@ mod tests {
         l.clear();
         assert_ne!(l.version(), before, "clearing changes the version");
         assert!(l.recent(5, |_| true).is_empty());
+    }
+
+    #[test]
+    fn gradles_reason_is_kept() {
+        let log = "kotlin-gradle\tStowLock's checks\t2026-12-06T18:57:49.3393392Z   FAILURE: Build failed with an exception.
+kotlin-gradle\tStowLock's checks\t2026-12-06T18:57:49.3393392Z
+kotlin-gradle\tStowLock's checks\t2026-12-06T18:57:49.3393392Z   * What went wrong:
+kotlin-gradle\tStowLock's checks\t2026-12-06T18:57:49.3393392Z   An exception occurred applying plugin request [id: 'org.jetbrains.kotlin.jvm', version: '2.0.21']
+kotlin-gradle\tStowLock's checks\t2026-12-06T18:57:49.3393392Z   > Unable to load class 'org.gradle.api.plugins.Convention'
+kotlin-gradle\tStowLock's checks\t2026-12-06T18:57:49.3393392Z
+kotlin-gradle\tStowLock's checks\t2026-12-06T18:57:49.3393392Z   * Try:
+kotlin-gradle\tStowLock's checks\t2026-12-06T18:57:49.3393392Z   > Run with --stacktrace option to get the stack trace.
+kotlin-gradle\tStowLock's checks\t2026-12-06T18:57:49.3403425Z   BUILD FAILED in 18s";
+        let k = key_lines(log, 12);
+        assert!(k.iter().any(|l| l.contains("* What went wrong")), "{k:?}");
+        assert!(
+            k.iter().any(|l| l.contains("applying plugin request")),
+            "{k:?}"
+        );
+        assert!(k.iter().any(|l| l.contains("Convention")), "{k:?}");
+        assert!(!k.iter().any(|l| l.contains("--stacktrace")), "{k:?}");
     }
 }
