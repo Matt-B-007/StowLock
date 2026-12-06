@@ -12,6 +12,24 @@ pub enum Stack {
     Node,
     Python,
     Go,
+    Java,
+    Kotlin,
+    /// C and C++ (CMake, Meson or Make).
+    Cpp,
+    /// C# and the other .NET languages.
+    CSharp,
+    Ruby,
+    Php,
+    Swift,
+    Dart,
+    Flutter,
+    Elixir,
+    Deno,
+    Bun,
+    /// A plain website: HTML, CSS and JavaScript, no build.
+    Web,
+    /// Shell scripts.
+    Shell,
     Other,
 }
 
@@ -22,9 +40,46 @@ impl Stack {
             Stack::Node => "Node",
             Stack::Python => "Python",
             Stack::Go => "Go",
+            Stack::Java => "Java",
+            Stack::Kotlin => "Kotlin",
+            Stack::Cpp => "C/C++",
+            Stack::CSharp => "C#/.NET",
+            Stack::Ruby => "Ruby",
+            Stack::Php => "PHP",
+            Stack::Swift => "Swift",
+            Stack::Dart => "Dart",
+            Stack::Flutter => "Flutter",
+            Stack::Elixir => "Elixir",
+            Stack::Deno => "Deno",
+            Stack::Bun => "Bun",
+            Stack::Web => "Website",
+            Stack::Shell => "Shell scripts",
             Stack::Other => "Other",
         }
     }
+
+    /// Every kind StowLock knows, for lists (Other last).
+    pub const ALL: [Stack; 19] = [
+        Stack::Rust,
+        Stack::Node,
+        Stack::Python,
+        Stack::Go,
+        Stack::Java,
+        Stack::Kotlin,
+        Stack::Cpp,
+        Stack::CSharp,
+        Stack::Ruby,
+        Stack::Php,
+        Stack::Swift,
+        Stack::Dart,
+        Stack::Flutter,
+        Stack::Elixir,
+        Stack::Deno,
+        Stack::Bun,
+        Stack::Web,
+        Stack::Shell,
+        Stack::Other,
+    ];
 }
 
 fn suffix_patterns() -> &'static Vec<Regex> {
@@ -403,34 +458,161 @@ pub fn detect_version(zip: &Path, prefix: &str) -> Option<FoundVersion> {
 }
 
 pub fn detect_stack(dir: &Path) -> Stack {
-    if dir.join("Cargo.toml").is_file() {
+    let has = |f: &str| dir.join(f).is_file();
+    let has_dir = |f: &str| dir.join(f).is_dir();
+    // A file with this extension at the top level.
+    let top_ext = |x: &str| {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| e.path().is_file() && e.path().extension().is_some_and(|e| e == x))
+    };
+    let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+    // Project files first: they say what the project is.
+    if has("Cargo.toml") {
         return Stack::Rust;
     }
-    if dir.join("package.json").is_file() {
+    if has("deno.json") || has("deno.jsonc") {
+        return Stack::Deno;
+    }
+    if has("bun.lockb") || has("bun.lock") || has("bunfig.toml") {
+        return Stack::Bun;
+    }
+    if has("package.json") {
+        let pkg = read("package.json");
+        if pkg.contains("\"packageManager\": \"bun")
+            || pkg.contains("\"bun-types\"")
+            || pkg.contains("\"@types/bun\"")
+        {
+            return Stack::Bun;
+        }
         return Stack::Node;
     }
-    if dir.join("go.mod").is_file() {
+    if has("go.mod") {
         return Stack::Go;
     }
-    if dir.join("pyproject.toml").is_file()
-        || dir.join("requirements.txt").is_file()
-        || dir.join("setup.py").is_file()
+    if has("pubspec.yaml") {
+        let p = read("pubspec.yaml");
+        return if p.contains("sdk: flutter") || p.lines().any(|l| l.trim_end() == "flutter:") {
+            Stack::Flutter
+        } else {
+            Stack::Dart
+        };
+    }
+    if has("Package.swift") {
+        return Stack::Swift;
+    }
+    if has("mix.exs") {
+        return Stack::Elixir;
+    }
+    let gradle = [
+        "build.gradle",
+        "build.gradle.kts",
+        "settings.gradle",
+        "settings.gradle.kts",
+    ];
+    if has("pom.xml") || gradle.iter().any(|g| has(g)) {
+        let kotlin = read("build.gradle.kts").contains("kotlin(")
+            || read("build.gradle").contains("org.jetbrains.kotlin")
+            || read("build.gradle.kts").contains("org.jetbrains.kotlin")
+            || read("pom.xml").contains("kotlin-maven-plugin")
+            || has_dir("src/main/kotlin");
+        return if kotlin { Stack::Kotlin } else { Stack::Java };
+    }
+    if ["csproj", "sln", "fsproj", "vbproj"]
+        .iter()
+        .any(|x| top_ext(x))
+        || has("global.json")
     {
+        return Stack::CSharp;
+    }
+    if has("CMakeLists.txt") || has("meson.build") {
+        return Stack::Cpp;
+    }
+    if has("Gemfile") || top_ext("gemspec") {
+        return Stack::Ruby;
+    }
+    if has("composer.json") {
+        return Stack::Php;
+    }
+    if has("pyproject.toml") || has("requirements.txt") || has("setup.py") {
         return Stack::Python;
     }
-    let has_py = walkdir::WalkDir::new(dir)
+    // No project file: go by the files, three folders deep.
+    let mut count: std::collections::BTreeMap<&str, usize> = Default::default();
+    for e in walkdir::WalkDir::new(dir)
         .max_depth(3)
         .into_iter()
+        .filter_entry(|e| {
+            let n = e.file_name().to_string_lossy();
+            !matches!(
+                n.as_ref(),
+                ".git" | "node_modules" | "target" | "build" | "vendor" | "dist" | ".venv"
+            )
+        })
         .flatten()
-        .any(|e| {
-            e.path().extension().map(|x| x == "py").unwrap_or(false)
-                && !e.path().components().any(|c| c.as_os_str() == ".git")
-        });
-    if has_py {
-        Stack::Python
-    } else {
-        Stack::Other
+    {
+        if !e.file_type().is_file() {
+            continue;
+        }
+        let x = e.path().extension().and_then(|x| x.to_str()).unwrap_or("");
+        let kind = match x {
+            "py" => "py",
+            "rb" => "rb",
+            "php" => "php",
+            "c" | "cc" | "cpp" | "cxx" | "h" | "hpp" => "c",
+            "java" => "java",
+            "kt" | "kts" => "kt",
+            "cs" => "cs",
+            "swift" => "swift",
+            "dart" => "dart",
+            "ex" | "exs" => "ex",
+            "go" => "go",
+            "rs" => "rs",
+            "sh" | "bash" => "sh",
+            "html" | "htm" => "html",
+            _ => continue,
+        };
+        *count.entry(kind).or_default() += 1;
     }
+    // A Makefile with C or C++ sources is a C/C++ project.
+    if has("Makefile") && count.contains_key("c") {
+        return Stack::Cpp;
+    }
+    let order = [
+        ("py", Stack::Python),
+        ("rb", Stack::Ruby),
+        ("php", Stack::Php),
+        ("c", Stack::Cpp),
+        ("java", Stack::Java),
+        ("kt", Stack::Kotlin),
+        ("cs", Stack::CSharp),
+        ("swift", Stack::Swift),
+        ("dart", Stack::Dart),
+        ("ex", Stack::Elixir),
+        ("go", Stack::Go),
+        ("rs", Stack::Rust),
+    ];
+    // The language with the most files wins (the first in this list on a tie).
+    let mut best: Option<(usize, Stack)> = None;
+    for (k, st) in order {
+        if let Some(&n) = count.get(k) {
+            if best.is_none_or(|(m, _)| n > m) {
+                best = Some((n, st));
+            }
+        }
+    }
+    if let Some((_, st)) = best {
+        return st;
+    }
+    if count.contains_key("html") {
+        return Stack::Web;
+    }
+    if count.contains_key("sh") {
+        return Stack::Shell;
+    }
+    Stack::Other
 }
 
 const ENV_LINES: [&str; 3] = [".env", ".env.*", "!.env.example"];
@@ -441,7 +623,18 @@ pub fn gitignore_template(stack: Stack) -> String {
         Stack::Node => "node_modules/\ndist/\nbuild/\n.next/\ncoverage/\nnpm-debug.log*\nyarn-error.log*\n.pnpm-debug.log*\n",
         Stack::Python => "__pycache__/\n*.py[cod]\n.venv/\nvenv/\nenv/\n*.egg-info/\ndist/\nbuild/\n.pytest_cache/\n.mypy_cache/\n",
         Stack::Go => "/bin/\n*.exe\n*.test\n*.out\nvendor/\n",
-        Stack::Other => "",
+        Stack::Java | Stack::Kotlin => "target/\nbuild/\n.gradle/\nout/\n*.class\n*.jar\n!gradle/wrapper/gradle-wrapper.jar\n.idea/\n*.iml\n.kotlin/\nhs_err_pid*\n",
+        Stack::Cpp => "build/\nbuilddir/\ncmake-build-*/\nCMakeFiles/\nCMakeCache.txt\ncmake_install.cmake\n*.o\n*.obj\n*.a\n*.so\n*.dylib\n*.exe\n*.out\n.cache/\ncompile_commands.json\n",
+        Stack::CSharp => "bin/\nobj/\n*.user\n*.suo\n.vs/\nTestResults/\n*.nupkg\n",
+        Stack::Ruby => ".bundle/\nvendor/bundle/\ncoverage/\n*.gem\n.rspec_status\ntmp/\nlog/\n",
+        Stack::Php => "vendor/\n.phpunit.result.cache\n.phpunit.cache/\ncomposer.phar\n",
+        Stack::Swift => ".build/\n.swiftpm/\nPackages/\nDerivedData/\n",
+        Stack::Dart | Stack::Flutter => ".dart_tool/\nbuild/\n.packages\n.flutter-plugins\n.flutter-plugins-dependencies\n*.iml\n.idea/\n",
+        Stack::Elixir => "_build/\ndeps/\ncover/\n*.ez\nerl_crash.dump\n.elixir_ls/\n",
+        Stack::Deno => "node_modules/\ncoverage/\n",
+        Stack::Bun => "node_modules/\ndist/\nbuild/\ncoverage/\n*.tsbuildinfo\n",
+        Stack::Web => "node_modules/\n.cache/\n",
+        Stack::Shell | Stack::Other => "",
     };
     format!(
         "# Generated by StowLock\n{body}\n# OS junk\n.DS_Store\nThumbs.db\n__MACOSX/\n\n# Secrets: never commit these\n{}\n",
@@ -475,11 +668,25 @@ pub fn add_env_rules(existing: &str) -> (String, bool) {
 
 /// Default command for the Run button.
 pub fn default_run_command(dir: &Path, stack: Stack) -> String {
+    let has = |f: &str| dir.join(f).is_file();
+    // The first top-level file with this extension, by name.
+    let first_with = |x: &str| -> Option<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|e| e == x))
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        v.sort();
+        v.into_iter().next()
+    };
+    let text = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
     match stack {
         Stack::Rust => "cargo run".into(),
         Stack::Node => {
-            let pkg = std::fs::read_to_string(dir.join("package.json")).unwrap_or_default();
-            let v: serde_json::Value = serde_json::from_str(&pkg).unwrap_or_default();
+            let v: serde_json::Value =
+                serde_json::from_str(&text("package.json")).unwrap_or_default();
             let scripts = v.get("scripts");
             if scripts.and_then(|s| s.get("start")).is_some() {
                 "npm start".into()
@@ -490,15 +697,82 @@ pub fn default_run_command(dir: &Path, stack: Stack) -> String {
             }
         }
         Stack::Python => {
-            if dir.join("main.py").is_file() {
+            if has("main.py") {
                 "python3 main.py".into()
-            } else if dir.join("app.py").is_file() {
+            } else if has("app.py") {
                 "python3 app.py".into()
             } else {
                 "python3 main.py".into()
             }
         }
         Stack::Go => "go run .".into(),
+        Stack::Java | Stack::Kotlin => {
+            if has("gradlew") {
+                "./gradlew run".into()
+            } else if has("build.gradle") || has("build.gradle.kts") {
+                "gradle run".into()
+            } else if has("mvnw") {
+                "./mvnw package".into()
+            } else if has("pom.xml") {
+                "mvn package".into()
+            } else if stack == Stack::Kotlin {
+                "kotlinc *.kt -include-runtime -d app.jar && java -jar app.jar".into()
+            } else {
+                first_with("java")
+                    .map(|f| format!("java {f}"))
+                    .unwrap_or_default()
+            }
+        }
+        Stack::Cpp => {
+            if has("CMakeLists.txt") {
+                "cmake -B build && cmake --build build".into()
+            } else if has("meson.build") {
+                "meson setup build && meson compile -C build".into()
+            } else {
+                "make".into()
+            }
+        }
+        Stack::CSharp => "dotnet run".into(),
+        Stack::Ruby => match first_with("rb") {
+            Some(f) if has("Gemfile") => format!("bundle exec ruby {f}"),
+            Some(f) => format!("ruby {f}"),
+            None => "bundle exec rake".into(),
+        },
+        Stack::Php => {
+            if has("index.php") {
+                "php -S localhost:8000".into()
+            } else {
+                first_with("php")
+                    .map(|f| format!("php {f}"))
+                    .unwrap_or_default()
+            }
+        }
+        Stack::Swift => "swift run".into(),
+        Stack::Dart => "dart run".into(),
+        Stack::Flutter => "flutter run".into(),
+        Stack::Elixir => "mix run".into(),
+        Stack::Deno => {
+            if text("deno.json").contains("\"start\"") {
+                "deno task start".into()
+            } else {
+                first_with("ts")
+                    .map(|f| format!("deno run {f}"))
+                    .unwrap_or_else(|| "deno run main.ts".into())
+            }
+        }
+        Stack::Bun => {
+            if text("package.json").contains("\"start\"") {
+                "bun run start".into()
+            } else {
+                first_with("ts")
+                    .map(|f| format!("bun run {f}"))
+                    .unwrap_or_else(|| "bun run index.ts".into())
+            }
+        }
+        Stack::Web => "python3 -m http.server 8000".into(),
+        Stack::Shell => first_with("sh")
+            .map(|f| format!("sh {f}"))
+            .unwrap_or_default(),
         Stack::Other => String::new(),
     }
 }
@@ -572,6 +846,12 @@ pub fn generate_readme(dir: &Path, slug: &str, description: &str, stack: Stack) 
         Stack::Python if dir.join("requirements.txt").is_file() => {
             "pip install -r requirements.txt\n"
         }
+        Stack::Ruby if dir.join("Gemfile").is_file() => "bundle install\n",
+        Stack::Php if dir.join("composer.json").is_file() => "composer install\n",
+        Stack::Dart => "dart pub get\n",
+        Stack::Flutter => "flutter pub get\n",
+        Stack::Elixir => "mix deps.get\n",
+        Stack::Bun => "bun install\n",
         _ => "",
     };
     if run.is_empty() {

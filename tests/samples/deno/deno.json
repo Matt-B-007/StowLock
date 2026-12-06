@@ -1,0 +1,1 @@
+{ "name": "@stowlock/sample", "version": "1.0.0", "exports": "./calc.ts" }

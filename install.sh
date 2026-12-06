@@ -5,7 +5,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/Matt-B-007/StowLock/main/install.sh | sh
 #
 # Options (after "sh -s --", for example: ... | sh -s -- --stable --no-launch):
-#   --beta          the newest release, betas included (the default for now)
+#   --beta          the newest release, betas included
 #   --stable        the newest full release only
 #   --version X     a specific version, for example 0.1.0-beta.11
 #   --uninstall     remove StowLock (keeps your settings, history and projects)
@@ -23,7 +23,7 @@ ASSET="stowlock-linux-x86_64"
 PRIMARY_KEY="RWQcs3jtP2jTiAMafwQX8UwciSjOH4o9tQcCVvYl2NkdnOeVupKPlhvC"
 BACKUP_KEY="RWRObC9qlP598z1kmTFw7W+TKYKk3w2/63qWyRWkvRSkqGwGEgjmOlGe"
 
-CHANNEL="${STOWLOCK_CHANNEL:-beta}"
+CHANNEL="${STOWLOCK_CHANNEL:-stable}"
 WANT_TAG=""
 MODE="install"
 LAUNCH=1
@@ -32,7 +32,7 @@ SOURCE=0
 say() { printf '%s\n' "$*"; }
 fail() { printf 'StowLock install: %s\n' "$*" >&2; exit 1; }
 usage() {
-  say "Options: --beta (default), --stable, --version X, --uninstall, --no-launch, --from-source"
+  say "Options: --stable (default), --beta, --version X, --uninstall, --no-launch, --from-source"
   say "Example: curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh | sh -s -- --stable"
 }
 

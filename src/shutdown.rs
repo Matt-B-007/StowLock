@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 static ASKED: AtomicBool = AtomicBool::new(false);
-static CTX: Mutex<Option<eframe::egui::Context>> = Mutex::new(None);
+static WAKER: Mutex<Option<crate::gui::Waker>> = Mutex::new(None);
 
 extern "C" fn on_signal(_: libc::c_int) {
     // Only this: anything more isn't safe inside a signal handler.
@@ -20,10 +20,11 @@ pub fn asked() -> bool {
     ASKED.load(Ordering::SeqCst)
 }
 
-/// The window to close when asked (set once it exists).
-pub fn set_ctx(ctx: &eframe::egui::Context) {
-    if let Ok(mut c) = CTX.lock() {
-        *c = Some(ctx.clone());
+/// How to wake the window when asked (set once it exists): its next frame
+/// sees `asked()` and closes.
+pub fn set_waker(w: crate::gui::Waker) {
+    if let Ok(mut c) = WAKER.lock() {
+        *c = Some(w);
     }
 }
 
@@ -41,9 +42,8 @@ pub fn install(paths: crate::config::AppPaths) {
         while !asked() {
             std::thread::sleep(std::time::Duration::from_millis(150));
         }
-        if let Some(ctx) = CTX.lock().ok().and_then(|c| c.clone()) {
-            ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
-            ctx.request_repaint();
+        if let Some(w) = WAKER.lock().ok().and_then(|c| c.clone()) {
+            w.wake();
         }
         std::thread::sleep(std::time::Duration::from_secs(4));
         crate::report::mark_stopped(&paths);

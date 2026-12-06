@@ -140,52 +140,40 @@ impl App {
     }
 
     /// Keyboard shortcuts that work everywhere.
-    pub(super) fn shortcuts(&mut self, ctx: &egui::Context) {
-        use egui::{Key, Modifiers};
-        let (alt_down, alt_up) = ctx.input_mut(|i| {
-            (
-                i.consume_key(Modifiers::ALT, Key::ArrowDown),
-                i.consume_key(Modifiers::ALT, Key::ArrowUp),
-            )
-        });
-        if alt_down || alt_up {
-            self.cycle_slot(alt_down);
+    pub(super) fn shortcuts(&mut self) {
+        use crate::gui::keys;
+        let alt_down = self.keys.iter().position(|k| k.alt && k.text == keys::DOWN);
+        let alt_up = self.keys.iter().position(|k| k.alt && k.text == keys::UP);
+        if let Some(i) = alt_down.or(alt_up) {
+            self.keys.remove(i);
+            self.key_used = true;
+            self.cycle_slot(alt_down.is_some());
         }
-        let (k, f1, esc, comma, digit) = ctx.input_mut(|i| {
-            let digits = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5];
-            (
-                i.consume_key(Modifiers::COMMAND, Key::K),
-                i.consume_key(Modifiers::NONE, Key::F1),
-                i.key_pressed(Key::Escape),
-                i.consume_key(Modifiers::COMMAND, Key::Comma),
-                digits
-                    .iter()
-                    .position(|d| i.consume_key(Modifiers::COMMAND, *d)),
-            )
-        });
-        if k {
+        if self.key("k", true) {
             self.palette = match self.palette {
                 Some(_) => None,
                 None => Some(Palette::default()),
             };
         }
-        if f1 {
+        if self.key(keys::F1, false) {
             self.show_shortcuts = !self.show_shortcuts;
         }
-        if comma {
+        if self.key(",", true) {
             self.run_cmd(Cmd::Go(Tab::Settings));
         }
-        if let Some(n) = digit {
-            let tabs = [
-                Tab::Stage,
-                Tab::Projects,
-                Tab::History,
-                Tab::Health,
-                Tab::Report,
-            ];
-            self.run_cmd(Cmd::Go(tabs[n]));
+        let tabs = [
+            Tab::Stage,
+            Tab::Projects,
+            Tab::History,
+            Tab::Health,
+            Tab::Report,
+        ];
+        for (n, digit) in ["1", "2", "3", "4", "5"].iter().enumerate() {
+            if self.key(digit, true) {
+                self.run_cmd(Cmd::Go(tabs[n]));
+            }
         }
-        if esc {
+        if self.keys.iter().any(|k| k.is(keys::ESCAPE, false)) {
             let closed = if self.palette.is_some() {
                 self.palette = None;
                 true
@@ -205,7 +193,7 @@ impl App {
             // One Esc closes one thing: the page underneath (the review
             // page, Push all) doesn't also go back.
             if closed {
-                ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+                self.key(keys::ESCAPE, false);
             }
         }
     }
@@ -223,105 +211,92 @@ impl App {
     }
 
     /// The palette, the shortcuts list and the tour.
-    pub(super) fn help_windows(&mut self, ctx: &egui::Context) {
+    pub(super) fn help_windows(&mut self, m: &mut Pop) {
         if self.palette.is_some() {
-            self.palette_window(ctx);
+            self.palette_window(m);
         }
-        if self.show_shortcuts {
-            let mut open = true;
-            // Sized to its rows; scrolls when the window is too short for them.
-            let room = (ctx.content_rect().height() - 150.0).max(160.0);
-            ui_window(ctx, "Keyboard shortcuts", 420.0)
-                .open(&mut open)
-                .resizable(false)
-                .vscroll(false)
-                .show(ctx, |ui| {
-                    egui::ScrollArea::vertical()
-                        .max_height(room)
-                        .min_scrolled_height(room)
-                        .show(ui, |ui| {
-                            egui::Grid::new("shortcuts")
-                                .num_columns(2)
-                                .spacing([24.0, 8.0])
-                                .show(ui, |ui| {
-                                    ui.label(ui::mono("Ctrl+K").color(ACCENT()));
-                                    ui.label("Find any command");
-                                    ui.end_row();
-                                    for (name, keys, _) in
-                                        COMMANDS.iter().filter(|c| !c.1.is_empty())
-                                    {
-                                        ui.label(ui::mono(*keys).color(ACCENT()));
-                                        ui.label(*name);
-                                        ui.end_row();
-                                    }
-                                    ui.label(ui::mono("Esc").color(ACCENT()));
-                                    ui.label("Close this, the palette or the tour");
-                                    ui.end_row();
-                                });
-                        });
+        if self.show_shortcuts && m.claim("Keyboard shortcuts", 440.0, "shortcuts") {
+            if m.closed("shortcuts") {
+                self.show_shortcuts = false;
+            }
+            let d = &mut m.d;
+            let row = |d: &mut Doc, keys: &str, what: &str| {
+                d.row(|r| {
+                    r.text(what);
+                    r.fill();
+                    r.text(t(keys).mono().tone(doc::ACCENT));
                 });
-            self.show_shortcuts &= open;
+            };
+            row(d, "Ctrl+K", "Find any command");
+            for (name, keys, _) in COMMANDS.iter().filter(|c| !c.1.is_empty()) {
+                row(d, keys, name);
+            }
+            row(d, "Esc", "Close this, the palette or the tour");
         }
         if let Some(step) = self.tour_step {
-            let (title, body) = TOUR[step.min(TOUR.len() - 1)];
-            let mut open = true;
-            let mut next = None;
-            // One size for every card, in the bottom corner so it doesn't
-            // cover what it's describing.
-            let lift = if self.tab == Tab::Stage { 96.0 } else { 24.0 };
-            ui_window(ctx, "Tour", 400.0)
-                .open(&mut open)
-                .resizable(false)
-                .vscroll(false)
-                .anchor(egui::Align2::RIGHT_BOTTOM, [-24.0, -lift])
-                .show(ctx, |ui| {
-                    ui.set_width(400.0_f32.min(ctx.content_rect().width() - 80.0));
-                    ui.label(ui::muted(format!("{} of {}", step + 1, TOUR.len())).size(ui::SMALL));
-                    ui.label(ui::semibold(title, ui::HEADING));
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), 96.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_min_height(96.0);
-                            ui.add(egui::Label::new(body).wrap());
-                        },
-                    );
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        let last = step + 1 >= TOUR.len();
-                        if ui::primary(ui, if last { "Done" } else { "Next" }, true).clicked() {
-                            next = Some(if last { None } else { Some(step + 1) });
-                        }
-                        if step > 0 && ui.button("Back").clicked() {
-                            next = Some(Some(step - 1));
-                        }
-                        if !last && ui.button("Skip the tour").clicked() {
-                            next = Some(None);
-                        }
-                    });
-                });
-            match next {
-                Some(Some(s)) => {
-                    self.tour_step = Some(s);
-                    // Show the part of the window each card talks about.
-                    self.tab = match s {
-                        2 => Tab::Projects,
-                        3 => Tab::Health,
-                        4 => Tab::Settings,
-                        _ => Tab::Stage,
-                    };
-                }
-                Some(None) => self.end_tour(),
-                None if !open => self.end_tour(),
-                None => {}
-            }
+            self.tour_card(step);
         }
     }
 
-    fn palette_window(&mut self, ctx: &egui::Context) {
+    /// One card of the tour, in the corner so it doesn't cover what it's
+    /// describing.
+    fn tour_card(&mut self, step: usize) {
+        let (title, body) = TOUR[step.min(TOUR.len() - 1)];
+        let mut ev = std::mem::take(&mut self.notice_events);
+        let mut d = Doc::new("notice", &mut ev, 340.0);
+        let last = step + 1 >= TOUR.len();
+        let (mut go, mut back, mut skip) = (false, false, false);
+        d.card_active(true, |d| {
+            d.text(muted(format!("{} of {}", step + 1, TOUR.len())).small());
+            d.text(t(title).heading());
+            d.text(body);
+            d.space(6.0);
+            d.row(|r| {
+                if !last {
+                    skip = r.button("Skip the tour");
+                }
+                r.fill();
+                if step > 0 {
+                    back = r.button("Back");
+                }
+                go = r.primary(if last { "Done" } else { "Next" }, true);
+            });
+        });
+        self.notice = d.into_rows();
+        self.notice_events = ev;
+        let next = if go {
+            Some(if last { None } else { Some(step + 1) })
+        } else if back {
+            Some(Some(step.saturating_sub(1)))
+        } else if skip {
+            Some(None)
+        } else {
+            None
+        };
+        match next {
+            Some(Some(s)) => {
+                self.tour_step = Some(s);
+                // Show the part of the window each card talks about.
+                self.tab = match s {
+                    2 => Tab::Projects,
+                    3 => Tab::Health,
+                    4 => Tab::Settings,
+                    _ => Tab::Stage,
+                };
+            }
+            Some(None) => self.end_tour(),
+            None => {}
+        }
+    }
+
+    fn palette_window(&mut self, m: &mut Pop) {
+        if !m.claim("Find a command", 480.0, "palette") {
+            return;
+        }
         let Some(mut p) = self.palette.take() else {
             return;
         };
+        let closed = m.closed("palette");
         let extra: Vec<(String, String, Cmd)> = self
             .slot_views()
             .into_iter()
@@ -336,67 +311,45 @@ impl App {
             .collect();
         let found = matching_with(&p.query, extra);
         p.selected = p.selected.min(found.len().saturating_sub(1));
-        let (down, up, enter) = ctx.input_mut(|i| {
-            (
-                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
-            )
-        });
-        if down && p.selected + 1 < found.len() {
+        if self.key(crate::gui::keys::DOWN, false) && p.selected + 1 < found.len() {
             p.selected += 1;
         }
-        if up {
+        if self.key(crate::gui::keys::UP, false) {
             p.selected = p.selected.saturating_sub(1);
         }
-        let mut run = enter.then(|| found.get(p.selected).map(|f| f.2)).flatten();
-        let mut close = false;
-        // Pinned near the top, so it doesn't move as the list gets shorter.
-        let id = egui::Id::unique("command_palette");
-        let modal = egui::Modal::new(id)
-            .area(egui::Modal::default_area(id).anchor(egui::Align2::CENTER_TOP, [0.0, 96.0]))
-            .show(ctx, |ui| {
-                ui.set_width(460.0_f32.min(ctx.content_rect().width() - 80.0));
-                let edit = ui::named(
-                    ui.add(
-                        egui::TextEdit::singleline(&mut p.query)
-                            .hint_text("Type a command…")
-                            .desired_width(f32::INFINITY),
-                    ),
-                    "Find a command",
-                );
-                edit.request_focus();
-                ui.add_space(4.0);
-                if found.is_empty() {
-                    ui.label(ui::muted("Nothing matches."));
+        let mut run: Option<Cmd> = None;
+        let d = &mut m.d;
+        let mut enter = false;
+        d.row(|r| {
+            enter = r
+                .input_focused("Find a command", &mut p.query, "Type a command…")
+                .enter;
+        });
+        if enter || self.key(crate::gui::keys::ENTER, false) {
+            run = found.get(p.selected).map(|f| f.2);
+        }
+        d.space(4.0);
+        if found.is_empty() {
+            d.text(muted("Nothing matches."));
+        }
+        for (i, (name, keys, cmd)) in found.iter().enumerate() {
+            let on = i == p.selected;
+            d.row(|r| {
+                if r.add(B::link(name).name(name.clone()).glow(on)) {
+                    run = Some(*cmd);
                 }
-                for (i, (name, keys, cmd)) in found.iter().enumerate() {
-                    let on = i == p.selected;
-                    let r = ui.horizontal(|ui| {
-                        let r = ui.selectable_label(on, name.as_str());
-                        if !keys.is_empty() {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.label(
-                                        ui::mono(keys.as_str()).color(MUTED()).size(ui::SMALL),
-                                    );
-                                },
-                            );
-                        }
-                        r
-                    });
-                    if r.inner.clicked() {
-                        run = Some(*cmd);
-                    }
+                if on {
+                    r.icon(ui::icon::CHEVRON, doc::ACCENT);
+                }
+                r.fill();
+                if !keys.is_empty() {
+                    r.text(t(keys).mono().small().muted());
                 }
             });
-        if modal.should_close() {
-            close = true;
         }
         if let Some(c) = run {
             self.run_cmd(c);
-        } else if !close {
+        } else if !closed {
             self.palette = Some(p);
         }
     }

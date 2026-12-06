@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// StowLock's colours, type and rendered materials (assets/ui, made by
+// assets/blender/render.py from the same colours: keep the two in step).
+
+import "../assets/fonts/Inter-Regular.ttf";
+import "../assets/fonts/Inter-SemiBold.ttf";
+import "../assets/fonts/SpaceGrotesk-SemiBold.ttf";
+import "../assets/fonts/lucide.ttf";
+
+export global Theme {
+    in-out property <bool> light: false;
+    // A plain look: no rendered materials, flat colours only (Settings).
+    in-out property <bool> plain: false;
+
+    out property <color> bg: light ? #F5F7FA : #0C1016;
+    out property <color> side: light ? #EDF1F5 : #080B10;
+    out property <color> card: light ? #FFFFFF : #131922;
+    out property <color> control: light ? #F1F4F8 : #1A212C;
+    out property <color> hover: light ? #E9EEF4 : #212A37;
+    out property <color> border: light ? #DCE3EB : #263040;
+    out property <color> text: light ? #0F1620 : #E8EDF4;
+    out property <color> muted: light ? #465264 : #B0BBCB;
+    out property <color> accent: light ? #047857 : #34D399;
+    out property <color> on-accent: light ? #FFFFFF : #0C1016;
+    out property <color> accent-soft: light ? #DCF3EA : #10302A;
+    out property <color> success: light ? #047857 : #6EE7B7;
+    out property <color> warning: light ? #975A06 : #FBBF24;
+    out property <color> error: light ? #B91C1C : #F87171;
+    out property <color> info: light ? #1D4ED8 : #60A5FA;
+    out property <color> backdrop: light ? #0F162066 : #000000A0;
+
+    out property <string> body-font: "Inter";
+    out property <string> strong-font: "Inter SemiBold";
+    out property <string> display-font: "Space Grotesk SemiBold";
+    out property <string> mono-font: "monospace";
+    out property <string> icon-font: "lucide";
+
+    out property <length> title-size: 26px;
+    out property <length> heading-size: 16px;
+    out property <length> body-size: 14px;
+    out property <length> small-size: 13px;
+    out property <length> caption-size: 12px;
+
+    pure public function tone(t: string) -> color {
+        if t == "muted" { return muted; }
+        if t == "success" { return success; }
+        if t == "warning" { return warning; }
+        if t == "error" { return error; }
+        if t == "accent" { return accent; }
+        if t == "info" { return info; }
+        return text;
+    }
+
+    pure public function card-image(state: string) -> image {
+        if light {
+            if state == "active" { return @image-url("../assets/ui/card-light-active.png"); }
+            if state == "warning" { return @image-url("../assets/ui/card-light-warning.png"); }
+            if state == "error" { return @image-url("../assets/ui/card-light-error.png"); }
+            return @image-url("../assets/ui/card-light-normal.png");
+        }
+        if state == "active" { return @image-url("../assets/ui/card-dark-active.png"); }
+        if state == "warning" { return @image-url("../assets/ui/card-dark-warning.png"); }
+        if state == "error" { return @image-url("../assets/ui/card-dark-error.png"); }
+        return @image-url("../assets/ui/card-dark-normal.png");
+    }
+
+    pure public function button-image(primary: bool, state: string) -> image {
+        if light {
+            if primary {
+                if state == "pressed" { return @image-url("../assets/ui/button-light-primary-pressed.png"); }
+                if state == "hover" { return @image-url("../assets/ui/button-light-primary-hover.png"); }
+                return @image-url("../assets/ui/button-light-primary-normal.png");
+            }
+            if state == "pressed" { return @image-url("../assets/ui/button-light-secondary-pressed.png"); }
+            if state == "hover" { return @image-url("../assets/ui/button-light-secondary-hover.png"); }
+            return @image-url("../assets/ui/button-light-secondary-normal.png");
+        }
+        if primary {
+            if state == "pressed" { return @image-url("../assets/ui/button-dark-primary-pressed.png"); }
+            if state == "hover" { return @image-url("../assets/ui/button-dark-primary-hover.png"); }
+            return @image-url("../assets/ui/button-dark-primary-normal.png");
+        }
+        if state == "pressed" { return @image-url("../assets/ui/button-dark-secondary-pressed.png"); }
+        if state == "hover" { return @image-url("../assets/ui/button-dark-secondary-hover.png"); }
+        return @image-url("../assets/ui/button-dark-secondary-normal.png");
+    }
+
+    pure public function orb(t: string) -> image {
+        if t == "ok" || t == "success" { return @image-url("../assets/ui/orb-ok.png"); }
+        if t == "work" || t == "info" { return @image-url("../assets/ui/orb-work.png"); }
+        if t == "warning" { return @image-url("../assets/ui/orb-warning.png"); }
+        if t == "error" { return @image-url("../assets/ui/orb-error.png"); }
+        return @image-url("../assets/ui/orb-idle.png");
+    }
+
+    pure public function picture(name: string) -> image {
+        if name == "hero" { return @image-url("../assets/ui/hero.png"); }
+        if name == "seal" { return @image-url("../assets/ui/seal-ready.png"); }
+        if name == "lock" { return @image-url("../assets/ui/lock-128.png"); }
+        if name == "lock-small" { return @image-url("../assets/ui/lock-64.png"); }
+        if name == "lock-big" { return @image-url("../assets/ui/lock-256.png"); }
+        return @image-url("../assets/ui/lock-64.png");
+    }
+
+    pure public function background() -> image {
+        return light ? @image-url("../assets/ui/background-light.png") : @image-url("../assets/ui/background-dark.png");
+    }
+}
+
+// Whether a text field has the keyboard (Rust asks: a pop-up waits while
+// you type, and a small notice shows instead).
+export global Focus {
+    in-out property <bool> typing;
+}
+
+// Bringing a section to the top: Rust names a row's id as the target, the
+// row says where it is, and the page scrolls there.
+export global Jump {
+    in-out property <string> target;
+    in-out property <length> found-y;
+    in-out property <int> seq;
+}

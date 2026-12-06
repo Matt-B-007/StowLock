@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// A rendered frame (a card, a button), drawn at twice its shown size:
+// nine pieces, each clipped from the picture and shown at half its pixels,
+// so the corners stay sharp and the middle stretches. (Slint's own
+// nine-slice keeps corners at their pixel size, too big for a 2x picture.)
+
+export component Frame9 inherits Rectangle {
+    in property <image> source;
+    // Shown size of each corner piece, and its size in the picture.
+    in property <length> edge: 28px;
+    in property <int> src-edge: 56;
+    // Room around the face for the rendered shadow.
+    in property <length> margin: 0px;
+    property <int> sw: source.width;
+    property <int> sh: source.height;
+    property <int> mw: max(1, sw - 2 * src-edge);
+    property <int> mh: max(1, sh - 2 * src-edge);
+    property <length> fx: -margin;
+    property <length> fy: -margin;
+    property <length> fw: root.width + 2 * margin;
+    property <length> fh: root.height + 2 * margin;
+    property <length> cw: max(0px, fw - 2 * edge);
+    property <length> ch: max(0px, fh - 2 * edge);
+
+    Image { x: fx; y: fy; width: edge; height: edge; image-fit: fill; source: root.source;
+        source-clip-x: 0; source-clip-y: 0; source-clip-width: src-edge; source-clip-height: src-edge; }
+    Image { x: fx + fw - edge; y: fy; width: edge; height: edge; image-fit: fill; source: root.source;
+        source-clip-x: sw - src-edge; source-clip-y: 0; source-clip-width: src-edge; source-clip-height: src-edge; }
+    Image { x: fx; y: fy + fh - edge; width: edge; height: edge; image-fit: fill; source: root.source;
+        source-clip-x: 0; source-clip-y: sh - src-edge; source-clip-width: src-edge; source-clip-height: src-edge; }
+    Image { x: fx + fw - edge; y: fy + fh - edge; width: edge; height: edge; image-fit: fill; source: root.source;
+        source-clip-x: sw - src-edge; source-clip-y: sh - src-edge; source-clip-width: src-edge; source-clip-height: src-edge; }
+    Image { x: fx + edge; y: fy; width: cw; height: edge; image-fit: fill; source: root.source;
+        source-clip-x: src-edge; source-clip-y: 0; source-clip-width: mw; source-clip-height: src-edge; }
+    Image { x: fx + edge; y: fy + fh - edge; width: cw; height: edge; image-fit: fill; source: root.source;
+        source-clip-x: src-edge; source-clip-y: sh - src-edge; source-clip-width: mw; source-clip-height: src-edge; }
+    Image { x: fx; y: fy + edge; width: edge; height: ch; image-fit: fill; source: root.source;
+        source-clip-x: 0; source-clip-y: src-edge; source-clip-width: src-edge; source-clip-height: mh; }
+    Image { x: fx + fw - edge; y: fy + edge; width: edge; height: ch; image-fit: fill; source: root.source;
+        source-clip-x: sw - src-edge; source-clip-y: src-edge; source-clip-width: src-edge; source-clip-height: mh; }
+    Image { x: fx + edge; y: fy + edge; width: cw; height: ch; image-fit: fill; source: root.source;
+        source-clip-x: src-edge; source-clip-y: src-edge; source-clip-width: mw; source-clip-height: mh; }
+}

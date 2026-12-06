@@ -1,20 +1,21 @@
 [package]
 name = "stowlock"
-version = "0.4.0-beta.13"
+version = "0.6.0-beta.1"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Drop in a project zip, get a clean, tested GitHub repo, with old versions neatly archived."
 repository = "https://github.com/Matt-B-007/StowLock"
 readme = "README.md"
-keywords = ["github", "git", "zip", "egui", "linux"]
+keywords = ["github", "git", "zip", "slint", "linux"]
 categories = ["development-tools"]
 
 [dependencies]
-eframe = { version = "0.37", default-features = false, features = ["glow", "wayland", "x11", "accesskit", "default_fonts", "clipboard", "links"] }
-# Only to choose X11 (XWayland) for the window: dropped files work there.
-winit = { version = "0.30", default-features = false, features = ["x11"] }
-# Reading files copied in the file manager (Ctrl+V a zip).
-arboard = { version = "3.7", default-features = false }
+# The window: Slint, drawn with OpenGL (femtovg) or, without it, in software.
+# Its winit backend gives dropped files and the window's focus.
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "renderer-software", "accessibility", "unstable-winit-030"] }
+# The clipboard: copying text, and reading files copied in the file manager
+# (Ctrl+V a zip).
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 walkdir = "2"
@@ -33,8 +34,13 @@ ureq = { version = "2", default-features = false, features = ["tls", "native-cer
 # Hearing the system's "please quit" (restart, shutdown, logout).
 libc = "0.2"
 
+[build-dependencies]
+slint-build = "1.19"
+
 [dev-dependencies]
-egui_kittest = { version = "0.37", features = ["eframe"] }
+# Clicks through the window without a screen (src/app/ui_tests.rs).
+i-slint-backend-testing = "=1.19.1"
+png = "0.18"
 minisign = "0.10.0"
 
 [profile.release]

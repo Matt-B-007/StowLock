@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: sample_flutter
+description: StowLock's Flutter sample.
+publish_to: none
+environment:
+  sdk: ^3.4.0
+dependencies:
+  flutter:
+    sdk: flutter
+dev_dependencies:
+  flutter_test:
+    sdk: flutter

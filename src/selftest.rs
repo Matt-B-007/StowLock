@@ -570,7 +570,7 @@ pub fn run(real: &AppPaths, online: bool) -> SelfTestReport {
     rn.check(
         "T07",
         "Stack detection",
-        "Rust, Node, Python, Go and generic",
+        "Every kind of project StowLock checks",
         "detect.rs",
         "Check detect_stack marker files.",
         Box::new(|| {
@@ -579,6 +579,18 @@ pub fn run(real: &AppPaths, online: bool) -> SelfTestReport {
                 ("package.json", Stack::Node),
                 ("main.py", Stack::Python),
                 ("go.mod", Stack::Go),
+                ("pom.xml", Stack::Java),
+                ("CMakeLists.txt", Stack::Cpp),
+                ("App.csproj", Stack::CSharp),
+                ("Gemfile", Stack::Ruby),
+                ("composer.json", Stack::Php),
+                ("Package.swift", Stack::Swift),
+                ("pubspec.yaml", Stack::Dart),
+                ("mix.exs", Stack::Elixir),
+                ("deno.json", Stack::Deno),
+                ("bunfig.toml", Stack::Bun),
+                ("index.html", Stack::Web),
+                ("build.sh", Stack::Shell),
                 ("notes.md", Stack::Other),
             ] {
                 let d = tmp.join(format!("stack-{file}"));

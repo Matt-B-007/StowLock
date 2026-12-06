@@ -16,9 +16,9 @@ impl App {
         }
     }
 
-    pub(super) fn send(tx: &Sender<Msg>, ctx: &egui::Context, m: Msg) {
+    pub(super) fn send(tx: &Sender<Msg>, waker: &Waker, m: Msg) {
         let _ = tx.send(m);
-        ctx.request_repaint();
+        waker.wake();
     }
 
     /// Run a job for the project on screen, on a worker thread. One job per
@@ -45,7 +45,7 @@ impl App {
         pctx.log = self.log.for_project(&slug);
         let slot = self.slot_id;
         let tx = self.tx.clone();
-        let ctx = self.egui_ctx.clone();
+        let ctx = self.waker.clone();
         std::thread::spawn(move || {
             proc::set_live_key(&slug);
             let m = f(pctx);
@@ -64,7 +64,7 @@ impl App {
     /// Background work that doesn't block the pipeline (checks, scans).
     pub(super) fn spawn_bg(&self, f: impl FnOnce() -> Msg + Send + 'static) {
         let tx = self.tx.clone();
-        let ctx = self.egui_ctx.clone();
+        let ctx = self.waker.clone();
         std::thread::spawn(move || Self::send(&tx, &ctx, f()));
     }
 
@@ -473,7 +473,7 @@ impl App {
             .for_project(&self.session.slug)
             .begin_run(&format!("Stage {}", self.session.slug));
         let tx = self.tx.clone();
-        let ectx = self.egui_ctx.clone();
+        let ectx = self.waker.clone();
         let slot = self.slot_id;
         self.spawn_job("Staging", move |pctx| {
             let r = pipeline::stage(&pctx, &req);
@@ -656,7 +656,7 @@ impl App {
         let repo = self.config.update_repo.clone();
         let beta = self.config.beta_updates();
         let tx = self.tx.clone();
-        let ctx = self.egui_ctx.clone();
+        let ctx = self.waker.clone();
         std::thread::spawn(move || {
             let r = updater::check(&paths, &repo, beta);
             let _ = manual;
@@ -666,7 +666,8 @@ impl App {
 
     /// Look at which of the family's tools are installed (in the background).
     pub(super) fn survey_tools(&mut self) {
-        self.spawn_bg(|| Msg::FamilyTools(crate::tools::survey()));
+        let stacks: Vec<_> = self.projects.iter().map(|p| p.stack).collect();
+        self.spawn_bg(move || Msg::FamilyTools(crate::tools::survey(&stacks)));
     }
 
     /// Install packages with pacman through the desktop's password prompt.
@@ -689,25 +690,32 @@ impl App {
     }
 
     /// The Install button (or, without a password prompt, the command).
-    pub(super) fn install_button(&mut self, ui: &mut egui::Ui, packages: &[String], recheck: bool) {
+    pub(super) fn install_button(&mut self, d: &mut Doc, packages: &[String], recheck: bool) {
         if packages.is_empty() {
             return;
         }
         if self.tools_busy {
-            ui.horizontal(|ui| {
-                ui::spinner(ui);
-                ui.label("Installing (approve the password prompt)…");
+            d.row(|r| {
+                r.spinner();
+                r.text("Installing (approve the password prompt)…");
             });
             return;
         }
         let label = format!("Install {}", packages.join(", "));
-        if ui::button_enabled(ui, self.busy.is_none(), ui::icon::DOWNLOAD, &label)
-            .on_hover_text(format!(
-                "Runs {} after you approve your password prompt",
-                crate::tools::pacman_command(packages)
-            ))
-            .clicked()
-        {
+        let idle = self.busy.is_none();
+        let mut go = false;
+        d.row(|r| {
+            go = r.add(
+                B::button(&label)
+                    .icon(ui::icon::DOWNLOAD)
+                    .enabled(idle)
+                    .tip(format!(
+                        "Runs {} after you approve your password prompt",
+                        crate::tools::pacman_command(packages)
+                    )),
+            );
+        });
+        if go {
             self.install_tools(packages.to_vec(), recheck);
         }
     }
@@ -725,7 +733,7 @@ impl App {
             return;
         }
         let tx = self.tx.clone();
-        let ctx = self.egui_ctx.clone();
+        let ctx = self.waker.clone();
         let (title, body) = (title.to_string(), body.to_string());
         std::thread::spawn(move || {
             if proc::notify_and_wait(&title, &body, "Open") {
@@ -751,7 +759,7 @@ impl App {
     }
 
     /// The "newer Rust" notice on the Stage screen.
-    pub(super) fn rust_notice(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn rust_notice(&mut self, d: &mut Doc) {
         use crate::rustcheck::RustState;
         if self.rust_later && !self.rust_busy {
             return;
@@ -770,25 +778,29 @@ impl App {
         } else {
             "Update Rust"
         };
-        ui::banner(ui, ACCENT(), |ui| {
-            if self.rust_busy {
-                ui.horizontal(|ui| {
-                    ui::spinner(ui);
-                    ui.label("Updating Rust with rustup (a minute or two)…");
+        let (busy, idle) = (self.rust_busy, self.busy.is_none());
+        let (mut update, mut later) = (false, false);
+        d.banner(doc::ACCENT, |d| {
+            if busy {
+                d.row(|r| {
+                    r.spinner();
+                    r.text("Updating Rust with rustup (a minute or two)…");
                 });
                 return;
             }
-            ui.add(egui::Label::new(text).wrap());
-            ui.horizontal_wrapped(|ui| {
-                if ui::primary(ui, action, self.busy.is_none()).clicked() {
-                    self.update_rust();
-                }
-                if ui.button("Later").clicked() {
-                    self.rust_later = true;
-                }
+            d.text(text);
+            d.row(|r| {
+                update = r.primary(action, idle);
+                later = r.button("Later");
             });
         });
-        ui.add_space(6.0);
+        d.space(6.0);
+        if update {
+            self.update_rust();
+        }
+        if later {
+            self.rust_later = true;
+        }
     }
 
     pub(super) fn apply_update(&mut self, tag: String) {
@@ -838,7 +850,7 @@ impl App {
         });
         let gh = self.gh.clone();
         let tx = self.tx.clone();
-        let ctx = self.egui_ctx.clone();
+        let ctx = self.waker.clone();
         let (first, every) = self.build_poll;
         std::thread::spawn(move || {
             let start = std::time::Instant::now();

@@ -1,91 +1,90 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The App's projects code (part of the StowLock window).
+//! The Projects screen, saved earlier attempts, and History's rows.
 use super::*;
 
 impl App {
-    pub(super) fn projects_tab(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(ui::muted(format!(
-                "{} project{} in {}",
-                self.projects.len(),
-                if self.projects.len() == 1 { "" } else { "s" },
-                util::tilde(&self.config.workspace())
-            )));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("↻ Refresh").clicked() {
-                    self.refresh_projects();
-                    self.refresh_project_owners(true);
-                }
-                if ui.button("Open archive").clicked() {
-                    let _ = std::fs::create_dir_all(self.config.archive_root());
-                    let _ = proc::xdg_open(&self.config.archive_root().display().to_string());
-                }
-            });
+    pub(super) fn projects_tab(&mut self, d: &mut Doc) {
+        let (mut refresh, mut archive) = (false, false);
+        let line = format!(
+            "{} project{} in {}",
+            self.projects.len(),
+            if self.projects.len() == 1 { "" } else { "s" },
+            util::tilde(&self.config.workspace())
+        );
+        d.row(|r| {
+            r.muted(line);
+            r.fill();
+            archive = r.button("Open archive");
+            refresh = r.button_icon(ui::icon::REFRESH, "Refresh");
         });
+        if refresh {
+            self.refresh_projects();
+            self.refresh_project_owners(true);
+        }
+        if archive {
+            let _ = std::fs::create_dir_all(self.config.archive_root());
+            let _ = proc::xdg_open(&self.config.archive_root().display().to_string());
+        }
         // GitHub's build of the last push, while it runs.
         if let Some(w) = self.build.clone().filter(|w| {
             !w.dismissed && matches!(w.status, None | Some(crate::github::Build::Running { .. }))
         }) {
             let left = self.build_countdown();
             let mut show = false;
-            ui::card_active(ui, true, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(ui::icon::TIMER).size(18.0).color(ACCENT()));
-                    ui.label(ui::semibold(
-                        match &left {
+            d.card_active(true, |d| {
+                d.row(|r| {
+                    r.icon(ui::icon::TIMER, doc::ACCENT);
+                    r.text(
+                        t(match &left {
                             Some(l) => format!("GitHub is building {} · {l} left, about", w.slug),
                             None => format!("GitHub is building {}", w.slug),
-                        },
-                        ui::BODY,
-                    ));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        show |= ui.button("Show").clicked();
-                    });
+                        })
+                        .strong(),
+                    );
+                    r.fill();
+                    show = r.button("Show");
                 });
             });
             if show {
                 self.tab = Tab::Stage;
             }
-            ui.add_space(4.0);
         }
         let today = self.history.today();
         if !today.is_empty() {
-            ui::card(ui, |ui| {
-                ui::section_title(ui, "PUSHED TODAY");
-                ui.horizontal_wrapped(|ui| {
-                    for r in &today {
-                        if ui
-                            .button(RichText::new(r.chip()).monospace().color(
-                                if r.channel == "beta" {
-                                    WARNING()
-                                } else {
-                                    SUCCESS()
-                                },
-                            ))
-                            .clicked()
-                        {
-                            let _ = proc::xdg_open(&r.github_url);
+            let mut open: Option<String> = None;
+            d.card(|d| {
+                d.heading("Pushed today");
+                d.row(|r| {
+                    for rec in &today {
+                        if r.add(
+                            B::small(&rec.chip()).name(format!("Open {} on GitHub", rec.chip())),
+                        ) {
+                            open = Some(rec.github_url.clone());
                         }
                     }
+                    r.fill();
                 });
             });
+            if let Some(u) = open {
+                let _ = proc::xdg_open(&u);
+            }
         }
         if self.projects.is_empty() {
-            ui.add_space(20.0);
-            ui.vertical_centered(|ui| {
-                ui.label(ui::muted(
-                    "No projects yet. Stage a zip to create your first one.",
-                ))
-            });
+            d.space(20.0);
+            d.text(muted("No projects yet. Stage a zip to create your first one.").center());
             return;
         }
         let mut load: Option<ProjectInfo> = None;
         let mut trash: Option<ProjectInfo> = None;
-        // (Opening an active project from here: handled after the list.)
         let mut keep: Option<String> = None;
+        let mut open_url: Option<String> = None;
+        let mut ask_trash: Option<Option<String>> = None;
         let saved = self.saved_projects();
         let active = self.slot_views();
         let mut show: Option<u64> = None;
+        let idle = self.busy.is_none();
+        let confirm_trash = self.confirm_trash_project.clone();
+        let archive_root = self.config.archive_root();
         for p in self.projects.clone().iter() {
             let gone = self.gone_from_github(p) && !saved.get(&p.slug).keep_without_github;
             // In the list on Stage now: say where it is, with a way there.
@@ -93,145 +92,107 @@ impl App {
                 .iter()
                 .find(|v| v.slug.eq_ignore_ascii_case(&p.slug))
                 .cloned();
-            ui::card(ui, |ui| {
+            d.card(|d| {
                 if let Some(v) = &here {
-                    ui.horizontal_wrapped(|ui| {
-                        ui::mark(ui, v.state.mark(), v.state.color());
-                        ui.label(
-                            RichText::new(format!("Active: {}", v.state.words()))
-                                .color(v.state.color()),
-                        );
-                        if ui::small_btn(ui, "Open on Stage").clicked() {
+                    d.row(|r| {
+                        r.orb(v.state.light());
+                        r.text(t(format!("Active: {}", v.state.words())).tone(v.state.tone()));
+                        if r.add(B::small("Open on Stage").name(format!("Open {} on Stage", p.slug))) {
                             show = Some(v.id);
                         }
+                        r.fill();
                     });
                 }
-                ui.horizontal_wrapped(|ui| {
-                    ui.add(
-                        egui::Label::new(
-                            ui::mono(&p.slug).strong().size(ui::HEADING).color(TEXT()),
-                        )
-                        .truncate(),
-                    )
-                    .on_hover_text(&p.slug);
-                    ui::badge(ui, p.stack.name(), ACCENT());
-                    let col = if p.badge.starts_with("Beta") {
-                        WARNING()
+                d.row(|r| {
+                    r.text(t(&p.slug).mono().heading().elide().tip(&p.slug));
+                    r.badge(p.stack.name(), doc::ACCENT);
+                    let tone = if p.badge.starts_with("Beta") {
+                        doc::WARNING
                     } else if p.badge.starts_with("Pushed") || p.badge == "On GitHub" {
-                        SUCCESS()
+                        doc::SUCCESS
                     } else if p.badge == "Local changes" {
-                        ERROR()
+                        doc::ERROR
                     } else {
-                        MUTED()
+                        doc::MUTED
                     };
                     if gone {
-                        ui::badge(ui, "Not on GitHub anymore", ERROR());
+                        r.badge("Not on GitHub anymore", doc::ERROR);
                     } else {
-                        ui::badge(ui, &p.badge, col);
+                        r.badge(&p.badge, tone);
                     }
+                    r.fill();
                 });
                 if gone {
-                    ui.add(
-                        egui::Label::new(ui::muted(
-                            "Its repo was deleted on GitHub. The folder and its history are still on this computer.",
-                        ))
-                        .wrap(),
-                    );
-                    ui.horizontal_wrapped(|ui| {
-                        if self.confirm_trash_project.as_deref() == Some(p.slug.as_str()) {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        ui::semibold(
-                                            format!("Move {} to the Trash", p.slug),
-                                            ui::BODY,
-                                        )
-                                        .color(ui::CARD()),
-                                    )
-                                    .fill(ERROR()),
-                                )
-                                .clicked()
-                            {
+                    d.text(muted("Its repo was deleted on GitHub. The folder and its history are still on this computer."));
+                    d.row(|r| {
+                        if confirm_trash.as_deref() == Some(p.slug.as_str()) {
+                            if r.add(B::danger(&format!("Move {} to the Trash", p.slug))) {
                                 trash = Some(p.clone());
                             }
-                            if ui.button("Cancel").clicked() {
-                                self.confirm_trash_project = None;
+                            if r.button("Cancel") {
+                                ask_trash = Some(None);
                             }
-                        } else if ui::button(ui, ui::icon::TRASH, "Remove the folder…")
-                            .on_hover_text("Moves it to the Trash, so it can be restored")
-                            .clicked()
-                        {
-                            self.confirm_trash_project = Some(p.slug.clone());
+                        } else if r.add(
+                            B::button("Remove the folder…")
+                                .icon(ui::icon::TRASH)
+                                .name(format!("Remove the folder of {}", p.slug))
+                                .tip("Moves it to the Trash, so it can be restored"),
+                        ) {
+                            ask_trash = Some(Some(p.slug.clone()));
                         }
-                        if ui::button_enabled(
-                            ui,
-                            self.busy.is_none(),
-                            ui::icon::UPLOAD,
-                            "Push it again as a new repo",
-                        )
-                        .on_hover_text(
-                            "Creates the repo on GitHub again, with this folder's history",
-                        )
-                        .clicked()
-                        {
+                        if r.add(
+                            B::button("Push it again as a new repo")
+                                .icon(ui::icon::UPLOAD)
+                                .enabled(idle)
+                                .tip("Creates the repo on GitHub again, with this folder's history"),
+                        ) {
                             load = Some(p.clone());
                         }
-                        if ui
-                            .button("Keep it")
-                            .on_hover_text("Stop flagging this folder")
-                            .clicked()
-                        {
+                        if r.add(B::button("Keep it").tip("Stop flagging this folder")) {
                             keep = Some(p.slug.clone());
                         }
                     });
                 }
-                ui.horizontal_wrapped(|ui| {
-                    if let Some(t) = &p.last_tag {
-                        ui.label(ui::muted(format!("Latest tag {t}")));
-                    }
-                    if let Some(lp) = &p.last_push {
-                        ui.label(ui::muted(format!("· Last push {}", crate::clock::iso(lp))));
-                    }
-                    ui.label(ui::muted(format!(
-                        "· {} archived zip{}",
-                        p.archives,
-                        if p.archives == 1 { "" } else { "s" }
-                    )));
-                });
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Open Folder").clicked() {
-                        let _ = proc::xdg_open(&p.dir.display().to_string());
+                let mut facts = Vec::new();
+                if let Some(t) = &p.last_tag {
+                    facts.push(format!("Latest tag {t}"));
+                }
+                if let Some(lp) = &p.last_push {
+                    facts.push(format!("Last push {}", crate::clock::iso(lp)));
+                }
+                facts.push(format!("{} archived zip{}", p.archives, if p.archives == 1 { "" } else { "s" }));
+                d.text(muted(facts.join(" · ")));
+                d.row(|r| {
+                    if r.add(B::button("Open Folder").name(format!("Open the folder of {}", p.slug))) {
+                        open_url = Some(p.dir.display().to_string());
                     }
                     if let Some(url) = &p.remote {
-                        if ui.button("Open on GitHub").clicked() {
-                            let web = url
-                                .trim_end_matches(".git")
-                                .replace("git@github.com:", "https://github.com/");
-                            let _ = proc::xdg_open(&web);
+                        if r.add(B::button("Open on GitHub").name(format!("Open {} on GitHub", p.slug))) {
+                            open_url = Some(
+                                url.trim_end_matches(".git")
+                                    .replace("git@github.com:", "https://github.com/"),
+                            );
                         }
                     }
-                    if p.archives > 0 && ui.button("Open Archive").clicked() {
-                        let _ = proc::xdg_open(
-                            &self
-                                .config
-                                .archive_root()
-                                .join(&p.slug)
-                                .display()
-                                .to_string(),
-                        );
+                    if p.archives > 0 && r.add(B::button("Open Archive").name(format!("Open the archive of {}", p.slug))) {
+                        open_url = Some(archive_root.join(&p.slug).display().to_string());
                     }
-                    if ui
-                        .add_enabled(self.busy.is_none(), egui::Button::new("Load"))
-                        .on_hover_text(
-                            "Open in Stage & Push to try, re-check and push edits made by hand",
-                        )
-                        .clicked()
-                    {
+                    if r.add(
+                        B::button("Load")
+                            .enabled(idle)
+                            .name(format!("Load {}", p.slug))
+                            .tip("Open in Stage & Push to try, re-check and push edits made by hand"),
+                    ) {
                         load = Some(p.clone());
                     }
                 });
             });
-            ui.add_space(4.0);
+        }
+        if let Some(a) = ask_trash {
+            self.confirm_trash_project = a;
+        }
+        if let Some(u) = open_url {
+            let _ = proc::xdg_open(&u);
         }
         if let Some(id) = show {
             self.select_slot(id);
@@ -254,12 +215,12 @@ impl App {
         if let Some(slug) = keep {
             let _ = ProjectsState::update(&self.paths, &slug, |s| s.keep_without_github = true);
         }
-        self.attempts_card(ui);
+        self.attempts_card(d);
     }
 
     /// Projects > Saved earlier attempts: stagings that were never pushed,
     /// with Restore and Delete (Delete asks first).
-    pub(super) fn attempts_card(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn attempts_card(&mut self, d: &mut Doc) {
         // Seen now: the sidebar's "new" count clears.
         if let Some(newest) = self.attempts.iter().map(|a| a.when.clone()).max() {
             if newest > self.config.attempts_seen {
@@ -269,89 +230,62 @@ impl App {
         if self.attempts.is_empty() {
             return;
         }
-        ui.add_space(8.0);
+        d.space(8.0);
         let mut action: Option<(usize, bool)> = None;
-        let mut clear_all = false;
-        ui::card(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui::section_title(
-                    ui,
-                    &format!("Saved earlier attempts · {}", self.attempts.len()),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.confirm_clear_attempts {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    ui::semibold("Clear them all", ui::BODY).color(ui::CARD()),
-                                )
-                                .fill(ERROR()),
-                            )
-                            .clicked()
-                        {
-                            clear_all = true;
-                        }
-                        if ui::button(ui, "", "Keep").clicked() {
-                            self.confirm_clear_attempts = false;
-                        }
-                    } else if ui::danger(ui, ui::icon::TRASH, "Clear all…").clicked() {
-                        self.confirm_clear_attempts = true;
-                    }
-                });
+        let (mut clear_all, mut ask_clear, mut keep_all) = (false, false, false);
+        let mut ask_delete: Option<Option<usize>> = None;
+        let confirming_all = self.confirm_clear_attempts;
+        let confirming = self.confirm_delete_attempt;
+        let attempts = self.attempts.clone();
+        let days = self.config.attempt_days;
+        d.card(|d| {
+            d.heading_with(&format!("Saved earlier attempts · {}", attempts.len()), |r| {
+                if confirming_all {
+                    clear_all = r.add(B::danger("Clear them all"));
+                    keep_all = r.button("Keep");
+                } else {
+                    ask_clear = r.danger(ui::icon::TRASH, "Clear all…");
+                }
             });
-            ui.add(
-                egui::Label::new(
-                    ui::muted(format!(
-                        "Stagings that never got pushed. StowLock keeps the newest {} per project, clears a project's once a newer version is pushed, and clears any older than {} days (Settings). Folders go to the Trash, so nothing is lost for good.",
-                        crate::attempts::KEEP_PER_PROJECT,
-                        self.config.attempt_days
-                    ))
-                    .size(ui::SMALL),
-                )
-                .wrap(),
-            );
-            ui.add_space(4.0);
-            for (i, a) in self.attempts.iter().enumerate() {
-                ui::inset(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.vertical(|ui| {
-                            ui.set_max_width((ui.available_width() - 260.0).max(200.0));
-                            ui.add(egui::Label::new(ui::semibold(&a.project, ui::BODY)).truncate());
-                            ui.label(
-                                ui::muted(format!("{} · {}", nice_stamp(&a.when), a.where_kept()))
-                                    .size(ui::SMALL),
-                            );
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let confirming = self.confirm_delete_attempt == Some(i);
-                            if confirming {
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            ui::semibold("Delete it", ui::BODY).color(ui::CARD()),
-                                        )
-                                        .fill(ERROR()),
-                                    )
-                                    .clicked()
-                                {
-                                    action = Some((i, false));
-                                }
-                                if ui::button(ui, "", "Keep").clicked() {
-                                    self.confirm_delete_attempt = None;
-                                }
-                            } else {
-                                if ui::button(ui, ui::icon::TRASH, "Delete…").clicked() {
-                                    self.confirm_delete_attempt = Some(i);
-                                }
-                                if ui::button(ui, ui::icon::ROTATE_CCW, "Restore").clicked() {
-                                    action = Some((i, true));
-                                }
+            d.text(muted(format!(
+                "Stagings that never got pushed. StowLock keeps the newest {} per project, clears a project's once a newer version is pushed, and clears any older than {days} days (Settings). Folders go to the Trash, so nothing is lost for good.",
+                crate::attempts::KEEP_PER_PROJECT
+            )).small());
+            d.space(4.0);
+            for (i, a) in attempts.iter().enumerate() {
+                d.inset(|d| {
+                    d.row(|r| {
+                        r.text(t(&a.project).strong().elide());
+                        r.text(muted(format!("{} · {}", nice_stamp(&a.when), a.where_kept())).small().elide());
+                        r.fill();
+                        if confirming == Some(i) {
+                            if r.add(B::danger("Delete it")) {
+                                action = Some((i, false));
                             }
-                        });
+                            if r.button("Keep") {
+                                ask_delete = Some(None);
+                            }
+                        } else {
+                            if r.add(B::button("Restore").icon(ui::icon::ROTATE_CCW).name(format!("Restore {} from {}", a.project, nice_stamp(&a.when)))) {
+                                action = Some((i, true));
+                            }
+                            if r.add(B::button("Delete…").icon(ui::icon::TRASH).name(format!("Delete {} from {}", a.project, nice_stamp(&a.when)))) {
+                                ask_delete = Some(Some(i));
+                            }
+                        }
                     });
                 });
             }
         });
+        if ask_clear {
+            self.confirm_clear_attempts = true;
+        }
+        if keep_all {
+            self.confirm_clear_attempts = false;
+        }
+        if let Some(a) = ask_delete {
+            self.confirm_delete_attempt = a;
+        }
         if clear_all {
             self.confirm_clear_attempts = false;
             let ctx = self.pctx();
@@ -390,100 +324,91 @@ impl App {
 
     // ------------------------------------------------------------ windows
 
-    pub(super) fn windows(&mut self, ctx: &egui::Context) {
+    pub(super) fn windows(&mut self, m: &mut Pop) {
         if self.show_uninstall {
-            self.uninstall_window(ctx);
+            self.uninstall_window(m);
         }
     }
 
-    pub(super) fn today_row(&mut self, ui: &mut egui::Ui, r: &PushRecord) {
-        ui.horizontal_wrapped(|ui| {
-            // Padded so the names line up ("7:59 PM" and "10:05 AM").
-            let t = r.time();
-            let w = if t.ends_with('M') { 8 } else { 5 };
-            ui.label(ui::mono(format!("{t:>w$}")).color(MUTED()));
-            if ui
-                .link(RichText::new(&r.slug).monospace().color(ACCENT()))
-                .clicked()
-            {
-                let _ = proc::xdg_open(&r.github_url);
-            }
-            if let Some(t) = &r.tag {
-                ui::badge(
-                    ui,
-                    t,
-                    if r.channel == "beta" {
-                        WARNING()
+    pub(super) fn today_row(&mut self, d: &mut Doc, rec: &PushRecord) {
+        // Padded so the names line up ("7:59 PM" and "10:05 AM").
+        let time = rec.time();
+        let w = if time.ends_with('M') { 8 } else { 5 };
+        let watching = rec.tag.as_ref().and_then(|tag| {
+            self.build
+                .as_ref()
+                .filter(|w| w.slug == rec.slug && w.tag.as_deref() == Some(tag.as_str()))
+                .cloned()
+        });
+        let can_delete = self.deleting_release.is_none();
+        let (mut open, mut ask) = (false, false);
+        d.row(|r| {
+            r.text(t(format!("{time:>w$}")).mono().muted());
+            open = r.add(B::link(&rec.slug).name(format!("Open {} on GitHub", rec.slug)));
+            if let Some(tag) = &rec.tag {
+                r.badge(
+                    tag,
+                    if rec.channel == "beta" {
+                        doc::WARNING
                     } else {
-                        SUCCESS()
+                        doc::SUCCESS
                     },
                 );
             }
-            ui.label(ui::muted(format!("{} · {}", r.mode, r.visibility)));
-            if let Some(t) = &r.tag {
-                let watching = self
-                    .build
-                    .as_ref()
-                    .filter(|w| w.slug == r.slug && w.tag.as_deref() == Some(t.as_str()));
-                if let Some(w) = watching {
-                    use crate::github::Build;
-                    let (txt, col) = match &w.status {
-                        None | Some(Build::Running { .. }) => ("building on GitHub…", MUTED()),
-                        Some(Build::Passed { .. }) => ("built", ui::SUCCESS()),
-                        Some(Build::Failed { .. }) => ("build failed", ERROR()),
-                        Some(Build::None) => ("", MUTED()),
-                    };
-                    if !txt.is_empty() {
-                        ui.label(RichText::new(txt).size(ui::SMALL).color(col));
-                    }
-                }
-                if self.deleting_release.is_none()
-                    && ui::danger_small(ui, "Delete release…").clicked()
-                {
-                    self.deleting_release =
-                        Some((r.owner.clone(), r.slug.clone(), t.clone(), String::new()));
+            r.muted(format!("{} · {}", rec.mode, rec.visibility));
+            if let Some(w) = &watching {
+                use crate::github::Build;
+                let (txt, tone) = match &w.status {
+                    None | Some(Build::Running { .. }) => ("building on GitHub…", doc::MUTED),
+                    Some(Build::Passed { .. }) => ("built", doc::SUCCESS),
+                    Some(Build::Failed { .. }) => ("build failed", doc::ERROR),
+                    Some(Build::None) => ("", doc::MUTED),
+                };
+                if !txt.is_empty() {
+                    r.text(t(txt).small().tone(tone));
                 }
             }
+            r.fill();
+            if rec.tag.is_some() && can_delete {
+                ask = r.add(B::small("Delete release…").name(format!(
+                    "Delete release {} {}",
+                    rec.slug,
+                    rec.tag.clone().unwrap_or_default()
+                )));
+            }
         });
+        if open {
+            let _ = proc::xdg_open(&rec.github_url);
+        }
+        if ask {
+            if let Some(tag) = &rec.tag {
+                self.deleting_release = Some((
+                    rec.owner.clone(),
+                    rec.slug.clone(),
+                    tag.clone(),
+                    String::new(),
+                ));
+            }
+        }
         if let Some((owner, slug, tag, mut typed)) = self.deleting_release.clone() {
-            if slug == r.slug && r.tag.as_deref() == Some(tag.as_str()) {
-                ui::banner(ui, ERROR(), |ui| {
-                    ui.add(egui::Label::new(format!("Delete the release {tag} and its tag from GitHub? Your code and commits stay. Type {tag} to confirm.")).wrap());
-                    ui.horizontal_wrapped(|ui| {
-                        ui::named(
-                            ui.add(
-                                egui::TextEdit::singleline(&mut typed)
-                                    .desired_width(160.0)
-                                    .hint_text(tag.as_str()),
-                            ),
-                            "Type the tag to confirm",
-                        );
+            if slug == rec.slug && rec.tag.as_deref() == Some(tag.as_str()) {
+                let (mut go, mut cancel) = (false, false);
+                d.banner(doc::ERROR, |d| {
+                    d.text(format!("Delete the release {tag} and its tag from GitHub? Your code and commits stay. Type {tag} to confirm."));
+                    d.row(|r| {
+                        r.input_width("Type the tag to confirm", &mut typed, &tag, 160);
                         let ok = typed.trim() == tag;
-                        if ui
-                            .add_enabled(
-                                ok,
-                                egui::Button::new(
-                                    ui::semibold("Delete release", ui::BODY).color(ui::CARD()),
-                                )
-                                .fill(ERROR()),
-                            )
-                            .clicked()
-                        {
-                            self.fix_release(
-                                false,
-                                owner.clone(),
-                                slug.clone(),
-                                tag.clone(),
-                                false,
-                            );
-                        }
-                        if ui::button(ui, "", "Cancel").clicked() {
-                            self.deleting_release = None;
-                        }
+                        go = r.add(B::danger("Delete release").enabled(ok));
+                        cancel = r.button("Cancel");
                     });
                 });
-                if let Some(d) = self.deleting_release.as_mut() {
-                    d.3 = typed;
+                if go {
+                    self.fix_release(false, owner, slug, tag, false);
+                }
+                if cancel {
+                    self.deleting_release = None;
+                } else if let Some(dr) = self.deleting_release.as_mut() {
+                    dr.3 = typed;
                 }
             }
         }

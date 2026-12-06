@@ -120,8 +120,7 @@ impl App {
                 for p in list {
                     self.load_zip(p);
                 }
-                self.egui_ctx
-                    .send_viewport_cmd(egui::ViewportCommand::Focus);
+                self.cmds.push(WindowCmd::Focus);
             }
             Msg::Offers(found) => self.take_offers(found),
             Msg::Staged(r) => match r {
@@ -468,7 +467,7 @@ impl App {
             },
             Msg::SignIn(ev) => match ev {
                 SignInEvent::Code(c) => {
-                    self.egui_ctx.copy_text(c.clone());
+                    self.copy(&c);
                     self.signin.code = Some(c);
                     let _ = proc::xdg_open(auth::DEVICE_URL);
                 }
@@ -530,8 +529,7 @@ impl App {
             }
             Msg::Show(id) => {
                 self.select_slot(id);
-                self.egui_ctx
-                    .send_viewport_cmd(egui::ViewportCommand::Focus);
+                self.cmds.push(WindowCmd::Focus);
             }
         }
     }

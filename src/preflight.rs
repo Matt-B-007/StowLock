@@ -232,6 +232,8 @@ pub fn with_failed_names(counts: String, transcript: &str) -> String {
 
 /// Pull the pass/fail counts out of test output (cargo, pytest, go, jest).
 pub fn result_summary(transcript: &str) -> Option<String> {
+    let plain = crate::util::strip_ansi(transcript);
+    let transcript = plain.as_str();
     let cargo = crate::re!(r"test result: \w+\. (\d+) passed; (\d+) failed");
     let results: Vec<(u64, u64)> = cargo
         .captures_iter(transcript)
@@ -271,6 +273,9 @@ pub fn result_summary(transcript: &str) -> Option<String> {
             format!("{p} passed, {f} failed{ran}")
         });
     }
+    if let Some(t) = more_totals(transcript) {
+        return Some(t);
+    }
     let jest = transcript
         .lines()
         .find(|l| l.trim_start().starts_with("Tests:"));
@@ -290,6 +295,185 @@ pub fn result_summary(transcript: &str) -> Option<String> {
         .count();
     if ok + fail > 0 {
         return Some(format!("{ok} package(s) passed, {fail} failed"));
+    }
+    None
+}
+
+/// "12 tests passed, 1 skipped" or "11 passed, 1 failed, 1 skipped".
+fn counts_line(p: u64, f: u64, skipped: u64) -> String {
+    let mut out = if f == 0 {
+        format!("{p} test{} passed", if p == 1 { "" } else { "s" })
+    } else {
+        format!("{p} passed, {f} failed")
+    };
+    if skipped > 0 {
+        out.push_str(&format!(", {skipped} skipped"));
+    }
+    out
+}
+
+/// Test counts from the other languages' test runners: Maven/Surefire,
+/// CTest, dotnet test, RSpec, Minitest, PHPUnit, XCTest and Swift Testing,
+/// dart/flutter test, ExUnit (mix test), deno test and bun test. Runs that
+/// print one summary each (several modules or projects) are added up.
+fn more_totals(t: &str) -> Option<String> {
+    let num = |c: &regex::Captures, i: usize| -> u64 {
+        c.get(i).and_then(|m| m.as_str().parse().ok()).unwrap_or(0)
+    };
+    // Sum every match of `re` with `f` turning it into (passed, failed, skipped).
+    let sum = |re: &regex::Regex, f: &dyn Fn(&regex::Captures) -> (u64, u64, u64)| {
+        let mut found = false;
+        let (mut p, mut fl, mut sk) = (0, 0, 0);
+        for c in re.captures_iter(t) {
+            found = true;
+            let (a, b, c) = f(&c);
+            p += a;
+            fl += b;
+            sk += c;
+        }
+        found.then(|| counts_line(p, fl, sk))
+    };
+    // The last match only (runners that repeat their summary per suite).
+    let last = |re: &regex::Regex, f: &dyn Fn(&regex::Captures) -> (u64, u64, u64)| {
+        re.captures_iter(t).last().map(|c| {
+            let (a, b, s) = f(&c);
+            counts_line(a, b, s)
+        })
+    };
+    // Maven: "Tests run: 5, Failures: 0, Errors: 0, Skipped: 0" (the summary
+    // lines, not each class's, which add ", Time elapsed").
+    let maven =
+        crate::re!(r"(?m)Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)\s*$");
+    if let Some(r) = sum(maven, &|c| {
+        let (run, f, e, s) = (num(c, 1), num(c, 2), num(c, 3), num(c, 4));
+        (run.saturating_sub(f + e + s), f + e, s)
+    }) {
+        return Some(r);
+    }
+    let ctest = crate::re!(r"\d+% tests passed, (\d+) tests? failed out of (\d+)");
+    if let Some(r) = sum(ctest, &|c| {
+        (num(c, 2).saturating_sub(num(c, 1)), num(c, 1), 0)
+    }) {
+        return Some(r);
+    }
+    let dotnet =
+        crate::re!(r"(?:Passed|Failed)!\s+-\s+Failed:\s+(\d+), Passed:\s+(\d+), Skipped:\s+(\d+)");
+    if let Some(r) = sum(dotnet, &|c| (num(c, 2), num(c, 1), num(c, 3))) {
+        return Some(r);
+    }
+    let dotnet9 =
+        crate::re!(r"Test summary: total: \d+, failed: (\d+), succeeded: (\d+), skipped: (\d+)");
+    if let Some(r) = sum(dotnet9, &|c| (num(c, 2), num(c, 1), num(c, 3))) {
+        return Some(r);
+    }
+    let rspec = crate::re!(r"(\d+) examples?, (\d+) failures?(?:, (\d+) pending)?");
+    if let Some(r) = sum(rspec, &|c| {
+        let (e, f, p) = (num(c, 1), num(c, 2), num(c, 3));
+        (e.saturating_sub(f + p), f, p)
+    }) {
+        return Some(r);
+    }
+    let minitest =
+        crate::re!(r"(\d+) runs, \d+ assertions, (\d+) failures, (\d+) errors, (\d+) skips");
+    if let Some(r) = sum(minitest, &|c| {
+        let (n, f, e, s) = (num(c, 1), num(c, 2), num(c, 3), num(c, 4));
+        (n.saturating_sub(f + e + s), f + e, s)
+    }) {
+        return Some(r);
+    }
+    let phpunit_ok = crate::re!(r"OK \((\d+) tests?, \d+ assertions?\)");
+    if let Some(r) = sum(phpunit_ok, &|c| (num(c, 1), 0, 0)) {
+        return Some(r);
+    }
+    let phpunit = crate::re!(r"(?m)^Tests: (\d+), Assertions: \d+(.*)$");
+    if let Some(r) = sum(phpunit, &|c| {
+        let rest = c.get(2).map(|m| m.as_str()).unwrap_or("");
+        let field = |name: &str| -> u64 {
+            regex::Regex::new(&format!(r"{name}: (\d+)"))
+                .ok()
+                .and_then(|r| r.captures(rest).and_then(|c| c[1].parse().ok()))
+                .unwrap_or(0)
+        };
+        let (n, f, e, s) = (
+            num(c, 1),
+            field("Failures"),
+            field("Errors"),
+            field("Skipped"),
+        );
+        (n.saturating_sub(f + e + s), f + e, s)
+    }) {
+        return Some(r);
+    }
+    let xctest = crate::re!(r"Executed (\d+) tests?, with (\d+) failures?");
+    if let Some(r) = last(xctest, &|c| {
+        (num(c, 1).saturating_sub(num(c, 2)), num(c, 2), 0)
+    }) {
+        return Some(r);
+    }
+    let swift_testing = crate::re!(
+        r"Test run with (\d+) tests?(?: in \d+ suites?)? (passed|failed)(?:.*?with (\d+) issues?)?"
+    );
+    if let Some(r) = last(swift_testing, &|c| {
+        let n = num(c, 1);
+        if &c[2] == "passed" {
+            (n, 0, 0)
+        } else {
+            let f = num(c, 3).clamp(1, n.max(1));
+            (n.saturating_sub(f), f, 0)
+        }
+    }) {
+        return Some(r);
+    }
+    let dart =
+        crate::re!(r"\+(\d+)(?: ~(\d+))?(?: -(\d+))?: (?:All tests passed|Some tests failed)");
+    if let Some(r) = last(dart, &|c| (num(c, 1), num(c, 3), num(c, 2))) {
+        return Some(r);
+    }
+    let exunit = crate::re!(
+        r"(?m)^(?:(\d+) doctests?, )?(\d+) tests?, (\d+) failures?(?:, (\d+) skipped)?(?:, (\d+) excluded)?"
+    );
+    if let Some(r) = sum(exunit, &|c| {
+        let (d, n, f, s) = (num(c, 1), num(c, 2), num(c, 3), num(c, 4));
+        ((d + n).saturating_sub(f + s), f, s)
+    }) {
+        return Some(r);
+    }
+    // meson test: "Ok: 3", "Expected Fail: 0", "Fail: 1", "Skipped: 0".
+    let meson_ok = crate::re!(r"(?m)^Ok:\s+(\d+)\s*$");
+    if let Some(ok) = meson_ok.captures_iter(t).last() {
+        let field = |name: &str| {
+            regex::Regex::new(&format!(r"(?m)^{name}:\s+(\d+)\s*$"))
+                .ok()
+                .and_then(|r| r.captures_iter(t).last().map(|c| num(&c, 1)))
+                .unwrap_or(0)
+        };
+        return Some(counts_line(
+            num(&ok, 1) + field("Expected Fail"),
+            field("Fail") + field("Unexpected Pass"),
+            field("Skipped"),
+        ));
+    }
+    let deno = crate::re!(
+        r"(?:ok|FAILED) \| (\d+) passed(?: \(\d+ steps?\))? \| (\d+) failed(?: (?:\(\d+ steps?\) )?\| (\d+) ignored)?"
+    );
+    if let Some(r) = sum(deno, &|c| (num(c, 1), num(c, 2), num(c, 3))) {
+        return Some(r);
+    }
+    let bun_pass = crate::re!(r"(?m)^\s*(\d+) pass\s*$");
+    let bun_fail = crate::re!(r"(?m)^\s*(\d+) fail\s*$");
+    let bun_skip = crate::re!(r"(?m)^\s*(\d+) skip\s*$");
+    if let Some(p) = bun_pass.captures_iter(t).last() {
+        let f = bun_fail
+            .captures_iter(t)
+            .last()
+            .map(|c| num(&c, 1))
+            .unwrap_or(0);
+        let s = bun_skip
+            .captures_iter(t)
+            .last()
+            .map(|c| num(&c, 1))
+            .unwrap_or(0);
+        return Some(counts_line(num(&p, 1), f, s));
     }
     None
 }
@@ -524,6 +708,17 @@ fn sandbox_for(env: &TestEnv, extra: &[(String, String)]) -> Option<crate::sandb
     if let Some((_, h)) = extra.iter().find(|(k, _)| k == "HOME") {
         writable.push(PathBuf::from(h));
     }
+    // A language's own tools folder in the home folder (Flutter keeps its
+    // caches inside its SDK): writable, as the tool needs.
+    for (k, v) in extra {
+        if k == SANDBOX_WRITE {
+            writable.extend(
+                v.split(':')
+                    .map(PathBuf::from)
+                    .filter(|p| tool_folder_ok(p, &home)),
+            );
+        }
+    }
     // Readable: Rust itself, tools on the PATH that live in the home folder
     // (~/.local/bin), and certificate files the environment points to.
     let mut readable: Vec<PathBuf> = vec![cargo_home.clone(), rustup_home];
@@ -535,6 +730,17 @@ fn sandbox_for(env: &TestEnv, extra: &[(String, String)]) -> Option<crate::sandb
             .chain([home.join(".local/bin"), home.join(".local/lib")])
             .filter(|p| p.starts_with(&home)),
     );
+    // Tools installed in the home folder (~/.bun, ~/.dotnet, an npm
+    // folder): readable, so a check can run them.
+    for (k, v) in extra {
+        if k == SANDBOX_READ {
+            readable.extend(
+                v.split(':')
+                    .map(PathBuf::from)
+                    .filter(|p| tool_folder_ok(p, &home)),
+            );
+        }
+    }
     for name in CERT_VARS {
         let value = extra
             .iter()
@@ -1842,10 +2048,11 @@ fn run_tests_inner(dir: &Path, stack: Stack, env: &TestEnv) -> TestResult {
         }
         Stack::Other => {
             return TestResult::skipped(
-                "Skipped: no built-in checks for this kind of project yet (coming in 0.5)",
-                Some("StowLock has built-in checks for Rust, Python, Node and Go. Java, Kotlin, C and C++, C#, Ruby, PHP, plain websites and shell scripts are coming in 0.5. Until then, a project's own GitHub workflow steps run as its checks, if it has any."),
+                "Skipped: no built-in checks for this kind of project",
+                Some("StowLock didn't recognise the language from the project's files. If the project has a GitHub workflow, its steps run as the checks."),
             )
         }
+        _ => return run_lang(dir, stack, env),
     }
     let mut ran = Vec::new();
     for (prog, args) in &steps {
@@ -1891,6 +2098,208 @@ fn run_tests_inner(dir: &Path, stack: Stack, env: &TestEnv) -> TestResult {
         format!("Passed: {}{counts}", ran.join(", ")),
         &transcript,
     )
+}
+
+/// Extra folders a sandboxed step may read, or change (colon-separated),
+/// passed with its environment.
+const SANDBOX_READ: &str = "STOWLOCK_SANDBOX_READ";
+const SANDBOX_WRITE: &str = "STOWLOCK_SANDBOX_WRITE";
+
+/// A tool folder the sandbox may show: inside a home folder, and never a
+/// home folder itself.
+fn tool_folder_ok(p: &Path, home: &Path) -> bool {
+    let in_home = p.starts_with(home) && p != home;
+    let in_other = p
+        .strip_prefix("/home")
+        .map(|r| r.components().count() >= 2)
+        .unwrap_or(false);
+    in_home || in_other
+}
+
+/// The folder in the home folder that holds an installed program, for the
+/// sandbox to show: ~/.bun for ~/.bun/bin/bun, ~/.npm-global for an npm
+/// install (following the link to where it really is), ~/.local/share/x for
+/// ~/.local/share/x/bin/y. None for programs outside the home folder, and
+/// never the home folder itself or a private folder in it.
+fn tool_root(program: &str, home: &Path) -> Option<PathBuf> {
+    let path = proc::which(program)?;
+    let real = std::fs::canonicalize(&path).unwrap_or(path);
+    // The home folder it's in: yours, or (when StowLock runs as another
+    // user, like root with sudo) the one under /home it was installed in.
+    let base = if real.starts_with(home) {
+        home.to_path_buf()
+    } else {
+        let mut c = real.strip_prefix("/home").ok()?.components();
+        Path::new("/home").join(c.next()?)
+    };
+    let home = base.as_path();
+    let rel = real.strip_prefix(home).ok()?;
+    let mut parts = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_string());
+    let first = parts.next()?;
+    if matches!(
+        first.as_str(),
+        ".ssh" | ".gnupg" | ".config" | ".password-store" | ".mozilla" | ".pki"
+    ) {
+        return None;
+    }
+    // ~/.local/bin is shown already; ~/.local/share/<tool> is its own root.
+    if first == ".local" {
+        let second = parts.next()?;
+        if second == "share" || second == "lib" {
+            let third = parts.next()?;
+            return Some(home.join(".local").join(second).join(third));
+        }
+        return None;
+    }
+    // A loose program right in the home folder: just that file's folder.
+    parts.next()?;
+    Some(home.join(first))
+}
+
+/// The built-in checks for the languages in `langs`: run in a copy of the
+/// project, with each tool's downloads cached between checks.
+fn run_lang(dir: &Path, stack: Stack, env: &TestEnv) -> TestResult {
+    let start = Instant::now();
+    let holder = tempfile::tempdir();
+    let base = match (&env.build_cache, &holder) {
+        (Some(c), _) => c.join("lang"),
+        (None, Ok(t)) => t.path().to_path_buf(),
+        (None, Err(e)) => {
+            return TestResult::skipped(
+                &format!("Skipped: couldn't make a folder for the checks ({e})"),
+                None,
+            )
+        }
+    };
+    let (work, build, pkg) = (base.join("work"), base.join("build"), base.join("pkg"));
+    let made = std::fs::create_dir_all(&build)
+        .and_then(|_| std::fs::create_dir_all(&pkg))
+        .and_then(|_| crate::langs::copy_for_checks(dir, &work));
+    if let Err(e) = made {
+        return TestResult::skipped(
+            &format!("Skipped: couldn't copy the project for the checks ({e})"),
+            None,
+        );
+    }
+    let plan = match crate::langs::plan(&work, stack, &build) {
+        Ok(p) => p,
+        Err(skip) => return TestResult::skipped(&skip.summary, skip.hint.as_deref()),
+    };
+    let mut extra = crate::langs::cache_env(&pkg);
+    // The language's tools, where they're installed in the home folder.
+    let home = crate::util::home_dir();
+    let roots: Vec<String> = plan
+        .steps
+        .iter()
+        .filter_map(|st| tool_root(&st.prog, &home))
+        .map(|p| p.display().to_string())
+        .collect();
+    if !roots.is_empty() {
+        let key = if stack == Stack::Flutter {
+            SANDBOX_WRITE
+        } else {
+            SANDBOX_READ
+        };
+        extra.push((key.into(), roots.join(":")));
+    }
+    let mut transcript = String::new();
+    let finish = |status: TestStatus, summary: String, transcript: &str| TestResult {
+        status,
+        summary,
+        tail: crate::logbook::shorten(transcript).join("\n"),
+        duration: start.elapsed(),
+        hint: None,
+    };
+    let mut ran: Vec<String> = Vec::new();
+    if plan.builtin_web {
+        crate::proc::set_live_label(&format!("[{}] Check the links between pages", stack.name()));
+        let (ok, out) = crate::langs::check_website(&work);
+        env.log.info("tests", out.lines().next().unwrap_or(""));
+        transcript.push_str(&out);
+        if !ok {
+            let n = out.lines().filter(|l| l.starts_with("Broken link")).count();
+            return finish(
+                TestStatus::Failed,
+                format!(
+                    "{n} broken link{} between the site's files",
+                    if n == 1 { "" } else { "s" }
+                ),
+                &transcript,
+            );
+        }
+        ran.push(
+            out.lines()
+                .next()
+                .unwrap_or("Checked the links")
+                .to_string(),
+        );
+    }
+    for step in &plan.steps {
+        let refs: Vec<&str> = step.args.iter().map(|s| s.as_str()).collect();
+        let label = format!("[{}] {}", stack.name(), step.label);
+        let o = run_step_labelled(
+            &work,
+            &step.prog,
+            &refs,
+            env,
+            &extra,
+            &[],
+            Some(&label),
+            env.timeout_secs,
+        );
+        transcript.push_str(&format!("$ {}\n{}\n", o.command_line(), o.combined()));
+        if o.cancelled {
+            return finish(TestStatus::Cancelled, "Cancelled".into(), &transcript);
+        }
+        if !o.ok() {
+            let what = if o.timed_out { "timed out" } else { "failed" };
+            let counts = result_summary(&transcript)
+                .or_else(|| junit_line(&work, &plan.junit))
+                .map(|c| format!(" · {}", with_failed_names(c, &transcript)))
+                .unwrap_or_default();
+            // Packages that couldn't be downloaded: say so, it's not the code.
+            let offline = crate::re!(
+                r"Name or service not known|Could not resolve host|Temporary failure in name resolution|Network is unreachable|getaddrinfo (?:ENOTFOUND|EAI_AGAIN)"
+            );
+            let why = if offline.is_match(&transcript) {
+                " (couldn't reach the internet to download packages)"
+            } else {
+                ""
+            };
+            return finish(
+                TestStatus::Failed,
+                format!("{} {what}{why}{counts}", step.label),
+                &transcript,
+            );
+        }
+        ran.push(step.label.clone());
+    }
+    let counts = result_summary(&transcript)
+        .or_else(|| junit_line(&work, &plan.junit))
+        .map(|c| format!(" · {c}"))
+        .unwrap_or_default();
+    finish(
+        TestStatus::Passed,
+        format!("Passed: {}{counts}", ran.join(", ")),
+        &transcript,
+    )
+}
+
+/// "12 tests passed, 1 skipped" from JUnit reports under `work`.
+fn junit_line(work: &Path, dirs: &[PathBuf]) -> Option<String> {
+    let full: Vec<PathBuf> = dirs.iter().map(|d| work.join(d)).collect();
+    let (p, f, s) = crate::langs::junit_counts(&full)?;
+    let mut out = if f == 0 {
+        format!("{p} test{} passed", if p == 1 { "" } else { "s" })
+    } else {
+        format!("{p} passed, {f} failed")
+    };
+    if s > 0 {
+        out.push_str(&format!(", {s} skipped"));
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -1949,6 +2358,31 @@ mod tests {
             result_summary("=== 2 errors in 0.12s ===").as_deref(),
             Some("2 errors")
         );
+        // The other languages' test runners.
+        let cases = [
+            ("[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.1 s - in a.ATest\n[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0\n[INFO] Tests run: 4, Failures: 1, Errors: 0, Skipped: 1\n", "5 passed, 1 failed, 1 skipped"),
+            ("100% tests passed, 0 tests failed out of 4\n", "4 tests passed"),
+            ("75% tests passed, 1 tests failed out of 4\n", "3 passed, 1 failed"),
+            ("Passed!  - Failed:     0, Passed:    12, Skipped:     1, Total:    13, Duration: 5 ms - app.Tests.dll (net8.0)\n", "12 tests passed, 1 skipped"),
+            ("Test summary: total: 5, failed: 1, succeeded: 4, skipped: 0, duration: 1.2s\n", "4 passed, 1 failed"),
+            ("Finished in 0.01 seconds\n7 examples, 1 failure, 2 pending\n", "4 passed, 1 failed, 2 skipped"),
+            ("Finished in 0.0012s\n9 runs, 15 assertions, 0 failures, 0 errors, 1 skips\n", "8 tests passed, 1 skipped"),
+            ("OK (6 tests, 9 assertions)\n", "6 tests passed"),
+            ("Tests: 6, Assertions: 9, Failures: 2, Skipped: 1.\n", "3 passed, 2 failed, 1 skipped"),
+            ("Test Suite 'A' passed\n\t Executed 2 tests, with 0 failures\nTest Suite 'All tests' passed\n\t Executed 5 tests, with 0 failures (0 unexpected)\n", "5 tests passed"),
+            ("✔ Test run with 4 tests passed after 0.002 seconds.\n", "4 tests passed"),
+            ("00:01 +7 ~1: All tests passed!\n", "7 tests passed, 1 skipped"),
+            ("00:02 +5 -2: Some tests failed.\n", "5 passed, 2 failed"),
+            ("Finished in 0.04 seconds\n1 doctest, 6 tests, 1 failure\n", "6 passed, 1 failed"),
+            ("ok | 8 passed | 0 failed (12ms)\n", "8 tests passed"),
+            ("\x1b[0m\x1b[32mok\x1b[0m | 1 passed | 0 failed \x1b[0m\x1b[38;5;245m(4ms)\x1b[0m\n", "1 test passed"),
+            ("1/1 sample_c:add OK 0.00s\n\nOk:                1   \nExpected Fail:     0   \nFail:              0   \nSkipped:           0\n", "1 test passed"),
+            ("FAILED | 3 passed | 1 failed | 2 ignored (9ms)\n", "3 passed, 1 failed, 2 skipped"),
+            (" 10 pass\n 0 fail\n 21 expect() calls\nRan 10 tests across 2 files. [40.00ms]\n", "10 tests passed"),
+        ];
+        for (out, want) in cases {
+            assert_eq!(result_summary(out).as_deref(), Some(want), "{out}");
+        }
         // The same suite run twice by a check script is counted once.
         let suite = "test result: ok. 1 passed; 0 failed\ntest result: ok. 11 passed; 0 failed\ntest result: ok. 201 passed; 0 failed\ntest result: ok. 0 passed; 0 failed\n";
         assert_eq!(

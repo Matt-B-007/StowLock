@@ -11,56 +11,30 @@ const ROWS: usize = 5;
 
 impl App {
     /// The projects in the list, under Stage in the sidebar.
-    pub(super) fn active_list(&mut self, ui: &mut egui::Ui, compact: bool) {
+    pub(super) fn active_list(&mut self, d: &mut Doc) {
         let rows = self.slot_rows();
-        if rows.is_empty() || compact {
+        if rows.is_empty() {
             return;
         }
         let mut pick: Option<u64> = None;
         let mut all = false;
-        ui.horizontal(|ui| {
-            ui.add_space(14.0);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                for v in rows.iter().take(ROWS) {
-                    if self.active_row(ui, v).clicked() {
-                        pick = Some(v.id);
-                    }
-                }
-                if rows.len() > ROWS || rows.len() > 1 {
-                    let label = if rows.len() > ROWS {
-                        format!("See all {}", rows.len())
-                    } else {
-                        "Everything going on".to_string()
-                    };
-                    // A link while elsewhere; lit like a row while you're on it.
-                    let on = self.tab == Tab::Overview;
-                    let text = if on {
-                        ui::semibold(format!("{label}  {}", ui::icon::CHEVRON), ui::SMALL)
-                            .color(ACCENT())
-                    } else {
-                        RichText::new(format!("{label}  {}", ui::icon::CHEVRON))
-                            .size(ui::SMALL)
-                            .color(ACCENT())
-                    };
-                    let b = egui::Button::new(text)
-                        .fill(if on {
-                            ui::ACCENT_SOFT()
-                        } else {
-                            egui::Color32::TRANSPARENT
-                        })
-                        .stroke(egui::Stroke::NONE)
-                        .min_size(egui::vec2(ui.available_width(), 28.0));
-                    if ui::named(ui.add(b), &label)
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        all = true;
-                    }
-                }
+        for v in rows.iter().take(ROWS) {
+            let on = v.current && self.tab == Tab::Stage;
+            if d.slot(v.state.light(), &v.slug, &v.state.words(), on, |_| {}) {
+                pick = Some(v.id);
+            }
+        }
+        if rows.len() > ROWS || rows.len() > 1 {
+            let label = if rows.len() > ROWS {
+                format!("See all {}", rows.len())
+            } else {
+                "Everything going on".to_string()
+            };
+            d.row(|r| {
+                all = r.add(B::link(&format!("{label}  {}", ui::icon::CHEVRON)).name(&label))
             });
-        });
-        ui.add_space(4.0);
+        }
+        d.space(4.0);
         if let Some(id) = pick {
             self.select_slot(id);
         }
@@ -70,92 +44,46 @@ impl App {
         }
     }
 
-    /// One row: status mark, name, and where it is.
-    fn active_row(&self, ui: &mut egui::Ui, v: &SlotView) -> egui::Response {
-        let on = v.current && self.tab == Tab::Stage;
-        let w = ui.available_width();
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 40.0), egui::Sense::click());
-        let p = ui.painter_at(rect);
-        let fill = if on {
-            ui::ACCENT_SOFT()
-        } else if resp.hovered() {
-            ui::CONTROL()
-        } else {
-            egui::Color32::TRANSPARENT
-        };
-        p.rect_filled(rect, egui::CornerRadius::same(8), fill);
-        let mut child = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(rect.shrink2(egui::vec2(8.0, 4.0)))
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
-        ui::mark(&mut child, v.state.mark(), v.state.color());
-        child.add_space(6.0);
-        child.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.add(
-                egui::Label::new(ui::semibold(&v.slug, ui::SMALL).color(TEXT()))
-                    .truncate()
-                    .selectable(false),
-            );
-            ui.add(
-                egui::Label::new(
-                    RichText::new(v.state.words())
-                        .size(ui::SMALL)
-                        .color(v.state.color()),
-                )
-                .truncate()
-                .selectable(false),
-            );
-        });
-        let name = format!("{}: {}", v.slug, v.state.words());
-        resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-    }
-
     /// Everything going on: a card for each project in the list.
-    pub(super) fn overview_screen(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn overview_screen(&mut self, d: &mut Doc) {
         let rows = self.slot_rows();
         let count = |f: &dyn Fn(&SlotState) -> bool| rows.iter().filter(|v| f(&v.state)).count();
         let checking = count(&|s| matches!(s, SlotState::Working { .. } | SlotState::Waiting));
         let building = count(&|s| matches!(s, SlotState::Building { .. }));
         let needs = count(&|s| s.needs_you());
         let done = count(&|s| matches!(s, SlotState::Done));
-        let mut add = false;
-        {
-            // Only the counts that aren't zero.
-            let mut parts = vec![format!(
-                "{} project{}",
-                rows.len(),
-                if rows.len() == 1 { "" } else { "s" }
-            )];
-            for (n, what) in [
-                (checking, "checking".to_string()),
-                (building, "building on GitHub".to_string()),
-                (
-                    needs,
-                    format!("need{} you", if needs == 1 { "s" } else { "" }),
-                ),
-                (done, "done".to_string()),
-            ] {
-                if n > 0 {
-                    parts.push(format!("{n} {what}"));
-                }
+        // Only the counts that aren't zero.
+        let mut parts = vec![format!(
+            "{} project{}",
+            rows.len(),
+            if rows.len() == 1 { "" } else { "s" }
+        )];
+        for (n, what) in [
+            (checking, "checking".to_string()),
+            (building, "building on GitHub".to_string()),
+            (
+                needs,
+                format!("need{} you", if needs == 1 { "s" } else { "" }),
+            ),
+            (done, "done".to_string()),
+        ] {
+            if n > 0 {
+                parts.push(format!("{n} {what}"));
             }
-            ui::title(ui, "Everything going on", &parts.join(" · "));
         }
+        d.title("Everything going on", &parts.join(" · "));
         let ready_n = rows.iter().filter(|v| v.state == SlotState::Ready).count();
-        let mut push_all = false;
-        ui.horizontal_wrapped(|ui| {
+        let (mut push_all, mut add) = (false, false);
+        d.row(|r| {
             if ready_n > 1 {
-                push_all = ui::primary(ui, &format!("Push all ready ({ready_n})…"), true).clicked();
+                push_all = r.primary(&format!("Push all ready ({ready_n})…"), true);
             }
-            add = ui::button(ui, ui::icon::PLUS, "Add another zip…").clicked();
+            add = r.button_icon(ui::icon::PLUS, "Add another zip…");
         });
-        ui.add_space(8.0);
+        d.space(8.0);
         if rows.is_empty() {
-            ui::card(ui, |ui| {
-                ui.label(ui::muted(
+            d.card(|d| {
+                d.text(muted(
                     "Nothing going on. Add a zip, or drop several onto the window: each gets its own row.",
                 ));
             });
@@ -164,99 +92,78 @@ impl App {
         let mut remove: Option<u64> = None;
         let mut cancel: Option<u64> = None;
         let mut check: Option<u64> = None;
-        let cols = if ui.available_width() > 860.0 { 2 } else { 1 };
-        let cw = (ui.available_width() - 12.0 * (cols as f32 - 1.0)) / cols as f32;
-        egui::Grid::new("overview")
-            .num_columns(cols)
-            .spacing([12.0, 12.0])
-            .min_col_width(cw)
-            .max_col_width(cw)
-            .show(ui, |ui| {
-                for (i, v) in rows.iter().enumerate() {
-                    ui.vertical(|ui| {
-                        ui.set_width(cw);
-                        ui::card_active(ui, v.state.needs_you(), |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui::mark(ui, v.state.mark(), v.state.color());
-                                ui.add(
-                                    egui::Label::new(ui::semibold(&v.slug, ui::HEADING)).truncate(),
-                                );
-                                if !v.tag.is_empty() {
-                                    ui.label(ui::mono(&v.tag).size(ui::SMALL).color(MUTED()));
-                                }
-                            });
-                            ui.label(RichText::new(v.state.words()).color(v.state.color()));
-                            if let SlotState::Building {
-                                fraction: Some(f), ..
-                            } = v.state
-                            {
-                                ui.add(egui::ProgressBar::new(f).desired_height(6.0));
-                            }
-                            ui.horizontal_wrapped(|ui| {
-                                // The card's next step first, in green when it's
-                                // waiting on you.
-                                match v.state {
-                                    SlotState::Loaded | SlotState::Stopped => {
-                                        // Always clickable: another project being
-                                        // busy only means this one waits its turn.
-                                        let b = ui::primary(ui, "Stage & check", true);
-                                        if ui::named(b, &format!("Stage and check {}", v.slug))
-                                            .clicked()
-                                        {
-                                            check = Some(v.id);
-                                        }
-                                    }
-                                    SlotState::Ready => {
-                                        let b = ui::primary(ui, "Review & push…", true);
-                                        if ui::named(b, &format!("Review and push {}", v.slug))
-                                            .clicked()
-                                        {
-                                            open = Some(v.id);
-                                        }
-                                    }
-                                    SlotState::ChecksFailed | SlotState::BuildFailed => {
-                                        let b = ui::button(ui, ui::icon::SEARCH, "See what failed");
-                                        if b.clicked() {
-                                            open = Some(v.id);
-                                        }
-                                    }
-                                    _ => {}
-                                }
-                                if !matches!(
-                                    v.state,
-                                    SlotState::Ready
-                                        | SlotState::ChecksFailed
-                                        | SlotState::BuildFailed
-                                ) && ui::button(ui, "", "Open").clicked()
-                                {
-                                    open = Some(v.id);
-                                }
-                                match v.state {
-                                    SlotState::Working { .. } | SlotState::Waiting => {
-                                        if ui::button(ui, "", "Cancel").clicked() {
-                                            cancel = Some(v.id);
-                                        }
-                                    }
-                                    _ => {
-                                        let words = if v.finished {
-                                            "Done, remove from list"
-                                        } else {
-                                            "Remove from list"
-                                        };
-                                        if ui::button(ui, "", words).clicked() {
-                                            remove = Some(v.id);
-                                        }
-                                    }
-                                }
-                            });
-                        });
-                    });
-                    if (i + 1) % cols == 0 {
-                        ui.end_row();
+        for v in &rows {
+            d.card_active(v.state.needs_you(), |d| {
+                d.row(|r| {
+                    r.orb(v.state.light());
+                    r.text(t(&v.slug).heading().elide());
+                    if !v.tag.is_empty() {
+                        r.text(t(&v.tag).mono().small().muted());
                     }
+                    r.fill();
+                });
+                d.text(t(v.state.words()).tone(v.state.tone()));
+                if let SlotState::Building {
+                    fraction: Some(f), ..
+                } = v.state
+                {
+                    d.row(|r| r.progress(f, 400));
                 }
+                d.row(|r| {
+                    // The card's next step first, in green when it's waiting on you.
+                    match v.state {
+                        SlotState::Loaded | SlotState::Stopped => {
+                            // Always clickable: another project being busy
+                            // only means this one waits its turn.
+                            if r.add(
+                                B::primary("Stage & check")
+                                    .name(format!("Stage and check {}", v.slug)),
+                            ) {
+                                check = Some(v.id);
+                            }
+                        }
+                        SlotState::Ready => {
+                            if r.add(
+                                B::primary("Review & push…")
+                                    .name(format!("Review and push {}", v.slug)),
+                            ) {
+                                open = Some(v.id);
+                            }
+                        }
+                        SlotState::ChecksFailed | SlotState::BuildFailed
+                            if r.button_icon(ui::icon::SEARCH, "See what failed") =>
+                        {
+                            open = Some(v.id);
+                        }
+                        _ => {}
+                    }
+                    if !matches!(
+                        v.state,
+                        SlotState::Ready | SlotState::ChecksFailed | SlotState::BuildFailed
+                    ) && r.button("Open")
+                    {
+                        open = Some(v.id);
+                    }
+                    match v.state {
+                        SlotState::Working { .. } | SlotState::Waiting => {
+                            if r.button("Cancel") {
+                                cancel = Some(v.id);
+                            }
+                        }
+                        _ => {
+                            let words = if v.finished {
+                                "Done, remove from list"
+                            } else {
+                                "Remove from list"
+                            };
+                            if r.button(words) {
+                                remove = Some(v.id);
+                            }
+                        }
+                    }
+                });
             });
+        }
         if add {
             self.pick_zip();
         }
@@ -307,7 +214,7 @@ impl App {
     /// you're typing so it doesn't interrupt you. It has the Push all page's
     /// rows (a tick box each, the same rules), a Push button, each row's
     /// progress, and closes itself 5 seconds after everything went through.
-    pub(super) fn ready_window(&mut self, ctx: &egui::Context) {
+    pub(super) fn ready_window(&mut self, m: &mut Pop) {
         // Projects no longer ready (pushed, removed, failed) drop out. One
         // still finishing its job stays: the checks' result arrives a moment
         // before the job ends, and a frame drawn in between used to lose the
@@ -342,8 +249,7 @@ impl App {
             let me = self.slot_id;
             self.ready.retain(|id| *id != me);
         }
-
-        if self.palette.is_some() || self.tour_step.is_some() {
+        if self.palette.is_some() || self.tour_step.is_some() || m.is_claimed() {
             return;
         }
         // Pushing from the pop-up, or showing how it went: that comes first.
@@ -369,8 +275,8 @@ impl App {
             if list.is_empty() {
                 return;
             }
-            if ctx.egui_wants_keyboard_input() {
-                self.ready_notice(ctx, &list);
+            if self.input.typing {
+                self.ready_notice(&list);
                 return;
             }
             // The new ones first, then any other project that's ready (one
@@ -385,7 +291,6 @@ impl App {
         }
         let started = self.batch.rows.iter().any(|r| r.state.is_some());
         let running = self.batch.running;
-        // Counts, not borrows (the pop-up below changes the rows).
         let states: Vec<push_all::RowState> = self
             .batch
             .rows
@@ -418,7 +323,7 @@ impl App {
                     self.close_ready_popup();
                     return;
                 }
-                ctx.request_repaint_after(Duration::from_millis(250));
+                self.repaint_after(Duration::from_millis(250));
                 Some(left.as_secs_f32().ceil() as u64)
             }
             _ => None,
@@ -430,96 +335,81 @@ impl App {
             .map(|t| t.elapsed() >= Duration::from_millis(500))
             .unwrap_or(true);
         if let (false, Some(t)) = (armed, self.batch.opened) {
-            ctx.request_repaint_after(Duration::from_millis(500).saturating_sub(t.elapsed()));
+            self.repaint_after(Duration::from_millis(500).saturating_sub(t.elapsed()));
         }
         let rows = self.batch.rows.len();
+        let title = if running {
+            "Pushing to GitHub…".to_string()
+        } else if started && all_ok {
+            "Pushed".to_string()
+        } else if started {
+            format!("{} pushed, {failed} didn't", in_turn - failed)
+        } else if rows == 1 {
+            "Ready to push".to_string()
+        } else {
+            format!("{rows} projects are ready to push")
+        };
+        m.claim(&title, 560.0, "ready");
+        let closed = m.closed("ready");
         let (mut go, mut later, mut close) = (false, false, false);
-        let mut review: Option<u64> = None;
-        let modal = egui::Modal::new(egui::Id::unique("ready_to_push"))
-            .backdrop_color(ui::BACKDROP())
-            .show(ctx, |ui| {
-                ui.set_width(520.0_f32.min(ctx.content_rect().width() - 80.0));
-                let title = if running {
-                    "Pushing to GitHub…".to_string()
-                } else if started && all_ok {
-                    "Pushed".to_string()
-                } else if started {
-                    format!("{} pushed, {failed} didn't", in_turn - failed)
-                } else if rows == 1 {
-                    "Ready to push".to_string()
+        let d = &mut m.d;
+        if !started {
+            let others = self.work_running();
+            d.row(|r| {
+                r.picture("seal", 40, "Checks passed");
+                r.text(muted(if others.is_empty() {
+                    "The checks passed. Push from here, or open the full review first.".to_string()
                 } else {
-                    format!("{rows} projects are ready to push")
-                };
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(ui::icon::CIRCLE_CHECK)
-                            .size(ui::TITLE)
-                            .color(ACCENT()),
-                    );
-                    ui.label(ui::semibold(title, ui::HEADING));
-                });
-                if !started {
-                    let others = self.work_running();
-                    ui.label(ui::muted(if others.is_empty() {
-                        "The checks passed. Push from here, or open the full review first."
-                            .to_string()
-                    } else {
-                        format!(
-                            "The checks passed. {} keeps going meanwhile.",
-                            others.join(", ")
-                        )
-                    }));
-                }
-                ui.add_space(8.0);
-                egui::ScrollArea::vertical()
-                    .max_height(ctx.content_rect().height() * 0.55)
-                    .show(ui, |ui| {
-                        review = self.batch_rows_ui(ui);
-                    });
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if running && in_turn > 1 {
-                        ui::spinner(ui);
-                        ui.label(format!(
-                            "Pushing {} of {in_turn}…",
-                            (finished_n + 1).min(in_turn)
-                        ));
-                    } else if let Some(secs) = closes_in {
-                        ui.label(ui::muted(format!("This window will close in {secs}…")));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if !started {
-                            let label = if rows == 1 {
-                                "Push to GitHub".to_string()
-                            } else {
-                                format!("Push {n} project{}", if n == 1 { "" } else { "s" })
-                            };
-                            go = ui::primary_glow(ui, &label, n > 0 && armed).clicked();
-                            later = ui::button(ui, "", "Later").clicked();
-                        } else if !running {
-                            close = ui::button(ui, "", "Close").clicked();
-                        }
-                    });
-                });
-                if !started {
-                    ui.add_space(4.0);
-                    ui::switch(
-                        ui,
-                        &mut self.ready_dont_show,
-                        "Don't show this; the list is enough",
-                    );
-                }
+                    format!(
+                        "The checks passed. {} keeps going meanwhile.",
+                        others.join(", ")
+                    )
+                }));
             });
+        }
+        d.space(8.0);
+        let review = self.batch_rows_ui(d);
+        d.space(4.0);
+        let dont = &mut self.ready_dont_show;
+        d.row(|r| {
+            if running && in_turn > 1 {
+                r.spinner();
+                r.text(format!(
+                    "Pushing {} of {in_turn}…",
+                    (finished_n + 1).min(in_turn)
+                ));
+            } else if let Some(secs) = closes_in {
+                r.muted(format!("This window will close in {secs}…"));
+            }
+            r.fill();
+            if !started {
+                later = r.button("Later");
+                let label = if rows == 1 {
+                    "Push to GitHub".to_string()
+                } else {
+                    format!("Push {n} project{}", if n == 1 { "" } else { "s" })
+                };
+                go = r.add(B::primary(&label).enabled(n > 0 && armed).glow(true));
+            } else if !running {
+                close = r.button("Close");
+            }
+        });
+        if !started {
+            d.space(4.0);
+            d.row(|r| {
+                r.switch(dont, "Don't show this; the list is enough");
+            });
+        }
         // Ctrl+Enter pushes, as on the review page.
-        if !started && n > 0 && armed {
-            go |= ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Enter));
+        if !started && n > 0 && armed && self.key(crate::gui::keys::ENTER, true) {
+            go = true;
         }
         if go {
             self.ready.clear();
             self.start_push_all();
             return;
         }
-        if modal.should_close() {
+        if closed {
             if running {
                 // Pushes carry on; Ctrl+K › Push all ready projects shows them.
                 self.batch.in_popup = false;
@@ -557,53 +447,38 @@ impl App {
     }
 
     /// A small notice in the corner (you're typing: no pop-up over your work).
-    fn ready_notice(&mut self, ctx: &egui::Context, list: &[SlotView]) {
-        let mut open: Option<u64> = None;
-        let mut close = false;
-        egui::Area::new(egui::Id::unique("ready_notice"))
-            .anchor(egui::Align2::RIGHT_BOTTOM, [-20.0, -96.0])
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                egui::Frame::new()
-                    .fill(ui::CARD())
-                    .stroke(egui::Stroke::new(1.0_f32, ACCENT()))
-                    .corner_radius(egui::CornerRadius::same(12))
-                    .inner_margin(egui::Margin::same(12))
-                    .show(ui, |ui| {
-                        ui.set_max_width(320.0);
-                        let names: Vec<&str> = list.iter().map(|v| v.slug.as_str()).collect();
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(ui::icon::CIRCLE_CHECK).color(ACCENT()));
-                            ui.add(
-                                egui::Label::new(ui::semibold(
-                                    format!("{} ready to push", names.join(", ")),
-                                    ui::BODY,
-                                ))
-                                .wrap(),
-                            );
-                        });
-                        ui.horizontal(|ui| {
-                            if ui::small_btn(ui, "Review").clicked() {
-                                open = list.first().map(|v| v.id);
-                            }
-                            if ui::small_btn(ui, "Later").clicked() {
-                                close = true;
-                            }
-                        });
-                    });
+    fn ready_notice(&mut self, list: &[SlotView]) {
+        let names: Vec<&str> = list.iter().map(|v| v.slug.as_str()).collect();
+        let first = list.first().map(|v| v.id);
+        let mut ev = std::mem::take(&mut self.notice_events);
+        let mut d = Doc::new("notice", &mut ev, 320.0);
+        let (mut open, mut close) = (false, false);
+        d.card_active(true, |d| {
+            d.row(|r| {
+                r.icon(ui::icon::CIRCLE_CHECK, doc::ACCENT);
+                r.text(t(format!("{} ready to push", names.join(", "))).strong());
             });
+            d.row(|r| {
+                open = r.small("Review");
+                close = r.small("Later");
+            });
+        });
+        self.notice = d.into_rows();
+        self.notice_events = ev;
         if close {
             self.ready.clear();
         }
-        if let Some(id) = open {
-            self.ready.clear();
-            self.select_slot(id);
-            self.open_review();
+        if open {
+            if let Some(id) = first {
+                self.ready.clear();
+                self.select_slot(id);
+                self.open_review();
+            }
         }
     }
 
     /// "A newer zip of cachyplay is already in the list".
-    pub(super) fn replace_window(&mut self, ctx: &egui::Context) {
+    pub(super) fn replace_window(&mut self, m: &mut Pop) {
         let Some((id, s)) = self.replace_ask.as_ref() else {
             return;
         };
@@ -613,33 +488,29 @@ impl App {
             .into_iter()
             .find(|v| v.id == id)
             .is_some_and(|v| matches!(v.state, SlotState::Working { .. } | SlotState::Waiting));
+        if !m.claim(&format!("{slug} is already in the list"), 460.0, "replace") {
+            return;
+        }
         let mut choice: Option<bool> = None;
-        let modal = egui::Modal::new(egui::Id::unique("replace_zip"))
-            .backdrop_color(ui::BACKDROP())
-            .show(ctx, |ui| {
-            ui.set_width(440.0_f32.min(ctx.content_rect().width() - 80.0));
-            ui.label(ui::semibold(format!("{slug} is already in the list"), ui::HEADING));
-            ui.add(
-                egui::Label::new(if busy {
-                    "Replace it with the zip you just chose? Its checks stop, and the new zip takes its place."
-                } else {
-                    "Replace it with the zip you just chose, or keep both?"
-                })
-                .wrap(),
-            );
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui::primary(ui, "Replace", true).clicked() {
-                    choice = Some(true);
-                }
-                if ui::button(ui, "", "Keep both").clicked() {
-                    choice = Some(false);
-                }
-            });
-        });
-        if modal.should_close() && choice.is_none() {
+        if m.closed("replace") {
             choice = Some(false);
         }
+        let d = &mut m.d;
+        d.text(if busy {
+            "Replace it with the zip you just chose? Its checks stop, and the new zip takes its place."
+        } else {
+            "Replace it with the zip you just chose, or keep both?"
+        });
+        d.space(8.0);
+        d.row(|r| {
+            r.fill();
+            if r.button("Keep both") {
+                choice = Some(false);
+            }
+            if r.primary("Replace", true) {
+                choice = Some(true);
+            }
+        });
         if let Some(replace) = choice {
             let (id, s) = self.replace_ask.take().unwrap();
             if replace {
@@ -652,9 +523,20 @@ impl App {
         }
     }
 
-    /// Closing while projects are being checked or pushed: ask first. GitHub
-    /// builds don't count: they keep going and are followed again next time.
-    pub(super) fn quit_window(&mut self, ctx: &egui::Context) {
+    /// The window's close button: with work running, ask first. GitHub builds
+    /// don't count: they keep going and are followed again next time.
+    pub(super) fn close_requested(&mut self) {
+        if self.quit_ok || self.work_running().is_empty() {
+            self.quit_ok = true;
+            self.save_config();
+            self.cmds.push(WindowCmd::Close);
+        } else {
+            self.quit_ask = true;
+        }
+    }
+
+    /// Closing while projects are being checked or pushed: ask first.
+    pub(super) fn quit_window(&mut self, m: &mut Pop) {
         // The system asked (restart, shutdown, logout): close without asking,
         // and say in the log what was cut off.
         if crate::shutdown::asked() && !self.quit_ok {
@@ -675,14 +557,7 @@ impl App {
                 );
             }
             self.save_config();
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-        if ctx.input(|i| i.viewport().close_requested())
-            && !self.quit_ok
-            && !self.work_running().is_empty()
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.quit_ask = true;
+            self.cmds.push(WindowCmd::Close);
         }
         if !self.quit_ask {
             return;
@@ -692,41 +567,24 @@ impl App {
             self.quit_ask = false;
             return;
         }
-        let mut quit = false;
-        let mut stay = false;
-        let modal = egui::Modal::new(egui::Id::unique("quit_ask"))
-            .backdrop_color(ui::BACKDROP())
-            .show(ctx, |ui| {
-            ui.set_width(440.0_f32.min(ctx.content_rect().width() - 80.0));
-            ui.label(ui::semibold("Close StowLock with work still running?", ui::HEADING));
-            ui.add(
-                egui::Label::new(format!(
-                    "{} {} still going. Closing stops {}. GitHub builds keep going, and StowLock follows them again when you open it.",
-                    work.join(", "),
-                    if work.len() == 1 { "is" } else { "are" },
-                    if work.len() == 1 { "it" } else { "them" }
-                ))
-                .wrap(),
-            );
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui::primary(ui, "Keep working", true).clicked() {
-                    stay = true;
-                }
-                if ui
-                    .add(
-                        egui::Button::new(ui::semibold("Close anyway", ui::BODY).color(ui::CARD()))
-                            .fill(ERROR()),
-                    )
-                    .clicked()
-                {
-                    quit = true;
-                }
-            });
-        });
-        if modal.should_close() {
-            stay = true;
+        if !m.claim("Close StowLock with work still running?", 460.0, "quit") {
+            return;
         }
+        let mut stay = m.closed("quit");
+        let mut quit = false;
+        let d = &mut m.d;
+        d.text(format!(
+            "{} {} still going. Closing stops {}. GitHub builds keep going, and StowLock follows them again when you open it.",
+            work.join(", "),
+            if work.len() == 1 { "is" } else { "are" },
+            if work.len() == 1 { "it" } else { "them" }
+        ));
+        d.space(8.0);
+        d.row(|r| {
+            r.fill();
+            quit = r.add(B::danger("Close anyway"));
+            stay |= r.primary("Keep working", true);
+        });
         if stay {
             self.quit_ask = false;
         }
@@ -737,13 +595,43 @@ impl App {
             for s in &self.parked {
                 s.cancel.store(true, Ordering::Relaxed);
             }
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.save_config();
+            self.cmds.push(WindowCmd::Close);
         }
     }
 
-    /// The window title and the taskbar icon say what's going on, so you can
-    /// see it from another app ("StowLock: 1 checking, 1 building").
-    pub(super) fn show_progress_outside(&mut self, ctx: &egui::Context) {
+    /// The window title: what's going on, so you can see it from another app
+    /// ("StowLock: 1 checking, 1 building").
+    pub(super) fn window_title(&self) -> String {
+        let rows = self.slot_views();
+        let checking = rows
+            .iter()
+            .filter(|v| matches!(v.state, SlotState::Working { .. } | SlotState::Waiting))
+            .count();
+        let building = rows
+            .iter()
+            .filter(|v| matches!(v.state, SlotState::Building { .. }))
+            .count();
+        let ready = rows.iter().filter(|v| v.state == SlotState::Ready).count();
+        let mut parts = Vec::new();
+        if checking > 0 {
+            parts.push(format!("{checking} checking"));
+        }
+        if building > 0 {
+            parts.push(format!("{building} building"));
+        }
+        if ready > 0 {
+            parts.push(format!("{ready} ready"));
+        }
+        if parts.is_empty() {
+            "StowLock".to_string()
+        } else {
+            format!("StowLock: {}", parts.join(", "))
+        }
+    }
+
+    /// The taskbar icon's count and progress (KDE shows them on the icon).
+    pub(super) fn show_progress_outside(&mut self) {
         let rows = self.slot_views();
         let checking = rows
             .iter()
@@ -757,33 +645,21 @@ impl App {
             })
             .collect();
         let ready = rows.iter().filter(|v| v.state == SlotState::Ready).count();
-        let mut parts = Vec::new();
-        if checking > 0 {
-            parts.push(format!("{checking} checking"));
-        }
-        if !building.is_empty() {
-            parts.push(format!("{} building", building.len()));
-        }
-        if ready > 0 {
-            parts.push(format!("{ready} ready"));
-        }
-        let title = if parts.is_empty() {
-            "StowLock".to_string()
-        } else {
-            format!("StowLock: {}", parts.join(", "))
-        };
         // Progress: the furthest-behind build (or none).
         let progress = building
             .iter()
             .cloned()
             .fold(None, |m: Option<f32>, f| Some(m.map_or(f, |m| m.min(f))));
         let count = checking + building.len() + ready;
-        let key = format!("{title}|{count}|{:.2}", progress.unwrap_or(-1.0));
+        let key = format!(
+            "{}|{count}|{:.2}",
+            self.window_title(),
+            progress.unwrap_or(-1.0)
+        );
         if key == self.taskbar {
             return;
         }
         self.taskbar = key;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
         std::thread::spawn(move || proc::taskbar_progress(count, progress));
     }
 }

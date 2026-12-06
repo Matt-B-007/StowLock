@@ -1,0 +1,320 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// StowLock's controls: buttons on rendered frames, switches, ticks, fields,
+// badges, status lights and the small drawings (rings, job lanes, steps).
+
+import { Theme, Focus } from "theme.slint";
+import { Frame9 } from "frame.slint";
+import { ComboBox } from "std-widgets.slint";
+
+// A button. kind: "primary" (the main action), "secondary", "danger"
+// (red text, for things that remove), "small" (compact), "ghost" (text only).
+export component Btn inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <string> kind: "secondary";
+    // What a screen reader calls it, when the words alone don't say.
+    in property <string> name;
+    in property <bool> enabled: true;
+    // A soft glow: this is the next thing to do.
+    in property <bool> glow;
+    out property <bool> hovered: ta.has-hover;
+    callback clicked();
+    property <bool> primary: kind == "primary";
+    property <bool> compact: kind == "small";
+    accessible-role: button;
+    accessible-label: name != "" ? name : text;
+    accessible-enabled: enabled;
+    accessible-action-default => { if enabled { clicked(); } }
+    min-width: row.preferred-width + (compact ? 20px : 28px);
+    height: compact ? 28px : 34px;
+    forward-focus: fs;
+
+    if glow && enabled: Rectangle {
+        x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px;
+        border-radius: 12px;
+        background: Theme.accent.with-alpha(0.16 + 0.06 * sin(animation-tick() / 900ms * 1turn));
+    }
+    if kind != "ghost" && !Theme.plain: Frame9 {
+        width: 100%; height: 100%;
+        margin: 8px; edge: 18px; src-edge: 36;
+        source: Theme.button-image(primary, !enabled ? "normal" : ta.pressed ? "pressed" : ta.has-hover ? "hover" : "normal");
+        opacity: enabled ? 1 : 0.45;
+    }
+    if kind != "ghost" && Theme.plain: Rectangle {
+        border-radius: 8px;
+        background: primary ? (ta.has-hover ? Theme.accent.brighter(10%) : Theme.accent) : (ta.has-hover ? Theme.hover : Theme.control);
+        border-width: primary ? 0px : 1px;
+        border-color: Theme.border;
+        opacity: enabled ? 1 : 0.45;
+    }
+    if fs.has-focus: Rectangle {
+        x: -2px; y: -2px; width: parent.width + 4px; height: parent.height + 4px;
+        border-radius: 10px; border-width: 2px; border-color: Theme.accent;
+    }
+    row := HorizontalLayout {
+        alignment: center;
+        spacing: 6px;
+        if icon != "": Text {
+            text: icon; font-family: Theme.icon-font; font-size: compact ? 13px : 15px;
+            vertical-alignment: center;
+            color: primary ? Theme.on-accent : kind == "danger" ? Theme.error : Theme.text;
+            opacity: enabled ? 1 : 0.5;
+        }
+        Text {
+            text: root.text; vertical-alignment: center;
+            font-family: Theme.strong-font; font-size: compact ? 13px : 14px;
+            color: primary ? Theme.on-accent : kind == "danger" ? Theme.error : kind == "ghost" ? Theme.accent : Theme.text;
+            opacity: enabled ? 1 : 0.5;
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+    fs := FocusScope {
+        key-pressed(e) => {
+            if root.enabled && (e.text == " " || e.text == "\n") { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+}
+
+// An on/off switch with its label.
+export component Switch inherits Rectangle {
+    in property <bool> on;
+    in property <string> text;
+    in property <string> name;
+    in property <bool> enabled: true;
+    callback toggled();
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-checked: on;
+    accessible-label: name != "" ? name : text;
+    accessible-enabled: enabled;
+    accessible-action-default => { if enabled { toggled(); } }
+    min-width: lay.preferred-width;
+    height: 26px;
+    lay := HorizontalLayout {
+        spacing: 8px;
+        Rectangle {
+            width: 40px; height: 22px; y: 2px;
+            border-radius: 11px;
+            background: on ? Theme.accent : Theme.control;
+            border-width: 1px; border-color: on ? Theme.accent : Theme.border;
+            opacity: enabled ? 1 : 0.5;
+            animate background { duration: 120ms; }
+            Rectangle {
+                width: 16px; height: 16px; border-radius: 8px; y: 2px;
+                x: on ? parent.width - self.width - 3px : 3px;
+                background: on ? Theme.on-accent : Theme.muted;
+                animate x { duration: 120ms; easing: ease-out; }
+            }
+        }
+        if text != "": Text { text: root.text; color: Theme.text; font-size: Theme.body-size; vertical-alignment: center; }
+    }
+    TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.toggled(); } }
+}
+
+// A tick box.
+export component Tick inherits Rectangle {
+    in property <bool> on;
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> radio;
+    in property <string> name;
+    callback toggled();
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-checked: on;
+    accessible-label: name != "" ? name : text;
+    accessible-enabled: enabled;
+    accessible-action-default => { if enabled { toggled(); } }
+    min-width: lay.preferred-width;
+    min-height: max(24px, lay.preferred-height);
+    lay := HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Rectangle {
+            width: 18px; height: 18px; y: 3px;
+            border-radius: radio ? 9px : 5px;
+            background: on ? Theme.accent : Theme.control;
+            border-width: 1px; border-color: on ? Theme.accent : Theme.border;
+            opacity: enabled ? 1 : 0.5;
+            if on && !radio: Text { text: "\u{e06c}"; font-family: Theme.icon-font; font-size: 13px; color: Theme.on-accent; }
+            if on && radio: Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.on-accent; }
+        }
+        if text != "": Text { text: root.text; color: Theme.text; font-size: Theme.body-size; wrap: word-wrap; vertical-alignment: center; }
+    }
+    TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.toggled(); } }
+}
+
+// A one-line text field (or several lines when `lines` > 1).
+export component Field inherits Rectangle {
+    in property <string> value;
+    in property <string> label;
+    in property <string> placeholder;
+    in property <bool> enabled: true;
+    in property <bool> mono;
+    in property <int> lines: 1;
+    in property <bool> autofocus;
+    callback edited(string);
+    callback submitted();
+    property <length> line-h: 20px;
+    min-height: lines > 1 ? (lines * line-h + 16px) : 34px;
+    min-width: 80px;
+    border-radius: 8px;
+    background: Theme.control;
+    border-width: 1px;
+    border-color: ti.has-focus ? Theme.accent : Theme.border;
+    opacity: enabled ? 1 : 0.6;
+    forward-focus: ti;
+    init => { if autofocus { ti.focus(); } }
+    property <bool> focused: ti.has-focus;
+    changed focused => { Focus.typing = focused; }
+    // Changes made by StowLock (a field cleared, say) show; the user's own
+    // typing comes back equal and changes nothing.
+    changed value => { if ti.text != value { ti.text = value; } }
+    if ti.text == "" && placeholder != "": Text {
+        x: 10px; y: lines > 1 ? 8px : 0px; height: lines > 1 ? self.preferred-height : parent.height;
+        text: placeholder; color: Theme.muted; opacity: 0.7;
+        font-size: Theme.body-size; vertical-alignment: lines > 1 ? top : center;
+    }
+    Flickable {
+        x: 10px; y: lines > 1 ? 8px : 0px;
+        width: parent.width - 20px; height: lines > 1 ? parent.height - 16px : parent.height;
+        content-height: max(self.height, ti.preferred-height);
+        ti := TextInput {
+            width: parent.width;
+            height: lines > 1 ? max(self.preferred-height, parent.height) : parent.height;
+            text: root.value;
+            enabled: root.enabled;
+            color: Theme.text;
+            font-size: Theme.body-size;
+            font-family: mono ? Theme.mono-font : Theme.body-font;
+            single-line: lines <= 1;
+            wrap: lines > 1 ? word-wrap : no-wrap;
+            vertical-alignment: lines > 1 ? top : center;
+            selection-background-color: Theme.accent.with-alpha(0.35);
+            accessible-label: root.label;
+            edited => { root.edited(self.text); }
+            accepted => { root.submitted(); }
+        }
+    }
+}
+
+// A drop-down list.
+export component Choice inherits ComboBox {
+    in property <string> label;
+    accessible-label: label;
+    min-width: 140px;
+}
+
+// A short coloured label: "NEW REPO", "Self-test passed".
+export component Badge inherits Rectangle {
+    in property <string> text;
+    in property <string> tone: "muted";
+    in property <bool> filled;
+    min-width: t.preferred-width + 16px;
+    height: 24px;
+    border-radius: 12px;
+    background: filled ? Theme.tone(tone) : Theme.tone(tone).with-alpha(0.14);
+    border-width: 1px;
+    border-color: Theme.tone(tone).with-alpha(0.45);
+    t := Text {
+        text: root.text; font-family: Theme.strong-font; font-size: Theme.caption-size;
+        color: filled ? Theme.on-accent : Theme.tone(root.tone);
+        vertical-alignment: center;
+        accessible-label: root.text;
+    }
+}
+
+// A status light (a rendered glass bead).
+export component Orb inherits Image {
+    in property <string> tone;
+    width: 12px; height: 12px;
+    source: Theme.orb(tone);
+    image-fit: contain;
+}
+
+// Something's happening: three dots, each brightening in turn.
+export component Spinner inherits HorizontalLayout {
+    in property <color> color: Theme.accent;
+    spacing: 4px;
+    alignment: center;
+    accessible-role: progress-indicator;
+    accessible-label: "Working";
+    for i in 3: Rectangle {
+        width: 6px; height: 6px; y: 7px; border-radius: 3px;
+        background: root.color;
+        opacity: 0.25 + 0.75 * max(0, sin((animation-tick() / 1100ms - i / 3) * 1turn));
+    }
+}
+
+// A ring that fills as checks run, with a time in the middle.
+export component Ring inherits Rectangle {
+    in property <float> fraction;
+    in property <string> big;
+    in property <string> small;
+    in property <string> tone: "accent";
+    width: 92px; height: 92px;
+    property <float> f: clamp(fraction, 0, 0.9999);
+    property <float> a: f * 2 * 3.14159265;
+    property <float> ex: 46 + 40 * sin(a * 1rad);
+    property <float> ey: 46 - 40 * cos(a * 1rad);
+    Path {
+        width: 92px; height: 92px;
+        viewbox-width: 92; viewbox-height: 92;
+        stroke: Theme.border; stroke-width: 6px;
+        MoveTo { x: 46; y: 6; }
+        ArcTo { x: 45.99; y: 6; radius-x: 40; radius-y: 40; large-arc: true; sweep: true; }
+    }
+    if f > 0.001: Path {
+        width: 92px; height: 92px;
+        viewbox-width: 92; viewbox-height: 92;
+        stroke: Theme.tone(root.tone); stroke-width: 6px;
+        MoveTo { x: 46; y: 6; }
+        ArcTo { x: ex; y: ey; radius-x: 40; radius-y: 40; large-arc: f > 0.5; sweep: true; }
+    }
+    VerticalLayout {
+        alignment: center;
+        Text { text: big; horizontal-alignment: center; font-family: Theme.display-font; font-size: 18px; color: Theme.text; }
+        if small != "": Text { text: small; horizontal-alignment: center; font-size: 11px; color: Theme.muted; }
+    }
+}
+
+// One check job: its status light, name and detail, a bar and a time.
+// state: running, passed, failed, waiting, skipped, github, cancelled.
+export component Lane inherits Rectangle {
+    in property <string> name;
+    in property <string> detail;
+    in property <string> state;
+    in property <string> right;
+    in property <float> fraction;
+    property <string> t: state == "passed" ? "success" : state == "failed" ? "error" : state == "running" ? "accent" : state == "skipped" || state == "github" ? "warning" : "muted";
+    min-height: 52px;
+    border-radius: 10px;
+    background: Theme.control.with-alpha(0.7);
+    accessible-role: text;
+    accessible-label: name + ", " + detail + (right != "" ? ", " + right : "");
+    HorizontalLayout {
+        padding: 10px; padding-left: 14px; spacing: 12px;
+        Orb { tone: t == "accent" ? "ok" : t == "success" ? "ok" : t == "muted" ? "idle" : t; y: (parent.height - 12px) / 2; }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text { text: name; font-family: Theme.strong-font; font-size: Theme.body-size; color: Theme.text; overflow: elide; }
+            if detail != "": Text { text: detail; font-size: Theme.small-size; color: Theme.muted; overflow: elide; }
+        }
+        if state == "running": Rectangle {
+            width: 120px; height: 6px; y: (parent.height - 6px) / 2 - 10px;
+            border-radius: 3px; background: Theme.border;
+            Rectangle {
+                x: 0; width: parent.width * clamp(fraction, 0.04, 1); height: 100%;
+                border-radius: 3px; background: Theme.accent;
+                animate width { duration: 400ms; }
+            }
+        }
+        if right != "": Text { text: right; font-family: Theme.mono-font; font-size: Theme.small-size; color: Theme.tone(t == "accent" ? "text" : t); vertical-alignment: center; }
+    }
+}

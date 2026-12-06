@@ -81,12 +81,7 @@ fn watched_dir(on: bool, folder: &str) -> Option<PathBuf> {
 /// new zips in the watched folder. It wakes the window only when it finds
 /// one, so an idle StowLock doesn't redraw, and it stops when the window's
 /// `want` is dropped.
-pub(super) fn start_watcher(
-    paths: AppPaths,
-    want: &WatchWant,
-    tx: Sender<Msg>,
-    ctx: egui::Context,
-) {
+pub(super) fn start_watcher(paths: AppPaths, want: &WatchWant, tx: Sender<Msg>, ctx: Waker) {
     let want = Arc::downgrade(want);
     let _ = std::thread::Builder::new()
         .name("stowlock-watch".into())
@@ -209,35 +204,25 @@ fn clipboard_files() -> Vec<PathBuf> {
 
 impl App {
     /// Ctrl+V with a zip copied in the file manager loads it (each copied
-    /// zip its own row). Not while you're typing in a field.
-    pub(super) fn paste_zips(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() || self.palette.is_some() {
+    /// zip its own row). Not while you're typing in a field (the field takes
+    /// Ctrl+V itself, so it never gets here).
+    pub(super) fn paste_zips(&mut self) {
+        if self.palette.is_some() || self.input.typing || !self.key("v", true) {
             return;
         }
-        // Ctrl+V arrives as the clipboard's text (file managers put copied
-        // files' links there as text too).
-        let pasted = ctx.input(|i| {
-            let mut text = String::new();
-            for e in &i.events {
-                if let egui::Event::Paste(t) = e {
-                    text.push_str(t);
-                    text.push('\n');
-                }
+        // File managers put copied files' links on the clipboard as text,
+        // and as a file list.
+        self.spawn_bg(|| {
+            let text = arboard::Clipboard::new()
+                .and_then(|mut c| c.get_text())
+                .unwrap_or_default();
+            let zips = zips_in_text(&text);
+            if zips.is_empty() {
+                Msg::Picked(clipboard_files())
+            } else {
+                Msg::Picked(zips)
             }
-            text
         });
-        let zips = zips_in_text(&pasted);
-        if !zips.is_empty() {
-            for z in zips {
-                self.load_zip(z);
-            }
-            return;
-        }
-        if !pasted.trim().is_empty() {
-            // Text without a zip path in it (just file names, say): the
-            // clipboard's own file list may still have them.
-            self.spawn_bg(|| Msg::Picked(clipboard_files()));
-        }
     }
 
     /// Tell the background watcher when Settings change what to watch.
@@ -270,7 +255,7 @@ impl App {
     }
 
     /// "New zip in Downloads: … · Load · Not now".
-    pub(super) fn downloads_banner(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn downloads_banner(&mut self, d: &mut Doc) {
         if self.offers.is_empty() {
             return;
         }
@@ -283,29 +268,26 @@ impl App {
         };
         let mut load: Option<PathBuf> = None;
         let mut dismiss: Option<PathBuf> = None;
-        ui::slim_banner(ui, ACCENT(), |ui| {
+        d.banner(doc::ACCENT, |d| {
             for z in offers.iter().take(3) {
                 let name = z
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_default();
-                ui.horizontal(|ui| {
-                    ui.label(ui::semibold(format!("New in {folder}"), ui::BODY).color(ACCENT()));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui::named(ui::small_btn(ui, "Not now"), &format!("Not now: {name}"))
-                            .clicked()
-                        {
-                            dismiss = Some(z.clone());
-                        }
-                        if ui::named(ui::small_btn(ui, "Load"), &format!("Load {name}")).clicked() {
-                            load = Some(z.clone());
-                        }
-                        ui.add(egui::Label::new(ui::mono(&name).size(ui::SMALL)).truncate());
-                    });
+                d.row(|r| {
+                    r.text(t(format!("New in {folder}")).strong().tone(doc::ACCENT));
+                    r.text(t(&name).mono().small().elide());
+                    r.fill();
+                    if r.add(B::small("Load").name(format!("Load {name}"))) {
+                        load = Some(z.clone());
+                    }
+                    if r.add(B::small("Not now").name(format!("Not now: {name}"))) {
+                        dismiss = Some(z.clone());
+                    }
                 });
             }
             if offers.len() > 3 {
-                ui.label(ui::muted(format!("and {} more", offers.len() - 3)));
+                d.text(muted(format!("and {} more", offers.len() - 3)));
             }
         });
         if let Some(z) = dismiss {

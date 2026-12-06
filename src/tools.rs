@@ -3,6 +3,7 @@
 //! installing missing ones with pacman through the desktop's own password
 //! prompt (polkit), only when you click Install.
 
+use crate::detect::Stack;
 use crate::logbook::Logger;
 use crate::proc::{self, Opts};
 use crate::util::Res;
@@ -30,8 +31,177 @@ fn version_of(program: &str, args: &[&str]) -> Option<String> {
     re.captures(&text).map(|c| c[1].to_string())
 }
 
-/// Check every tool (runs programs: call it off the UI thread).
-pub fn survey() -> Vec<ToolInfo> {
+/// The main program each kind of project's checks need: (stack, shown name,
+/// program, version args, Arch package or "" when it's from the AUR, the
+/// AUR command, why).
+type LangTool = (
+    Stack,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+    &'static str,
+    Option<&'static str>,
+    &'static str,
+);
+const LANG_TOOLS: [LangTool; 17] = [
+    (
+        Stack::Node,
+        "Node.js",
+        "node",
+        &["--version"],
+        "nodejs",
+        None,
+        "checks Node projects",
+    ),
+    (
+        Stack::Python,
+        "Python",
+        "python3",
+        &["--version"],
+        "python",
+        None,
+        "checks Python projects",
+    ),
+    (
+        Stack::Go,
+        "Go",
+        "go",
+        &["version"],
+        "go",
+        None,
+        "checks Go projects",
+    ),
+    (
+        Stack::Java,
+        "Java (JDK)",
+        "javac",
+        &["-version"],
+        "jdk-openjdk",
+        None,
+        "builds and tests Java projects",
+    ),
+    (
+        Stack::Kotlin,
+        "Java (JDK)",
+        "javac",
+        &["-version"],
+        "jdk-openjdk",
+        None,
+        "builds and tests Kotlin projects with Gradle",
+    ),
+    (
+        Stack::Cpp,
+        "C/C++ compiler (gcc)",
+        "gcc",
+        &["--version"],
+        "gcc",
+        None,
+        "builds C and C++ projects",
+    ),
+    (
+        Stack::Cpp,
+        "CMake",
+        "cmake",
+        &["--version"],
+        "cmake",
+        None,
+        "builds CMake projects",
+    ),
+    (
+        Stack::CSharp,
+        ".NET SDK",
+        "dotnet",
+        &["--version"],
+        "dotnet-sdk",
+        None,
+        "builds and tests C# projects",
+    ),
+    (
+        Stack::Ruby,
+        "Ruby",
+        "ruby",
+        &["--version"],
+        "ruby",
+        None,
+        "checks Ruby projects",
+    ),
+    (
+        Stack::Php,
+        "PHP",
+        "php",
+        &["--version"],
+        "php",
+        None,
+        "checks PHP projects",
+    ),
+    (
+        Stack::Php,
+        "Composer",
+        "composer",
+        &["--version"],
+        "composer",
+        None,
+        "installs PHP packages and runs their tests",
+    ),
+    (
+        Stack::Swift,
+        "Swift",
+        "swift",
+        &["--version"],
+        "",
+        Some("paru -S swift-bin"),
+        "builds and tests Swift packages",
+    ),
+    (
+        Stack::Dart,
+        "Dart",
+        "dart",
+        &["--version"],
+        "dart",
+        None,
+        "checks Dart projects",
+    ),
+    (
+        Stack::Flutter,
+        "Flutter",
+        "flutter",
+        &["--version"],
+        "",
+        Some("paru -S flutter-bin"),
+        "checks Flutter apps",
+    ),
+    (
+        Stack::Elixir,
+        "Elixir",
+        "mix",
+        &["--version"],
+        "elixir",
+        None,
+        "builds and tests Elixir projects",
+    ),
+    (
+        Stack::Deno,
+        "Deno",
+        "deno",
+        &["--version"],
+        "deno",
+        None,
+        "checks Deno projects",
+    ),
+    (
+        Stack::Bun,
+        "Bun",
+        "bun",
+        &["--version"],
+        "",
+        Some("paru -S bun-bin"),
+        "checks Bun projects",
+    ),
+];
+
+/// Check every tool (runs programs: call it off the UI thread), with the
+/// language tools for the kinds of projects you have (`stacks`).
+pub fn survey(stacks: &[Stack]) -> Vec<ToolInfo> {
     let mut out = Vec::new();
     // Rust: through rustup, so each project's Rust version is followed.
     let rustup = proc::which("rustup").is_some();
@@ -95,6 +265,26 @@ pub fn survey() -> Vec<ToolInfo> {
             version: version_of(program, args),
             other_fix: None,
         });
+    }
+    // The languages of your projects, in a fixed order, each tool once.
+    for stack in Stack::ALL {
+        if !stacks.contains(&stack) {
+            continue;
+        }
+        for (_, name, program, args, package, aur, why) in
+            LANG_TOOLS.iter().filter(|t| t.0 == stack)
+        {
+            if out.iter().any(|t: &ToolInfo| t.name == *name) {
+                continue;
+            }
+            out.push(ToolInfo {
+                name,
+                package,
+                why,
+                version: version_of(program, args),
+                other_fix: *aur,
+            });
+        }
     }
     // DejaVu: the fonts GitHub's machine has, for "Only GitHub's fonts".
     let dejavu = std::path::Path::new("/usr/share/fonts");
@@ -561,9 +751,32 @@ mod tests {
 
     #[test]
     fn survey_finds_the_tools_this_computer_has() {
-        let tools = survey();
+        let tools = survey(&[]);
         let git = tools.iter().find(|t| t.name == "git").unwrap();
         assert!(git.version.is_some(), "git is installed wherever tests run");
+    }
+
+    #[test]
+    fn language_tools_follow_your_projects() {
+        let names = |t: &[ToolInfo]| t.iter().map(|x| x.name).collect::<Vec<_>>();
+        assert!(!names(&survey(&[])).contains(&"PHP"));
+        let t = survey(&[Stack::Php, Stack::Java, Stack::Kotlin, Stack::Bun]);
+        let n = names(&t);
+        assert!(n.contains(&"PHP") && n.contains(&"Composer") && n.contains(&"Bun"));
+        // Java and Kotlin share the JDK: listed once.
+        assert_eq!(n.iter().filter(|x| **x == "Java (JDK)").count(), 1);
+        // AUR tools aren't offered to pacman; the command is shown instead.
+        let bun = t.iter().find(|x| x.name == "Bun").unwrap();
+        assert!(bun.package.is_empty());
+        if bun.version.is_none() {
+            assert_eq!(bun.other_fix, Some("paru -S bun-bin"));
+        }
+        // Every language with built-in checks has its tool listed.
+        for s in Stack::ALL {
+            if !matches!(s, Stack::Rust | Stack::Web | Stack::Shell | Stack::Other) {
+                assert!(LANG_TOOLS.iter().any(|t| t.0 == s), "{s:?}");
+            }
+        }
     }
 
     #[test]

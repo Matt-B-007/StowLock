@@ -9,3 +9,6 @@ Thumbs.db
 .env
 .env.*
 !.env.example
+
+# Blender keeps a backup of each .blend it saves.
+*.blend1

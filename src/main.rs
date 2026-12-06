@@ -22,16 +22,19 @@ mod cleanup;
 mod clock;
 mod config;
 mod detect;
+mod doc;
 mod errors;
 mod extract;
 mod fixtures;
 mod git;
 mod github;
+mod gui;
 mod health;
 mod history;
 mod icon;
 mod install;
 mod instance;
+mod langs;
 mod logbook;
 mod net;
 mod pipeline;
@@ -75,11 +78,69 @@ Usage:
   stowlock --self-test [--online]
                                  Check every feature in a sandbox; exits 1 on failure
   stowlock --self-test --quick   Seconds: can it start, load resources, read settings
+  stowlock --check FOLDER [--no-sandbox]
+                                 Run a project's checks, as before pushing, and print
+                                 the result; exits 0 passed, 1 failed, 3 skipped
   stowlock --report              Save a bug report to a file (private things hidden)
   stowlock --update              Check for a newer version and install it
   stowlock --rollback            Go back to the version kept from before the last update
   stowlock --version             Print the version
 ";
+
+/// `--check FOLDER`: a project's checks, as StowLock runs them before
+/// pushing, from the command line (and for StowLock's own tests on GitHub,
+/// one sample project per language).
+fn cli_check(paths: &AppPaths, dir: &std::path::Path, no_sandbox: bool) -> i32 {
+    use preflight::TestStatus;
+    if !dir.is_dir() {
+        eprintln!("No such folder: {}", dir.display());
+        return 2;
+    }
+    let config = config::Config::load(paths);
+    let log = logbook::Logger::new(None);
+    let stack = detect::detect_stack(dir);
+    let name = dir
+        .canonicalize()
+        .ok()
+        .and_then(|d| d.file_name().map(|n| n.to_string_lossy().to_string()))
+        .unwrap_or_else(|| "project".into());
+    println!("{name}: {}", stack.name());
+    let env = preflight::TestEnv {
+        timeout_secs: config.test_timeout_secs,
+        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        pass_env: false,
+        log: &log,
+        build_cache: Some(
+            paths
+                .cache_dir
+                .join("builds")
+                .join(format!("check-{}", name.to_ascii_lowercase())),
+        ),
+        match_github: config.match_github_checks,
+        exact: false,
+        clean_home: config.clean_test_home,
+        github_fonts: false,
+        sandbox: config.sandbox_checks && !no_sandbox,
+        offline: config.offline_checks,
+        only_jobs: Vec::new(),
+        containers: false,
+    };
+    let r = preflight::run_tests(dir, stack, &env);
+    println!("{}", r.summary);
+    if r.status != TestStatus::Passed {
+        for l in r.tail.lines().take(60) {
+            println!("  {l}");
+        }
+        if let Some(h) = &r.hint {
+            println!("To fix: {h}");
+        }
+    }
+    match r.status {
+        TestStatus::Passed => 0,
+        TestStatus::Skipped => 3,
+        _ => 1,
+    }
+}
 
 /// `--report`: the same redacted bug report as the app's, saved to a file
 /// (for when the window won't open).
@@ -113,18 +174,11 @@ fn cli_report(paths: &AppPaths) -> Result<PathBuf, String> {
     report::save_report(paths, "bug-report", &text)
 }
 
-/// Can this build start? Loads the fonts and draws a frame without a window,
-/// renders the icon, reads the settings and the signing keys.
+/// Can this build start? Draws the window once without a screen (the
+/// interface, its fonts and pictures), renders the icon, reads the settings
+/// and the signing keys.
 fn quick_self_test(paths: &AppPaths) -> Result<(), String> {
-    let ctx = eframe::egui::Context::default();
-    ui::install_fonts(&ctx);
-    let mut out = ctx.run_ui(eframe::egui::RawInput::default(), |root| {
-        eframe::egui::CentralPanel::default().show(root, |ui| {
-            ui.label(format!("StowLock {APP_VERSION} {}", ui::icon::REFRESH));
-        });
-    });
-    // Nothing draws this frame: let go of the font pictures on purpose.
-    out.textures_delta.clear();
+    gui::draw_offscreen(900, 640)?;
     let rgba = icon::rgba(64);
     if rgba.len() != 64 * 64 * 4 {
         return Err("the app icon didn't render".into());
@@ -209,7 +263,9 @@ fn cli_uninstall(args: &[String], paths: &AppPaths) -> i32 {
 }
 
 /// Every option StowLock understands.
-const OPTIONS: [&str; 20] = [
+const OPTIONS: [&str; 22] = [
+    "--check",
+    "--no-sandbox",
     "--dry-run",
     "--everything",
     "--help",
@@ -323,6 +379,21 @@ fn main() {
     if let Err(e) = paths.ensure() {
         eprintln!("StowLock couldn't create its folders: {e}");
         std::process::exit(1);
+    }
+    if has("--check") {
+        let dir = args
+            .iter()
+            .position(|a| a == "--check")
+            .and_then(|i| args.get(i + 1))
+            .filter(|a| !a.starts_with('-'))
+            .map(PathBuf::from);
+        let Some(dir) = dir else {
+            eprintln!(
+                "--check needs a folder, for example: stowlock --check ~/GitHub_Projects/my-app"
+            );
+            std::process::exit(2);
+        };
+        std::process::exit(cli_check(&paths, &dir, has("--no-sandbox")));
     }
     if has("--update") {
         let config = config::Config::load(&paths);
@@ -478,41 +549,35 @@ fn main() {
         .position(|a| a == "--window-size")
         .and_then(|i| args.get(i + 1))
         .and_then(|v| v.split_once('x'))
-        .and_then(|(w, h)| Some([w.parse::<f32>().ok()?, h.parse::<f32>().ok()?]))
-        .unwrap_or([1120.0, 800.0]);
-    let icon = eframe::egui::IconData {
-        rgba: icon::rgba(128),
-        width: 128,
-        height: 128,
-    };
+        .and_then(|(w, h)| Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?)));
     // Wayland can't hand a dropped file to the window yet (winit 0.30), so on
     // a Wayland desktop the window opens through XWayland unless you've
-    // chosen native Wayland in Settings.
+    // chosen native Wayland in Settings: winit is told there's no Wayland
+    // while it starts, and the programs StowLock runs still see it after.
+    let wayland = std::env::var_os("WAYLAND_DISPLAY");
     let x11 = window_via_xwayland(config.use_xwayland);
-    let options = eframe::NativeOptions {
-        event_loop_builder: x11.then(|| -> eframe::EventLoopBuilderHook {
-            Box::new(|b| {
-                use winit::platform::x11::EventLoopBuilderExtX11;
-                b.with_x11();
-            })
-        }),
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("StowLock")
-            .with_app_id("stowlock")
-            .with_inner_size(size)
-            .with_min_inner_size([760.0, 560.0])
-            .with_drag_and_drop(true)
-            .with_icon(std::sync::Arc::new(icon)),
-        ..Default::default()
+    if x11 {
+        // SAFETY: still one thread here (nothing has been spawned that reads
+        // the environment).
+        unsafe { std::env::remove_var("WAYLAND_DISPLAY") };
+    }
+    let restore = move || {
+        if let (true, Some(w)) = (x11, &wayland) {
+            // SAFETY: the window has started; nothing reads the environment
+            // concurrently with this one call.
+            unsafe { std::env::set_var("WAYLAND_DISPLAY", w) };
+        }
     };
-    let result = eframe::run_native(
-        "StowLock",
-        options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, paths, log, guard, zip_arg)))),
+    let result = gui::run(
+        move |waker| {
+            restore();
+            app::App::new(waker, paths, log, guard, zip_arg)
+        },
+        size,
     );
     report::mark_stopped(&paths_at_exit);
     if let Err(e) = result {
-        eprintln!("{}", window_problem(&e.to_string()));
+        eprintln!("{}", window_problem(&e));
         std::process::exit(1);
     }
 }

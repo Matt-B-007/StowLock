@@ -12,11 +12,11 @@ curl -fsSL https://raw.githubusercontent.com/Matt-B-007/StowLock/main/install.sh
 
 <!-- AUR: once stowlock-beta-bin is published, add: or `paru -S stowlock-beta-bin` -->
 
-StowLock is a small native Linux app (Rust + egui) for people who build projects with AI tools and get them back as zip files. Instead of a Downloads folder full of `project-final-v2 (3).zip` and git commands typed by hand, StowLock puts each project in its own folder, checks it, lets you try it, pushes it to the right GitHub repo (new or existing) and files the zip away.
+StowLock is a small native Linux app (all Rust, drawn with Slint) for people who build projects with AI tools and get them back as zip files. Instead of a Downloads folder full of `project-final-v2 (3).zip` and git commands typed by hand, StowLock puts each project in its own folder, checks it, lets you try it, pushes it to the right GitHub repo (new or existing) and files the zip away.
 
 Built for CachyOS and other Arch-based distributions; it runs on any x86_64 Linux desktop.
 
-<p align="center"><img src="assets/screenshots/stage.png" width="760" alt="The Stage screen with two projects in the list"></p>
+<p align="center"><img src="assets/screenshots/stage.png" width="760" alt="The Stage screen: a project whose checks passed, ready to push"></p>
 
 ## What it does
 
@@ -24,7 +24,7 @@ Built for CachyOS and other Arch-based distributions; it runs on any x86_64 Linu
 - **Three modes:** **New repo**, **Update** (syncs files into the existing repo, removes deleted files, keeps history) and **Archive only** (files an old zip without pushing).
 - **Safe extraction.** Zip paths that try to escape the folder, symlinks and zip bombs are refused. A single wrapper folder (`myapp-main/`) is unwrapped.
 - **Clean repos.** Removes OS junk, `node_modules`, `target`, virtualenvs and nested `.git` folders; writes a `.gitignore`; adds a starter README and an optional license for new repos. `.env` files are never deleted and never committed.
-- **Checks before push that match GitHub's.** If the project has GitHub workflows, StowLock runs their steps here with the same commands and settings (Python packages go into StowLock's own environment for the project, never system-wide), and lists the steps only GitHub can run. A step that needs something missing from your computer is marked "Can't run here" with how to install it, instead of failing, and the other steps still run. Projects with `scripts/check.sh` (exit 3 = tools missing) are understood. Tools a workflow installs with pip or Cargo are installed in StowLock's own folders, never system-wide. If GitHub's build fails, **Re-run on GitHub** is one click. Otherwise it runs the project's tests (Rust, Node, Python, Go). It also scans for leaked keys and tokens. Optional exact mode runs the workflows with `act` (needs Docker). Failing checks block the push unless you explicitly override (secret hits can't be overridden on a public repo).
+- **Checks before push that match GitHub's.** If the project has GitHub workflows, StowLock runs their steps here with the same commands and settings (Python packages go into StowLock's own environment for the project, never system-wide), and lists the steps only GitHub can run. A step that needs something missing from your computer is marked "Can't run here" with how to install it, instead of failing, and the other steps still run. Projects with `scripts/check.sh` (exit 3 = tools missing) are understood. Tools a workflow installs with pip or Cargo are installed in StowLock's own folders, never system-wide. If GitHub's build fails, **Re-run on GitHub** is one click. Otherwise it runs the project's own build and tests (see Languages below). It also scans for leaked keys and tokens. Optional exact mode runs the workflows with `act` (needs Docker). Failing checks block the push unless you explicitly override (secret hits can't be overridden on a public repo).
 - **Try it first.** Run the staged project in a terminal, fix it in your editor, re-check, then push exactly what's in the folder.
 - **Stable or beta releases.** The version is read from the zip; StowLock shows the latest on GitHub, suggests the next fix or feature, and warns when a version would count as older than one already released. Betas are marked as pre-releases.
 - **Watches GitHub's build after every push.** If it fails, StowLock shows the failing step, opens the log, copies it for an AI, or deletes the release and tag so the version can be reused.
@@ -37,16 +37,36 @@ Built for CachyOS and other Arch-based distributions; it runs on any x86_64 Linu
 - **A countdown for GitHub's build**, with one row per job and the step it's on.
 - **Several projects at once:** load as many zips as you like. Each gets a row under Stage showing where it is; checks take turns while pushes and GitHub builds carry on, and a pop-up says when one is ready to push: push it right from the pop-up, or several at once, one after another. Finished projects leave the list by themselves a minute later (they're in History).
 - **Container jobs run here too** (an Arch job, say), with podman, and missing Python or Node tools install with one click into StowLock's own tools folder.
-- **Sidebar screens:** Stage, Projects, History and Health, with Settings (help and bug reports included) at the bottom, in a light or dark theme that follows your desktop.
+- **Sidebar screens:** Stage, Projects, History and Health, with Settings (help and bug reports included) at the bottom, in a light or dark theme that follows your desktop. Cards, buttons and pictures are rendered in Blender (`assets/blender/render.py`); Settings › Appearance › Plain look switches to flat colours.
 - **Find anything with Ctrl+K**, keyboard shortcuts on F1, and a short tour the first time it opens.
 - A **History** of every push, a **Health** view and a built-in **self-test**.
 - **No terminal needed:** installs git and GitHub's `gh` tool through your desktop's password dialog and signs you in with a one-time code in your browser.
 
-## Coming next
+## Languages
 
-**Built-in checks for more languages are in the works for 0.5:** Java, Kotlin, C and C++, C#, Ruby, PHP, plain websites (HTML, CSS and JavaScript) and shell scripts. Each will be recognised from its project files, have its tests run before pushing, get a matching `.gitignore`, and have its tools listed in Health with an Install button.
+StowLock recognises a project from its files and, when it has no GitHub workflow of its own, runs that language's usual build and tests before pushing:
 
-Until then, StowLock still pushes projects in any language. If a project has a GitHub workflow, its steps run here as the project's checks; if it doesn't, the checks say they were skipped and the push isn't held up.
+| Kind | Recognised by | What runs |
+|---|---|---|
+| Rust | `Cargo.toml` | cargo check and test |
+| Node | `package.json` | the package's test script |
+| Python | `.py` files, `pyproject.toml` | pytest |
+| Go | `go.mod` | go vet, go test |
+| Java, Kotlin | `pom.xml`, `build.gradle(.kts)` | Maven or Gradle (its wrapper when there is one) |
+| C and C++ | `CMakeLists.txt`, `meson.build`, a `Makefile` | CMake + CTest, Meson, or make with its test target |
+| C# / .NET | `.csproj`, `.sln` | dotnet test (or build) |
+| Ruby | `Gemfile`, `.rb` files | a syntax check, then RSpec, rake test or Minitest |
+| PHP | `composer.json`, `.php` files | php -l, then composer test, Pest or PHPUnit |
+| Swift | `Package.swift` | swift build and test |
+| Dart, Flutter | `pubspec.yaml` | analyze and test |
+| Elixir | `mix.exs` | mix compile and test |
+| Deno, Bun | `deno.json`, `bun.lock` / `bunfig.toml` | the test task, or deno test / bun test |
+| Website | `.html` files | links between the site's own files, and every script parses |
+| Shell scripts | `.sh` files | bash -n and shellcheck |
+
+Builds run in a copy of the project, so build output never ends up in the push, and downloaded packages are kept in StowLock's cache for next time. Health lists the tools your projects' languages need, with an Install button (or the command, for tools from the AUR). A tool that isn't installed means that check is skipped, not failed, and the push isn't held up. Projects in any other language still push; their checks say they were skipped.
+
+The languages beyond Rust, Node, Python and Go are new in 0.5 and on the Beta channel (Settings → Updates) while they're tested.
 
 ## Install
 
@@ -64,8 +84,8 @@ Options go after `sh -s --`, for example `… | sh -s -- --stable --no-launch`:
 
 | Option | What it does |
 |---|---|
-| `--beta` | The newest release, betas included (the default while StowLock is in beta) |
-| `--stable` | The newest full release only |
+| `--stable` | The newest full release (the default) |
+| `--beta` | The newest release, betas included |
 | `--version X` | A specific version, for example `--version 0.1.0-beta.11` |
 | `--uninstall` | Remove StowLock (keeps your settings, history and projects) |
 | `--no-launch` | Don't open StowLock afterwards |
@@ -74,11 +94,11 @@ Options go after `sh -s --`, for example `… | sh -s -- --stable --no-launch`:
 ### From the AUR (CachyOS, Arch)
 
 ```bash
-paru -S stowlock-beta-bin     # betas, while StowLock is in beta
-paru -S stowlock-bin          # full releases, once the first one is out
+paru -S stowlock-bin          # full releases
+paru -S stowlock-beta-bin     # betas too
 ```
 
-(`yay` works the same way.) Updates then come with your normal system updates, and `sudo pacman -R stowlock-beta-bin` removes it.
+(`yay` works the same way.) Updates then come with your normal system updates, and `sudo pacman -R stowlock-bin` removes it.
 
 ### Download
 

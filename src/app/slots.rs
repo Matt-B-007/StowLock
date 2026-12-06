@@ -99,29 +99,27 @@ impl SlotState {
         )
     }
 
-    /// The status mark: different shapes, not only colours.
-    pub fn mark(&self) -> ui::Mark {
+    /// The status light's colour (ui/theme.slint's beads).
+    pub fn light(&self) -> doc::Tone {
         match self {
-            SlotState::Loaded | SlotState::Waiting => ui::Mark::Hollow,
-            SlotState::Working { .. } => ui::Mark::Busy,
-            SlotState::ChecksFailed | SlotState::BuildFailed | SlotState::Problem(_) => {
-                ui::Mark::Cross
-            }
-            SlotState::Stopped | SlotState::Blocked(_) => ui::Mark::Square,
-            SlotState::Ready => ui::Mark::Filled,
-            SlotState::Building { fraction, .. } => ui::Mark::Ring(fraction.unwrap_or(0.0)),
-            SlotState::Done => ui::Mark::Tick,
+            SlotState::Loaded | SlotState::Waiting => "idle",
+            SlotState::Working { .. } | SlotState::Ready => "ok",
+            SlotState::ChecksFailed | SlotState::BuildFailed | SlotState::Problem(_) => doc::ERROR,
+            SlotState::Stopped | SlotState::Blocked(_) => doc::WARNING,
+            SlotState::Building { .. } => "work",
+            SlotState::Done => "ok",
         }
     }
 
-    pub fn color(&self) -> egui::Color32 {
+    /// The colour for its words.
+    pub fn tone(&self) -> doc::Tone {
         match self {
-            SlotState::Loaded | SlotState::Waiting => MUTED(),
-            SlotState::Working { .. } | SlotState::Ready => ACCENT(),
-            SlotState::ChecksFailed | SlotState::BuildFailed | SlotState::Problem(_) => ERROR(),
-            SlotState::Stopped | SlotState::Blocked(_) => WARNING(),
-            SlotState::Building { .. } => ui::INFO(),
-            SlotState::Done => SUCCESS(),
+            SlotState::Loaded | SlotState::Waiting => doc::MUTED,
+            SlotState::Working { .. } | SlotState::Ready => doc::ACCENT,
+            SlotState::ChecksFailed | SlotState::BuildFailed | SlotState::Problem(_) => doc::ERROR,
+            SlotState::Stopped | SlotState::Blocked(_) => doc::WARNING,
+            SlotState::Building { .. } => doc::INFO,
+            SlotState::Done => doc::SUCCESS,
         }
     }
 }
@@ -572,7 +570,7 @@ impl App {
         }
         // Wake up when the next one is due (the window may be idle).
         if let Some(n) = next {
-            self.egui_ctx.request_repaint_after(n);
+            self.repaint_after(n);
         }
         for (id, slug, current) in stale {
             self.remove_slot(id);

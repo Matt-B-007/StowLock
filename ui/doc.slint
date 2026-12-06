@@ -1,0 +1,410 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// A page as StowLock's screens describe it (src/doc.rs): a list of rows,
+// each a line of things side by side. Rows in a card each draw their slice
+// of it, so cards are as tall as their rows, with no nesting needed.
+
+import { Theme, Jump } from "theme.slint";
+import { Frame9 } from "frame.slint";
+import { Btn, Switch, Tick, Field, Choice, Badge, Orb, Spinner, Ring, Lane } from "controls.slint";
+
+export struct Item {
+    kind: string,
+    text: string,
+    sub: string,
+    icon: string,
+    id: string,
+    value: string,
+    tip: string,
+    tone: string,
+    style: string,
+    on: bool,
+    enabled: bool,
+    fraction: float,
+    size: int,
+    options: [string],
+}
+
+export struct Row {
+    kind: string,
+    // Its slice of a card ("", "top", "mid", "bottom", "single") and the
+    // card's look ("normal", "active", "warning", "error", or "banner-…"
+    // for a flat tinted panel).
+    card: string,
+    tone: string,
+    // Its slice of a panel inside the card.
+    inset: string,
+    gap: int,
+    indent: int,
+    text: string,
+    sub: string,
+    value: string,
+    id: string,
+    on: bool,
+    fraction: float,
+    items: [Item],
+}
+
+component ItemView inherits Rectangle {
+    in property <Item> it;
+    callback act(string);
+    callback edit(string, string);
+    callback hover(string, length, length, bool);
+    // Text: size 0 grows, -1 keeps its own width, more is a fixed width.
+    property <bool> stretchy: it.kind == "fill" || (it.kind == "input" && it.size <= 0) || (it.kind == "text" && it.size == 0);
+    horizontal-stretch: stretchy ? 1 : 0;
+    // A control is never squeezed below its own size.
+    property <bool> control: is-btn || it.kind == "switch" || it.kind == "tick" || it.kind == "radio" || it.kind == "badge" || it.kind == "segmented" || it.kind == "combo" || it.kind == "icon" || it.kind == "orb" || it.kind == "ring" || it.kind == "spinner";
+    min-width: control ? self.preferred-width : it.kind == "input" ? (it.size > 0 ? it.size * 1px : 200px) : it.kind == "text" && it.size > 0 ? it.size * 1px : 0px;
+    max-width: it.kind == "text" && it.size > 0 ? it.size * 1px : it.kind == "input" && it.size > 0 ? it.size * 1px : 100000px;
+    lay := VerticalLayout {
+        alignment: center;
+        if it.kind == "text": Text {
+            text: it.text;
+            color: Theme.tone(it.tone);
+            horizontal-alignment: it.icon == "center" ? center : left;
+            wrap: it.on ? no-wrap : word-wrap;
+            overflow: elide;
+            font-size: it.style == "small" || it.style == "small-mono" ? Theme.small-size : it.style == "caption" ? Theme.caption-size : it.style == "heading" ? Theme.heading-size : it.style == "display" ? 20px : Theme.body-size;
+            font-family: it.style == "mono" || it.style == "small-mono" ? Theme.mono-font : it.style == "strong" || it.style == "heading" ? Theme.strong-font : it.style == "display" ? Theme.display-font : Theme.body-font;
+            accessible-role: text;
+            accessible-label: it.text;
+        }
+        if it.kind == "icon": Text {
+            text: it.text; font-family: Theme.icon-font; font-size: it.size > 0 ? it.size * 1px : 15px;
+            color: Theme.tone(it.tone); vertical-alignment: center;
+        }
+        if it.kind == "badge": Badge { text: it.text; tone: it.tone; filled: it.on; }
+        if it.kind == "orb": Orb { tone: it.tone; }
+        if it.kind == "spinner": Spinner { }
+        if it.kind == "ring": Ring { fraction: it.fraction; big: it.text; small: it.sub; tone: it.tone == "" ? "accent" : it.tone; }
+        if it.kind == "picture": Image {
+            source: Theme.picture(it.text);
+            width: it.size * 1px; height: self.width * self.source.height / max(1, self.source.width);
+            image-fit: contain;
+            accessible-role: image;
+            accessible-label: it.sub;
+        }
+        if it.kind == "progress": Rectangle {
+            height: 6px; width: max(it.size * 1px, 80px);
+            border-radius: 3px; background: Theme.border;
+            Rectangle { x: 0; height: 100%; width: parent.width * clamp(it.fraction, 0, 1); border-radius: 3px; background: Theme.accent; }
+        }
+        if it.kind == "switch": Switch { on: it.on; text: it.text; name: it.sub; enabled: it.enabled; toggled => { root.act(it.id); } }
+        if it.kind == "tick" || it.kind == "radio": Tick { on: it.on; text: it.text; name: it.sub; enabled: it.enabled; radio: it.kind == "radio"; toggled => { root.act(it.id); } }
+        if it.kind == "input": Field {
+            value: it.value; label: it.text; placeholder: it.sub; enabled: it.enabled;
+            mono: it.style == "mono"; lines: max(1, it.fraction); autofocus: it.on;
+            edited(t) => { root.edit(it.id, t); }
+            submitted => { root.act(it.id + "#enter"); }
+        }
+        if it.kind == "combo": Choice {
+            label: it.text;
+            model: it.options;
+            current-index: it.value.to-float();
+            enabled: it.enabled;
+            selected(v) => { root.act(it.id + "=" + self.current-index); }
+        }
+        if it.kind == "segmented": HorizontalLayout {
+            spacing: 0px;
+            for o[i] in it.options: Rectangle {
+                min-width: st.preferred-width + 24px;
+                height: 32px;
+                border-radius: 8px;
+                background: it.value.to-float() == i ? Theme.accent-soft : sa.has-hover ? Theme.hover : Theme.control;
+                border-width: 1px;
+                border-color: it.value.to-float() == i ? Theme.accent : Theme.border;
+                accessible-role: button;
+                accessible-label: o;
+                accessible-checked: it.value.to-float() == i;
+                accessible-action-default => { root.act(it.id + "=" + i); }
+                st := Text { text: o; font-family: Theme.strong-font; font-size: Theme.small-size; color: it.value.to-float() == i ? Theme.accent : Theme.text; }
+                sa := TouchArea { mouse-cursor: pointer; clicked => { root.act(it.id + "=" + i); } }
+            }
+        }
+    }
+    property <bool> is-btn: it.kind == "button" || it.kind == "primary" || it.kind == "danger" || it.kind == "small" || it.kind == "ghost" || it.kind == "help";
+    if is-btn: Btn {
+        width: parent.width;
+        text: it.kind == "help" ? "" : it.text;
+        icon: it.kind == "help" ? "\u{e082}" : it.icon;
+        kind: it.kind == "button" ? "secondary" : it.kind == "help" ? "ghost" : it.kind;
+        name: it.kind == "help" ? it.tip : it.sub;
+        enabled: it.enabled;
+        glow: it.on;
+        clicked => { root.act(it.id); }
+        changed hovered => {
+            if it.tip != "" { root.hover(it.tip, root.absolute-position.x, root.absolute-position.y + root.height, self.hovered); }
+        }
+    }
+    min-height: is-btn ? (it.kind == "small" ? 28px : 34px) : lay.min-height;
+    preferred-width: is-btn ? btn-w.preferred-width + (it.kind == "small" ? 20px : 28px) + (it.icon != "" ? 22px : 0px) : lay.preferred-width;
+    // The button's width, measured the way Btn lays out its words.
+    btn-w := Text { visible: false; text: it.kind == "help" ? "" : it.text; font-family: Theme.strong-font; font-size: it.kind == "small" ? 13px : 14px; }
+    tip-area := TouchArea { visible: !is-btn && it.tip != ""; }
+    property <bool> tip-hov: tip-area.has-hover;
+    changed tip-hov => {
+        if it.tip != "" { root.hover(it.tip, self.absolute-position.x, self.absolute-position.y + self.height, tip-hov); }
+    }
+}
+
+component RowFrame inherits Rectangle {
+    in property <string> part;
+    in property <string> tone;
+    in property <length> pad: 16px;
+    in property <length> host-w;
+    in property <length> host-h;
+    property <bool> open-top: part == "mid" || part == "bottom";
+    property <bool> open-bottom: part == "mid" || part == "top";
+    property <bool> flat: Theme.plain || tone == "inset" || tone == "code" || is-banner;
+    property <bool> is-banner: tone == "banner-warning" || tone == "banner-error" || tone == "banner-info" || tone == "banner-success" || tone == "banner-accent" || tone == "banner-muted";
+    property <string> banner-tone: tone == "banner-warning" ? "warning" : tone == "banner-error" ? "error" : tone == "banner-info" ? "info" : tone == "banner-success" ? "success" : tone == "banner-accent" ? "accent" : "muted";
+    // The whole frame, drawn past the row's ends and clipped to the row.
+    x: -pad; width: host-w + 2 * pad;
+    y: open-top ? 0px : -pad;
+    height: host-h + (open-top ? 0px : pad) + (open-bottom ? 0px : pad);
+    clip: true;
+    property <length> over: 48px;
+    if !flat: Frame9 {
+        x: pad; width: parent.width - 2 * pad;
+        y: open-top ? -over : pad;
+        height: parent.height - (open-top ? 0px : pad) - (open-bottom ? 0px : pad) + (open-top ? over : 0px) + (open-bottom ? over : 0px);
+        margin: 16px; edge: 32px; src-edge: 64;
+        source: Theme.card-image(tone);
+    }
+    if flat: Rectangle {
+        x: pad; width: parent.width - 2 * pad;
+        y: open-top ? -over : pad;
+        height: parent.height - (open-top ? 0px : pad) - (open-bottom ? 0px : pad) + (open-top ? over : 0px) + (open-bottom ? over : 0px);
+        border-radius: tone == "inset" || tone == "code" ? 8px : 14px;
+        background: is-banner ? Theme.tone(banner-tone).with-alpha(0.10) : tone == "inset" || tone == "code" ? Theme.control.with-alpha(0.8) : Theme.card;
+        border-width: 1px;
+        border-color: is-banner ? Theme.tone(banner-tone).with-alpha(0.5) : tone == "active" ? Theme.accent : tone == "warning" ? Theme.warning : tone == "error" ? Theme.error : Theme.border;
+    }
+}
+
+export component RowView inherits Rectangle {
+    in property <Row> r;
+    in property <bool> compact;
+    callback act(string);
+    callback edit(string, string);
+    callback hover(string, length, length, bool);
+    property <bool> is-target: Jump.target != "" && r.id == Jump.target;
+    function report() { Jump.found-y = self.absolute-position.y; Jump.target = ""; Jump.seq += 1; }
+    changed is-target => { if is-target { report(); } }
+    init => { if is-target { report(); } }
+    property <bool> in-card: r.card != "";
+    property <bool> card-top: r.card == "top" || r.card == "single";
+    property <bool> card-bottom: r.card == "bottom" || r.card == "single";
+    property <bool> inset-top: r.inset == "top" || r.inset == "single";
+    property <bool> inset-bottom: r.inset == "bottom" || r.inset == "single";
+    property <length> side-pad: (in-card ? 20px : 0px) + (r.inset != "" ? 12px : 0px) + r.indent * 1px;
+    property <length> top-pad: r.gap * 1px + (card-top ? 18px : in-card ? 3px : 3px) + (inset-top ? 10px : 0px);
+    property <length> bottom-pad: (card-bottom ? 18px : in-card ? 3px : 3px) + (inset-bottom ? 10px : 0px);
+
+    // Space above the first row of a card is outside it; inside a card
+    // it's part of the card.
+    if in-card: Rectangle {
+        y: card-top ? r.gap * 1px : 0px; height: parent.height - (card-top ? r.gap * 1px : 0px);
+        RowFrame { part: r.card; tone: r.tone; host-w: parent.width; host-h: parent.height; }
+    }
+    if r.inset != "": Rectangle {
+        x: in-card ? 20px : 0px; width: parent.width - (in-card ? 40px : 0px);
+        y: (inset-top ? r.gap * 1px : 0px) + (card-top ? 12px : 0px);
+        height: parent.height - (inset-top ? r.gap * 1px : 0px) - (card-top ? 12px : 0px) - (card-bottom ? 12px : 0px);
+        RowFrame { part: r.inset; tone: "inset"; pad: 4px; host-w: parent.width; host-h: parent.height; }
+    }
+
+    VerticalLayout {
+        padding-left: side-pad; padding-right: side-pad;
+        padding-top: top-pad; padding-bottom: bottom-pad;
+
+        if r.kind == "space": Rectangle { height: max(0px, r.value.to-float() * 1px); }
+        if r.kind == "divider": Rectangle { height: 1px; background: Theme.border; }
+
+        if r.kind == "title": HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+                Text { text: r.text; font-family: Theme.display-font; font-size: Theme.title-size; color: Theme.text; wrap: word-wrap; accessible-role: text; accessible-label: r.text; }
+                if r.sub != "": Text { text: r.sub; font-size: Theme.body-size; color: Theme.muted; wrap: word-wrap; accessible-role: text; accessible-label: r.sub; }
+            }
+            for it in r.items: ItemView { it: it; act(id) => { root.act(id); } edit(id, v) => { root.edit(id, v); } hover(t, x, y, on) => { root.hover(t, x, y, on); } }
+        }
+
+        if r.kind == "heading": HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: r.value; font-family: Theme.strong-font; font-size: Theme.caption-size;
+                letter-spacing: 0.7px; color: Theme.muted; vertical-alignment: center;
+                accessible-role: text; accessible-label: r.text;
+            }
+            if r.items.length > 0: Rectangle { horizontal-stretch: 1; }
+            for it in r.items: ItemView { it: it; act(id) => { root.act(id); } edit(id, v) => { root.edit(id, v); } hover(t, x, y, on) => { root.hover(t, x, y, on); } }
+        }
+
+        if r.kind == "setting": HorizontalLayout {
+            spacing: 16px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Text { text: r.text; font-family: Theme.strong-font; font-size: Theme.body-size; color: Theme.text; wrap: word-wrap; accessible-role: text; accessible-label: r.text; }
+                if r.sub != "": Text { text: r.sub; font-size: Theme.small-size; color: Theme.muted; wrap: word-wrap; accessible-role: text; accessible-label: r.sub; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                horizontal-stretch: 1;
+                for it in r.items: ItemView { it: it; act(id) => { root.act(id); } edit(id, v) => { root.edit(id, v); } hover(t, x, y, on) => { root.hover(t, x, y, on); } }
+            }
+        }
+
+        if r.kind == "items" || r.kind == "": HorizontalLayout {
+            spacing: 8px;
+            for it in r.items: ItemView { it: it; act(id) => { root.act(id); } edit(id, v) => { root.edit(id, v); } hover(t, x, y, on) => { root.hover(t, x, y, on); } }
+        }
+
+        // Text to read or copy; a long one scrolls inside its own box.
+        if r.kind == "code": Rectangle {
+            border-radius: 8px;
+            background: Theme.control.with-alpha(0.8);
+            border-width: 1px; border-color: Theme.border;
+            height: min(code.preferred-height + 16px, 360px);
+            Flickable {
+                x: 10px; y: 8px; width: parent.width - 20px; height: parent.height - 16px;
+                viewport-height: code.preferred-height;
+                code := TextInput {
+                    width: parent.width;
+                    text: r.text; read-only: true; wrap: word-wrap; single-line: false;
+                    font-family: Theme.mono-font; font-size: Theme.small-size; color: Theme.text;
+                    selection-background-color: Theme.accent.with-alpha(0.35);
+                    accessible-label: r.sub;
+                }
+            }
+        }
+
+        if r.kind == "lane": Lane { name: r.text; detail: r.sub; state: r.id; right: r.value; fraction: r.fraction; }
+
+        if r.kind == "steps": HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            for it[i] in r.items: HorizontalLayout {
+                spacing: 6px;
+                if i > 0: Rectangle { width: 18px; height: 1px; y: 12px; background: Theme.border; }
+                Rectangle {
+                    width: 22px; height: 22px; border-radius: 11px;
+                    background: it.tone == "done" ? Theme.accent-soft : transparent;
+                    border-width: 2px;
+                    border-color: it.tone == "done" || it.tone == "current" ? Theme.accent : it.tone == "failed" ? Theme.error : it.tone == "stopped" ? Theme.warning : Theme.border;
+                    if it.tone == "done": Text { text: "\u{e06c}"; font-family: Theme.icon-font; font-size: 12px; color: Theme.accent; }
+                    if it.tone == "failed": Text { text: "\u{e1b2}"; font-family: Theme.icon-font; font-size: 12px; color: Theme.error; }
+                    if it.tone == "stopped": Rectangle { width: 7px; height: 7px; border-radius: 1px; background: Theme.warning; }
+                    if it.tone == "skipped": Rectangle { width: 8px; height: 1.5px; background: Theme.muted; }
+                }
+                Text {
+                    text: it.text; vertical-alignment: center; font-size: Theme.small-size;
+                    color: it.tone == "current" ? Theme.accent : it.tone == "failed" ? Theme.error : it.tone == "stopped" ? Theme.warning : it.tone == "todo" || it.tone == "skipped" ? Theme.muted : Theme.success;
+                    font-family: it.tone == "current" ? Theme.strong-font : Theme.body-font;
+                    accessible-role: text; accessible-label: it.text + (it.tone == "done" ? ", done" : it.tone == "current" ? ", now" : "");
+                }
+            }
+        }
+
+        if r.kind == "fold": Rectangle {
+            min-height: 30px;
+            accessible-role: button;
+            accessible-label: r.text + (r.on ? ", open" : ", folded");
+            accessible-action-default => { root.act(r.id); }
+            HorizontalLayout {
+                spacing: 10px;
+                Text { text: "\u{e06f}"; transform-rotation: r.on ? 90deg : 0deg; font-family: Theme.icon-font; font-size: 14px; color: Theme.muted; vertical-alignment: center; }
+                Text { text: r.value; font-family: Theme.strong-font; font-size: Theme.caption-size; letter-spacing: 0.7px; color: Theme.muted; vertical-alignment: center; }
+                Text { text: r.on ? "" : r.sub; font-size: Theme.small-size; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                for it in r.items: ItemView { it: it; act(id) => { root.act(id); } edit(id, v) => { root.edit(id, v); } hover(t, x, y, on) => { root.hover(t, x, y, on); } }
+            }
+            TouchArea { mouse-cursor: pointer; clicked => { root.act(r.id); } }
+        }
+
+        if r.kind == "tiles": HorizontalLayout {
+            spacing: 10px;
+            for it in r.items: Rectangle {
+                horizontal-stretch: 1;
+                min-height: tl.preferred-height + 20px;
+                min-width: 0px;
+                property <bool> real: it.kind == "tile";
+                if real && !Theme.plain: Frame9 { width: 100%; height: 100%; margin: 16px; edge: 32px; src-edge: 64; source: Theme.card-image("normal"); }
+                if real && Theme.plain: Rectangle { border-radius: 12px; background: Theme.card; border-width: 1px; border-color: Theme.border; }
+                accessible-role: text;
+                accessible-label: it.text + ", " + it.sub;
+                tl := VerticalLayout {
+                    visible: real;
+                    padding: 12px; padding-left: 14px; spacing: 2px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Orb { tone: it.tone; y: 4px; }
+                        Text { text: it.text; font-family: Theme.strong-font; font-size: Theme.body-size; color: Theme.text; overflow: elide; horizontal-stretch: 1; }
+                    }
+                    Text { text: it.sub; font-size: Theme.small-size; color: Theme.muted; overflow: elide; }
+                }
+                tt := TouchArea { }
+                property <bool> h: tt.has-hover;
+                changed h => { if it.tip != "" { root.hover(it.tip, self.absolute-position.x, self.absolute-position.y + self.height, tt.has-hover); } }
+            }
+        }
+
+        if r.kind == "nav": Rectangle {
+            height: 40px;
+            border-radius: 10px;
+            background: r.on ? Theme.accent-soft : na.has-hover ? Theme.hover : transparent;
+            accessible-role: button;
+            accessible-label: r.text;
+            accessible-item-selected: r.on;
+            accessible-action-default => { root.act(r.id); }
+            HorizontalLayout {
+                padding-left: 12px; padding-right: 10px; spacing: 12px;
+                Text { text: r.value; font-family: Theme.icon-font; font-size: 17px; color: r.on ? Theme.accent : Theme.muted; vertical-alignment: center; }
+                Text { text: r.text; font-family: r.on ? Theme.strong-font : Theme.body-font; font-size: 15px; color: r.on ? Theme.accent : Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                for it in r.items: ItemView { it: it; act(id) => { root.act(id); } edit(id, v) => { root.edit(id, v); } hover(t, x, y, on) => { root.hover(t, x, y, on); } }
+            }
+            na := TouchArea { mouse-cursor: pointer; clicked => { root.act(r.id); } }
+        }
+
+        if r.kind == "slot": Rectangle {
+            min-height: 44px;
+            border-radius: 10px;
+            background: r.on ? Theme.accent-soft.with-alpha(0.8) : sl.has-hover ? Theme.hover : transparent;
+            accessible-role: button;
+            accessible-label: r.text + ": " + r.sub;
+            accessible-item-selected: r.on;
+            accessible-action-default => { root.act(r.id); }
+            HorizontalLayout {
+                padding-left: 14px; padding-right: 8px; padding-top: 6px; padding-bottom: 6px; spacing: 10px;
+                Orb { tone: r.value; y: (parent.height - 12px) / 2; }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Text { text: r.text; font-family: Theme.strong-font; font-size: Theme.small-size; color: Theme.text; overflow: elide; }
+                    Text { text: r.sub; font-size: Theme.caption-size; color: r.on ? Theme.accent : Theme.muted; overflow: elide; }
+                }
+                for it in r.items: ItemView { it: it; act(id) => { root.act(id); } edit(id, v) => { root.edit(id, v); } hover(t, x, y, on) => { root.hover(t, x, y, on); } }
+            }
+            sl := TouchArea { mouse-cursor: pointer; clicked => { root.act(r.id); } }
+        }
+    }
+}
+
+// A column of rows. `rows` comes from Rust; `act` and `edit` go back.
+export component DocView inherits VerticalLayout {
+    in property <[Row]> rows;
+    callback act(string);
+    callback edit(string, string);
+    callback hover(string, length, length, bool);
+    alignment: start;
+    spacing: 0px;
+    for row in rows: RowView {
+        r: row;
+        act(id) => { root.act(id); }
+        edit(id, v) => { root.edit(id, v); }
+        hover(t, x, y, on) => { root.hover(t, x, y, on); }
+    }
+}

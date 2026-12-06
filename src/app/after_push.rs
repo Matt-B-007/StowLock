@@ -28,7 +28,7 @@ impl App {
     }
 
     /// The GitHub build card (and the failed-release card) after a push.
-    pub(super) fn after_push_cards(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn after_push_cards(&mut self, d: &mut Doc) {
         // The tag is on GitHub but the release failed.
         if let Some(out) = self.session.outcome.clone() {
             if let (Some(why), Some(tag)) = (out.release_failed.clone(), out.tag.clone()) {
@@ -37,49 +37,40 @@ impl App {
                     self.session.slug.clone(),
                     self.session.channel == Channel::Beta,
                 );
-                ui::banner(ui, WARNING(), |ui| {
-                    ui.label(ui::semibold(
-                        format!("The tag {tag} is on GitHub, but the release wasn't created"),
-                        ui::BODY,
-                    ));
-                    ui.add(
-                        egui::Label::new(
-                            ui::muted(why.lines().next().unwrap_or("")).size(ui::SMALL),
-                        )
-                        .wrap(),
+                let idle = self.busy.is_none();
+                let confirming = self.confirm_remove_tag;
+                let (mut finish, mut remove, mut keep, mut ask) = (false, false, false, false);
+                d.banner(doc::WARNING, |d| {
+                    d.text(
+                        t(format!(
+                            "The tag {tag} is on GitHub, but the release wasn't created"
+                        ))
+                        .strong(),
                     );
-                    ui.horizontal_wrapped(|ui| {
-                        if ui::primary(ui, "Finish the release", self.busy.is_none()).clicked() {
-                            self.fix_release(true, owner.clone(), slug.clone(), tag.clone(), beta);
-                        }
-                        if self.confirm_remove_tag {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        ui::semibold(format!("Remove {tag} from GitHub"), ui::BODY)
-                                            .color(ui::CARD()),
-                                    )
-                                    .fill(ERROR()),
-                                )
-                                .clicked()
-                            {
-                                self.fix_release(
-                                    false,
-                                    owner.clone(),
-                                    slug.clone(),
-                                    tag.clone(),
-                                    beta,
-                                );
-                            }
-                            if ui::button(ui, "", "Keep it").clicked() {
-                                self.confirm_remove_tag = false;
-                            }
-                        } else if ui::button(ui, ui::icon::TRASH, "Remove the tag…").clicked() {
-                            self.confirm_remove_tag = true;
+                    d.text(muted(why.lines().next().unwrap_or("")).small());
+                    d.row(|r| {
+                        finish = r.primary("Finish the release", idle);
+                        if confirming {
+                            remove = r.add(B::danger(&format!("Remove {tag} from GitHub")));
+                            keep = r.button("Keep it");
+                        } else {
+                            ask = r.button_icon(ui::icon::TRASH, "Remove the tag…");
                         }
                     });
                 });
-                ui.add_space(8.0);
+                if finish {
+                    self.fix_release(true, owner.clone(), slug.clone(), tag.clone(), beta);
+                }
+                if remove {
+                    self.fix_release(false, owner, slug, tag, beta);
+                }
+                if keep {
+                    self.confirm_remove_tag = false;
+                }
+                if ask {
+                    self.confirm_remove_tag = true;
+                }
+                d.space(8.0);
             }
         }
         let Some(w) = self.build.clone() else { return };
@@ -87,17 +78,17 @@ impl App {
             return;
         }
         use crate::github::Build;
+        let by_workflow = self
+            .session
+            .outcome
+            .as_ref()
+            .is_some_and(|o| o.release_by_workflow);
         match &w.status {
             None | Some(Build::Running { .. }) => {
-                let by_workflow = self
-                    .session
-                    .outcome
-                    .as_ref()
-                    .is_some_and(|o| o.release_by_workflow);
                 let title = match (&w.tag, by_workflow) {
                     (Some(t), true) => format!("GitHub is building and publishing {t}"),
                     (Some(t), false) => format!("GitHub is building {t}"),
-                    (None, _) => "GITHUB IS BUILDING THIS PUSH".to_string(),
+                    (None, _) => "GitHub is building this push".to_string(),
                 };
                 let url = match &w.status {
                     Some(Build::Running { url }) => Some(url.clone()),
@@ -105,68 +96,56 @@ impl App {
                 };
                 let progress = w.progress.clone().unwrap_or_default();
                 let now = now_secs();
-                ui::card_active(ui, true, |ui| {
-                    ui::section_title(ui, &title);
-                    ui.horizontal(|ui| {
-                        let left = progress.secs_left(now);
-                        let overdue = progress.overdue(now);
-                        let (big, small) = match left {
-                            Some(0) => ("soon".to_string(), "any moment".to_string()),
-                            Some(s) if overdue => (clock(s), "left, maybe".to_string()),
-                            Some(s) => (clock(s), "left, about".to_string()),
-                            None => (
-                                format!("{}%", (progress.fraction(now) * 100.0) as u32),
-                                "of the steps".to_string(),
-                            ),
-                        };
-                        ui::ring(ui, 120.0, progress.fraction(now), &big, &small);
-                        ui.add_space(12.0);
-                        ui.vertical(|ui| {
-                            match (left, progress.started) {
-                                (Some(s), _) if s > 0 => {
-                                    let at = chrono::Local::now()
-                                        + chrono::Duration::seconds(s as i64);
-                                    ui.label(ui::semibold(
-                                        format!("Ready around {}", crate::clock::hm(&at)),
-                                        ui::HEADING,
-                                    ));
-                                }
-                                _ => {
-                                    ui.label(ui::semibold("Building on GitHub", ui::HEADING));
-                                }
-                            }
-                            let started = progress
-                                .started
-                                .map(|t| format!("Started {} min ago. ", ((now - t).max(0)) / 60))
-                                .unwrap_or_default();
-                            let steps = progress
-                                .step_fraction()
-                                .map(|f| format!(" ({}% of the steps are done)", (f * 100.0) as u32))
-                                .unwrap_or_default();
-                            let basis = match progress.typical_secs {
-                                Some(t) if overdue => format!("This build is taking longer than this project's usual {} min, so the time left now goes by the steps GitHub has finished{steps}. Some steps take longer than others, so it's a rough guess.", (t + 30) / 60),
-                                Some(t) => format!("This project's recent builds took about {} min, so this is a good guess, not a promise: GitHub sometimes queues a build first.", (t + 30) / 60),
-                                None => "There's no earlier build to go by yet, so this shows the steps instead of a time.".to_string(),
-                            };
-                            ui.add(
-                                egui::Label::new(ui::muted(format!("{started}{basis}")).size(ui::SMALL))
-                                    .wrap(),
-                            );
-                            ui.label(
-                                ui::muted("You'll get a desktop notification when it's done.")
-                                    .size(ui::SMALL),
-                            );
-                            if let Some(u) = &url {
-                                if ui.link("Watch the build").clicked() {
-                                    let _ = proc::xdg_open(u);
-                                }
-                            }
-                        });
+                let mut watch = false;
+                d.card_active(true, |d| {
+                    d.heading(&title);
+                    let left = progress.secs_left(now);
+                    let overdue = progress.overdue(now);
+                    let (big, small) = match left {
+                        Some(0) => ("soon".to_string(), "any moment".to_string()),
+                        Some(s) if overdue => (clock(s), "left, maybe".to_string()),
+                        Some(s) => (clock(s), "left, about".to_string()),
+                        None => (
+                            format!("{}%", (progress.fraction(now) * 100.0) as u32),
+                            "of the steps".to_string(),
+                        ),
+                    };
+                    let head = match (left, progress.started) {
+                        (Some(s), _) if s > 0 => {
+                            let at = chrono::Local::now() + chrono::Duration::seconds(s as i64);
+                            format!("Ready around {}", crate::clock::hm(&at))
+                        }
+                        _ => "Building on GitHub".to_string(),
+                    };
+                    d.row(|r| {
+                        r.ring(progress.fraction(now), &big, &small, doc::INFO);
+                        r.text(t(head).heading());
+                    });
+                    let started = progress
+                        .started
+                        .map(|t| format!("Started {} min ago. ", ((now - t).max(0)) / 60))
+                        .unwrap_or_default();
+                    let steps = progress
+                        .step_fraction()
+                        .map(|f| format!(" ({}% of the steps are done)", (f * 100.0) as u32))
+                        .unwrap_or_default();
+                    let basis = match progress.typical_secs {
+                        Some(t) if overdue => format!("This build is taking longer than this project's usual {} min, so the time left now goes by the steps GitHub has finished{steps}. Some steps take longer than others, so it's a rough guess.", (t + 30) / 60),
+                        Some(t) => format!("This project's recent builds took about {} min, so this is a good guess, not a promise: GitHub sometimes queues a build first.", (t + 30) / 60),
+                        None => "There's no earlier build to go by yet, so this shows the steps instead of a time.".to_string(),
+                    };
+                    d.text(muted(format!("{started}{basis}")).small());
+                    d.row(|r| {
+                        r.text(muted("You'll get a desktop notification when it's done.").small());
+                        if url.is_some() {
+                            watch = r.link("Watch the build");
+                        }
+                        r.fill();
                     });
                     if progress.jobs.is_empty() {
-                        ui.horizontal_wrapped(|ui| {
-                            ui::spinner(ui);
-                            ui.label(ui::muted("Waiting for GitHub to start…"));
+                        d.row(|r| {
+                            r.spinner();
+                            r.muted("Waiting for GitHub to start…");
                         });
                     }
                     for j in &progress.jobs {
@@ -178,134 +157,157 @@ impl App {
                             _ => ui::Lane::Waiting,
                         };
                         let detail = if lane == ui::Lane::Running && j.steps > 0 {
-                            format!(
-                                "Step {} of {} · {}",
-                                (j.done + 1).min(j.steps),
-                                j.steps,
-                                j.current
-                            )
+                            format!("Step {} of {} · {}", (j.done + 1).min(j.steps), j.steps, j.current)
                         } else if j.steps > 0 {
                             format!("{} steps", j.steps)
                         } else {
                             String::new()
                         };
-                        ui::job_lane(ui, &j.name, &detail, lane, "");
+                        let frac = if j.steps > 0 { j.done as f32 / j.steps as f32 } else { 0.0 };
+                        d.lane(&j.name, &detail, lane.state(), "", frac);
+                        d.space(4.0);
                     }
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_secs(1));
                 });
+                if watch {
+                    if let Some(u) = &url {
+                        let _ = proc::xdg_open(u);
+                    }
+                }
+                self.repaint_after(std::time::Duration::from_secs(1));
             }
             Some(Build::None) => {}
             Some(Build::Passed { url }) => {
                 let url = url.clone();
-                ui::banner(ui, ui::SUCCESS(), |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(ui::icon::CIRCLE_CHECK).color(ui::SUCCESS()));
-                        let by_workflow = self
-                            .session
-                            .outcome
-                            .as_ref()
-                            .is_some_and(|o| o.release_by_workflow);
-                        ui.label(match (&w.tag, by_workflow) {
+                let mut view = false;
+                d.banner(doc::SUCCESS, |d| {
+                    d.row(|r| {
+                        r.icon(ui::icon::CIRCLE_CHECK, doc::SUCCESS);
+                        r.text(match (&w.tag, by_workflow) {
                             (Some(t), true) => format!("Built and published {t} on GitHub"),
                             (Some(_), false) => "Built on GitHub: the release is ready".to_string(),
                             (None, _) => "Built on GitHub".to_string(),
                         });
-                        if ui.link("View the build").clicked() {
-                            let _ = proc::xdg_open(&url);
-                        }
+                        view = r.link("View the build");
+                        r.fill();
                     });
                 });
+                if view {
+                    let _ = proc::xdg_open(&url);
+                }
             }
             Some(Build::Failed { url, step, log }) => {
                 let (url, step, log) = (url.clone(), step.clone(), log.clone());
-                ui::banner(ui, ERROR(), |ui| {
-                    ui.label(
-                        ui::semibold(format!("GitHub's build failed at {step}"), ui::BODY)
-                            .color(ERROR()),
-                    );
-                    let transient = crate::github::looks_transient(&log);
-                    if transient {
-                        ui.add(egui::Label::new(RichText::new("This looks like a passing problem on GitHub's side (a download or network error), not your project. Re-run it first.").color(WARNING())).wrap());
+                let idle = self.busy.is_none();
+                let rc = self.redact_ctx();
+                let confirming = self.confirm_remove_tag;
+                let lines_open = !self.folds.contains("gh-log-hidden");
+                let (
+                    mut copy_ai,
+                    mut rerun,
+                    mut open_log,
+                    mut again,
+                    mut delete,
+                    mut cancel,
+                    mut ask,
+                    mut keep,
+                    mut toggle,
+                ) = (
+                    false, false, false, false, false, false, false, false, false,
+                );
+                d.banner(doc::ERROR, |d| {
+                    d.text(t(format!("GitHub's build failed at {step}")).strong().tone(doc::ERROR));
+                    if crate::github::looks_transient(&log) {
+                        d.text(t("This looks like a passing problem on GitHub's side (a download or network error), not your project. Re-run it first.").tone(doc::WARNING));
                     } else if w.local_passed {
-                        ui.add(egui::Label::new(ui::muted("It passed here but failed on GitHub: GitHub runs on a different machine, often with newer tools.").size(ui::SMALL)).wrap());
+                        d.text(muted("It passed here but failed on GitHub: GitHub runs on a different machine, often with newer tools.").small());
                     }
                     // What GitHub said, without opening the log.
                     let key = crate::logbook::key_lines(&log, 12);
                     if !key.is_empty() {
-                        egui::CollapsingHeader::new("What GitHub's log says")
-                            .id_salt("gh_fail_lines")
-                            .default_open(true)
-                            .show(ui, |ui| {
-                                for l in &key {
-                                    ui.add(
-                                        egui::Label::new(
-                                            ui::mono(report::redact(l, &self.redact_ctx()))
-                                                .size(ui::SMALL),
-                                        )
-                                        .wrap(),
-                                    );
-                                }
-                            });
+                        toggle = d.fold("What GitHub's log says", "", lines_open);
+                        if lines_open {
+                            let text: Vec<String> = key.iter().map(|l| report::redact(l, &rc)).collect();
+                            d.code(&text.join("\n"), "What GitHub's log says");
+                        }
                     }
                     // The fix first: Copy for AI, then Re-run and the log.
-                    ui.horizontal_wrapped(|ui| {
-                        if ui::primary(ui, &ui::with_icon(ui::icon::COPY, "Copy fix prompt for AI"), true).clicked() {
-                            let lines: Vec<String> = log.lines().map(|l| l.to_string()).collect();
-                            let prompt = format!(
-                                "My project built and passed its tests on my computer, but GitHub's build failed at: {step}\n\n{}",
-                                report::project_fix_prompt("GitHub Actions build failed", &lines)
-                            );
-                            ui.ctx().copy_text(report::redact(&prompt, &self.redact_ctx()));
-                            self.toast("Copied. Paste it into your AI chat, then load the fixed zip.");
-                        }
-                        if ui::button_enabled(ui, self.busy.is_none(), ui::icon::REFRESH, "Re-run on GitHub")
-                            .on_hover_text("Re-runs only the failed jobs, then StowLock watches again")
-                            .clicked()
-                        {
-                            self.rerun_build(url.clone());
-                        }
-                        if ui::button(ui, ui::icon::EXTERNAL, "Open the build log").clicked() {
-                            let _ = proc::xdg_open(&url);
-                        }
-                        if ui.link("Check again").on_hover_text("If you re-ran it on GitHub yourself").clicked() {
-                            self.rewatch_build();
-                        }
+                    d.row(|r| {
+                        copy_ai = r.add(B::primary("Copy fix prompt for AI").icon(ui::icon::COPY));
+                        rerun = r.add(
+                            B::button("Re-run on GitHub")
+                                .icon(ui::icon::REFRESH)
+                                .enabled(idle)
+                                .tip("Re-runs only the failed jobs, then StowLock watches again"),
+                        );
+                        open_log = r.button_icon(ui::icon::EXTERNAL, "Open the build log");
+                        again = r.add(B::link("Check again").tip("If you re-ran it on GitHub yourself"));
                     });
                     // Taking the release down: set apart, below a line, with
                     // what it's for.
-                    ui.add_space(6.0);
-                    ui.separator();
-                    ui.horizontal_wrapped(|ui| {
+                    d.space(6.0);
+                    d.divider();
+                    if let Some(tag) = w.tag.clone() {
+                        d.text(muted(format!(
+                            "Shouldn't {tag} stay up? Take the release down, fix it and reuse the same version."
+                        )));
+                    }
+                    d.row(|r| {
                         if let Some(tag) = w.tag.clone() {
-                            ui.add(
-                                egui::Label::new(ui::muted(format!(
-                                    "Shouldn't {tag} stay up? Take the release down, fix it and reuse the same version."
-                                )))
-                                .wrap(),
-                            );
-                            if self.confirm_remove_tag {
-                                if ui.add(egui::Button::new(ui::semibold(format!("Delete {tag} from GitHub"), ui::BODY).color(ui::CARD())).fill(ERROR())).clicked() {
-                                    self.fix_release(false, w.owner.clone(), w.slug.clone(), tag.clone(), false);
-                                }
-                                if ui::small_btn(ui, "Cancel").clicked() {
-                                    self.confirm_remove_tag = false;
-                                }
-                            } else if ui::danger_small(ui, "Delete release and tag…").clicked() {
-                                self.confirm_remove_tag = true;
+                            if confirming {
+                                delete = r.add(B::danger(&format!("Delete {tag} from GitHub")));
+                                cancel = r.small("Cancel");
+                            } else {
+                                ask = r.add(B::danger("Delete release and tag…"));
                             }
                         }
-                        if ui::small_btn(ui, "Keep it").on_hover_text("Leave the release up and close this").clicked() {
-                            self.confirm_remove_tag = false;
-                            if let Some(b) = self.build.as_mut() {
-                                b.dismissed = true;
-                            }
-                        }
+                        keep = r.add(B::small("Keep it").tip("Leave the release up and close this"));
                     });
                 });
+                if toggle {
+                    if lines_open {
+                        self.folds.insert("gh-log-hidden");
+                    } else {
+                        self.folds.remove("gh-log-hidden");
+                    }
+                }
+                if copy_ai {
+                    let lines: Vec<String> = log.lines().map(|l| l.to_string()).collect();
+                    let prompt = format!(
+                        "My project built and passed its tests on my computer, but GitHub's build failed at: {step}\n\n{}",
+                        report::project_fix_prompt("GitHub Actions build failed", &lines)
+                    );
+                    self.copy(&report::redact(&prompt, &rc));
+                    self.toast("Copied. Paste it into your AI chat, then load the fixed zip.");
+                }
+                if rerun {
+                    self.rerun_build(url.clone());
+                }
+                if open_log {
+                    let _ = proc::xdg_open(&url);
+                }
+                if again {
+                    self.rewatch_build();
+                }
+                if delete {
+                    if let Some(tag) = w.tag.clone() {
+                        self.fix_release(false, w.owner.clone(), w.slug.clone(), tag, false);
+                    }
+                }
+                if cancel {
+                    self.confirm_remove_tag = false;
+                }
+                if ask {
+                    self.confirm_remove_tag = true;
+                }
+                if keep {
+                    self.confirm_remove_tag = false;
+                    if let Some(b) = self.build.as_mut() {
+                        b.dismissed = true;
+                    }
+                }
             }
         }
-        ui.add_space(8.0);
+        d.space(8.0);
     }
 
     pub(super) fn start_rollback(&mut self) {
@@ -328,10 +330,10 @@ impl App {
         };
         let (etx, erx) = channel::<SignInEvent>();
         let cancel = self.signin.cancel.clone();
-        let ctx = self.egui_ctx.clone();
+        let ctx = self.waker.clone();
         let tx = self.tx.clone();
         let ctx2 = ctx.clone();
-        std::thread::spawn(move || auth::sign_in(etx, cancel, move || ctx.request_repaint()));
+        std::thread::spawn(move || auth::sign_in(etx, cancel, move || ctx.wake()));
         std::thread::spawn(move || {
             while let Ok(ev) = erx.recv() {
                 Self::send(&tx, &ctx2, Msg::SignIn(ev));

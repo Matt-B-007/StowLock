@@ -1,180 +1,129 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The App's sidebar code (part of the StowLock window).
+//! The sidebar, and the History screen.
 use super::*;
 
 impl App {
     // ------------------------------------------------------------ sidebar
 
-    pub(super) fn sidebar(&mut self, root: &mut egui::Ui) {
-        let ctx = &root.ctx().clone();
-        let compact = ctx.content_rect().width() < 820.0;
-        let logo = self
-            .logo
-            .get_or_insert_with(|| {
-                ctx.load_texture(
-                    "stowlock-logo",
-                    egui::ColorImage::from_rgba_unmultiplied([64, 64], &crate::icon::rgba(64)),
-                    egui::TextureOptions::LINEAR,
-                )
-            })
-            .clone();
-        egui::Panel::left("nav")
-            .resizable(false)
-            .exact_size(if compact { 68.0 } else { 236.0 })
-            .frame(
-                egui::Frame::new()
-                    .fill(ui::SIDE())
-                    .inner_margin(egui::Margin::symmetric(12, 18))
-                    .stroke(egui::Stroke::new(1.0_f32, BORDER())),
-            )
-            .show(root, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add_space(6.0);
-                    // No tile now, so a little smaller to sit evenly beside the name.
-                    ui.add(egui::Image::new(&logo).fit_to_exact_size(egui::vec2(26.0, 26.0)));
-                    if !compact {
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            ui.label(ui::semibold("StowLock", ui::HEADING));
-                            ui.label(ui::muted(format!("v{APP_VERSION}")).size(ui::SMALL));
-                        });
-                    }
-                });
-                ui.add_space(18.0);
-                let today = self.history.today().len();
-                let (broken, attn) = self.health.counts();
-                // Only attempts you haven't looked at yet; opening Projects clears it.
-                let unseen = self.unseen_attempts();
-                let update = matches!(self.update, UpdateState::Available(_));
-                let items: [(Tab, &str, &str, Option<String>); 4] = [
-                    (Tab::Stage, ui::icon::UPLOAD, "Stage", None),
-                    (
-                        Tab::Projects,
-                        ui::icon::LAYERS,
-                        "Projects",
-                        // The build's time is in the project's row above.
-                        (unseen > 0).then(|| format!("{unseen} new")),
-                    ),
-                    (
-                        Tab::History,
-                        ui::icon::HISTORY,
-                        "History",
-                        (today > 0).then(|| format!("{today} today")),
-                    ),
-                    (
-                        Tab::Health,
-                        ui::icon::ACTIVITY,
-                        "Health",
-                        (broken + attn > 0).then(|| format!("{}", broken + attn)),
-                    ),
-                ];
-                ui.spacing_mut().item_spacing.y = 4.0;
-                // In the narrow sidebar the list is hidden: Stage shows how many.
-                let active = self.slot_count();
-                for (tab, icon, label, badge) in items {
-                    let badge = if tab == Tab::Stage && compact && active > 0 {
-                        Some(active.to_string())
-                    } else {
-                        badge
-                    };
-                    let on = self.tab == tab;
-                    if ui::nav_item(ui, icon, label, on, badge.as_deref(), compact).clicked() {
-                        if tab == Tab::Projects {
-                            self.refresh_attempts();
-                        }
-                        self.tab = tab;
-                        self.scroll_top = true;
-                    }
-                    if tab == Tab::Stage {
-                        self.active_list(ui, compact);
-                    }
+    /// The screens, with the list of projects under Stage.
+    pub(super) fn sidebar(&mut self, d: &mut Doc) {
+        let today = self.history.today().len();
+        let (broken, attn) = self.health.counts();
+        // Only attempts you haven't looked at yet; opening Projects clears it.
+        let unseen = self.unseen_attempts();
+        let items: [(Tab, &str, &str, Option<String>); 4] = [
+            (Tab::Stage, ui::icon::UPLOAD, "Stage", None),
+            (
+                Tab::Projects,
+                ui::icon::LAYERS,
+                "Projects",
+                (unseen > 0).then(|| format!("{unseen} new")),
+            ),
+            (
+                Tab::History,
+                ui::icon::HISTORY,
+                "History",
+                (today > 0).then(|| format!("{today} today")),
+            ),
+            (
+                Tab::Health,
+                ui::icon::ACTIVITY,
+                "Health",
+                (broken + attn > 0).then(|| format!("{}", broken + attn)),
+            ),
+        ];
+        for (tab, icon, label, badge) in items {
+            let on = self.tab == tab;
+            let clicked = d.nav(icon, label, on, |r| {
+                if let Some(b) = &badge {
+                    r.badge(
+                        b,
+                        if tab == Tab::Health {
+                            doc::WARNING
+                        } else {
+                            doc::ACCENT
+                        },
+                    );
                 }
-                // Bottom: your account, Settings, and Find anything.
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    let signed_in = self.env.login.clone();
-                    let dot = if signed_in.is_some() {
-                        ui::SUCCESS()
-                    } else {
-                        WARNING()
-                    };
-                    let who = signed_in
-                        .clone()
-                        .map(|l| format!("{l} · signed in"))
-                        .unwrap_or_else(|| "Not signed in".into());
-                    let resp = ui
-                        .horizontal(|ui| {
-                            ui.add_space(10.0);
-                            let (r, _) = ui
-                                .allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                            ui.painter().circle_filled(r.center(), 4.0, dot);
-                            if !compact {
-                                ui.add(
-                                    egui::Label::new(ui::muted(&who).size(ui::SMALL)).truncate(),
-                                );
-                            }
-                        })
-                        .response
-                        .interact(egui::Sense::click())
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(format!("{who}: account and updates"));
-                    if resp.clicked() {
-                        self.tab = Tab::Settings;
-                    }
-                    ui.add_space(8.0);
-                    if ui::nav_item(
-                        ui,
-                        ui::icon::SLIDERS,
-                        "Settings",
-                        self.tab == Tab::Settings || self.tab == Tab::Report,
-                        update.then_some("Update"),
-                        compact,
-                    )
-                    .on_hover_text("Settings, help and bug reports · Ctrl+,")
-                    .clicked()
-                    {
-                        self.tab = Tab::Settings;
-                        self.scroll_top = true;
-                    }
-                    let find = if compact {
-                        ui::nav_item(ui, ui::icon::SEARCH, "Find anything", false, None, true)
-                    } else {
-                        ui::nav_item(
-                            ui,
-                            ui::icon::SEARCH,
-                            "Find anything",
-                            false,
-                            Some("Ctrl K"),
-                            false,
-                        )
-                    };
-                    if find
-                        .on_hover_text("Find any command by typing · Ctrl+K")
-                        .clicked()
-                    {
-                        self.palette = Some(help::Palette::default());
-                    }
-                });
             });
+            if clicked {
+                if tab == Tab::Projects {
+                    self.refresh_attempts();
+                }
+                self.tab = tab;
+                self.scroll_top = true;
+            }
+            d.space(4.0);
+            if tab == Tab::Stage {
+                self.active_list(d);
+            }
+        }
+    }
+
+    /// The bottom of the sidebar: Find anything, Settings and your account.
+    pub(super) fn sidebar_bottom(&mut self, d: &mut Doc) {
+        let update = matches!(self.update, UpdateState::Available(_));
+        if d.nav(ui::icon::SEARCH, "Find anything", false, |r| {
+            r.badge("Ctrl K", doc::ACCENT)
+        }) {
+            self.palette = Some(help::Palette::default());
+        }
+        d.space(4.0);
+        let on = self.tab == Tab::Settings || self.tab == Tab::Report;
+        if d.nav(ui::icon::SLIDERS, "Settings", on, |r| {
+            if update {
+                r.badge("Update", doc::ACCENT);
+            }
+        }) {
+            self.tab = Tab::Settings;
+            self.scroll_top = true;
+        }
+        d.space(10.0);
+        let signed_in = self.env.login.clone();
+        let who = signed_in
+            .clone()
+            .map(|l| format!("{l} · signed in"))
+            .unwrap_or_else(|| "Not signed in".into());
+        let mut open = false;
+        d.row(|r| {
+            r.orb(if signed_in.is_some() {
+                "ok"
+            } else {
+                doc::WARNING
+            });
+            open = r.add(
+                B::link(&who)
+                    .name(format!("{who}: account and updates"))
+                    .tip(format!("{who}: account and updates")),
+            );
+        });
+        if open {
+            self.tab = Tab::Settings;
+            self.scroll_top = true;
+        }
     }
 
     // ------------------------------------------------------------ history
 
-    pub(super) fn history_screen(&mut self, ui: &mut egui::Ui) {
-        ui::title(ui, "History", "Every push and archive, newest first.");
-        ui.add_space(8.0);
+    pub(super) fn history_screen(&mut self, d: &mut Doc) {
+        d.title("History", "Every push and archive, newest first.");
+        d.space(8.0);
         let mut pushes = self.history.pushes.clone();
         pushes.reverse();
         if pushes.is_empty() {
-            ui::card(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(16.0);
-                    ui.label(RichText::new(ui::icon::HISTORY).size(30.0).color(MUTED()));
-                    ui.label(ui::semibold("Nothing pushed yet", ui::HEADING));
-                    ui.label(ui::muted(
-                        "Pushes and archives show up here, so you can see what went where.",
-                    ));
-                    ui.add_space(16.0);
+            d.card(|d| {
+                d.space(12.0);
+                d.row(|r| {
+                    r.fill();
+                    r.icon(ui::icon::HISTORY, doc::MUTED);
+                    r.fill();
                 });
+                d.text(t("Nothing pushed yet").heading().center());
+                d.text(
+                    muted("Pushes and archives show up here, so you can see what went where.")
+                        .center(),
+                );
+                d.space(12.0);
             });
             return;
         }
@@ -188,22 +137,22 @@ impl App {
         }
         let mut last_date = String::new();
         let mut toggle = false;
-        ui::card(ui, |ui| {
+        d.card(|d| {
             if pushes.is_empty() {
-                ui.label(ui::muted("Nothing pushed in the last 90 days."));
+                d.text(muted("Nothing pushed in the last 90 days."));
             }
-            for r in pushes.iter().take(500) {
+            for (i, r) in pushes.iter().take(500).enumerate() {
                 if r.date() != last_date {
                     last_date = r.date().to_string();
-                    if ui.cursor().top() > ui.min_rect().top() + 30.0 {
-                        ui.add_space(6.0);
+                    if i > 0 {
+                        d.space(6.0);
                     }
-                    ui::section_title(ui, &crate::clock::day(&last_date));
+                    d.heading(&crate::clock::day(&last_date));
                 }
-                self.today_row(ui, r);
+                self.today_row(d, r);
             }
             if older > 0 {
-                ui.add_space(6.0);
+                d.space(6.0);
                 let label = if self.history_all {
                     "Show only the last 90 days".to_string()
                 } else {
@@ -212,7 +161,7 @@ impl App {
                         if older == 1 { "" } else { "es" }
                     )
                 };
-                toggle = ui.button(label).clicked();
+                d.row(|r| toggle = r.button(&label));
             }
         });
         if toggle {
@@ -222,34 +171,27 @@ impl App {
 
     // ------------------------------------------------------------ settings parts
 
-    pub(super) fn appearance_and_updates(&mut self, ui: &mut egui::Ui) {
-        self.jump_here(ui, "Updates");
-        ui::card(ui, |ui| {
-            ui::section_title(ui, "Updates");
-            ui::setting(
-                ui,
-                "Update channel",
-                if self.config.beta_updates() {
-                    "Beta: every newer version, betas included. Never offers an older one."
-                } else {
-                    "Stable: full releases only. Betas are skipped."
-                },
-                |ui| {
-                    let sel = usize::from(self.config.beta_updates());
-                    if let Some(i) = ui::segmented(ui, &["Stable", "Beta"], sel, 200.0) {
-                        self.config.update_channel = if i == 1 {
-                            "beta".into()
-                        } else {
-                            "stable".into()
-                        };
-                        if matches!(self.update, UpdateState::Available(_)) {
-                            self.update = UpdateState::None;
-                        }
-                    }
-                },
-            );
-            ui::setting_switch(
-                ui,
+    pub(super) fn appearance_and_updates(&mut self, d: &mut Doc) {
+        self.jump_here(d, "Updates");
+        d.card(|d| {
+            d.heading("Updates");
+            let help = if self.config.beta_updates() {
+                "Beta: every newer version, betas included. Never offers an older one."
+            } else {
+                "Stable: full releases only. Betas are skipped."
+            };
+            let mut sel = usize::from(self.config.beta_updates());
+            let mut changed = false;
+            d.setting("Update channel", help, |r| {
+                changed = r.segmented("Update channel", &["Stable", "Beta"], &mut sel);
+            });
+            if changed {
+                self.config.update_channel = if sel == 1 { "beta".into() } else { "stable".into() };
+                if matches!(self.update, UpdateState::Available(_)) {
+                    self.update = UpdateState::None;
+                }
+            }
+            d.setting_switch(
                 &mut self.config.check_for_updates,
                 "Check when StowLock opens",
                 "Looks for a newer StowLock at most every 6 hours.",
@@ -259,36 +201,42 @@ impl App {
                 .clone()
                 .unwrap_or_else(|| format!("This is StowLock {APP_VERSION}."));
             let can_check = self.pacman_pkg.is_none();
-            ui::setting(ui, "Look for an update", &note, |ui| {
-                if ui::button_enabled(ui, can_check, ui::icon::REFRESH, "Check now").clicked() {
-                    self.check_updates(true);
-                }
+            let mut check_now = false;
+            d.setting("Look for an update", &note, |r| {
+                check_now = r.button_enabled(can_check, ui::icon::REFRESH, "Check now");
             });
+            if check_now {
+                self.check_updates(true);
+            }
             if let UpdateState::Available(rel) = &self.update {
                 let label = rel.label();
                 let tag = rel.tag.clone();
-                ui::banner(ui, ACCENT(), |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(format!("StowLock {label} is available."));
-                        if self.pacman_pkg.is_none()
-                            && ui::primary(ui, &format!("Update to {label}"), true).clicked()
-                        {
-                            self.apply_update(tag.clone());
+                let aur = self.pacman_pkg.is_some();
+                let mut go = false;
+                d.banner(doc::ACCENT, |d| {
+                    d.row(|r| {
+                        r.text(format!("StowLock {label} is available."));
+                        if !aur {
+                            r.fill();
+                            go = r.primary(&format!("Update to {label}"), true);
                         }
                     });
                 });
+                if go {
+                    self.apply_update(tag);
+                }
             }
             if let Some(pkg) = &self.pacman_pkg {
-                ui::inset(ui, |ui| {
-                    ui.add(egui::Label::new(format!("Installed from the AUR ({pkg}). Updates come through your AUR helper, for example paru or yay.")).wrap());
-                });
+                d.inset(|d| d.text(format!("Installed from the AUR ({pkg}). Updates come through your AUR helper, for example paru or yay.")));
             } else if let Some(prev) = updater::previous_version(&self.paths) {
                 let help = format!("Version {prev} is kept from before the last update.");
-                ui::setting(ui, "Previous version", &help, |ui| {
-                    if ui::button(ui, ui::icon::UNDO, &format!("Go back to {prev}")).clicked() {
-                        self.start_rollback();
-                    }
+                let mut back = false;
+                d.setting("Previous version", &help, |r| {
+                    back = r.button_icon(ui::icon::UNDO, &format!("Go back to {prev}"));
                 });
+                if back {
+                    self.start_rollback();
+                }
             }
             let line = match &self.rust {
                 Some(r) => r.line(),
@@ -301,10 +249,10 @@ impl App {
                     | Some(crate::rustcheck::RustState::NoDefault)
             );
             let (mut check, mut update) = (false, false);
-            ui::setting(ui, "Rust", &line, |ui| {
-                check = ui::button_enabled(ui, !busy, ui::icon::REFRESH, "Check Rust").clicked();
+            d.setting("Rust", &line, |r| {
+                check = r.button_enabled(!busy, ui::icon::REFRESH, "Check Rust");
                 if can_update {
-                    update = ui::button_enabled(ui, !busy, "", "Update Rust").clicked();
+                    update = r.button_enabled(!busy, "", "Update Rust");
                 }
             });
             if check {
@@ -314,62 +262,45 @@ impl App {
             if update {
                 self.update_rust();
             }
-            ui::setting_switch(
-                ui,
+            d.setting_switch(
                 &mut self.config.rust_update_check,
                 "Check for a newer Rust once a day",
                 "Uses rustup.",
             );
-            ui::setting_switch(
-                ui,
+            d.setting_switch(
                 &mut self.config.desktop_notifications,
                 "Desktop notifications",
                 "When a push or GitHub's build finishes while StowLock isn't in front.",
             );
-            ui.add_space(4.0);
-            egui::CollapsingHeader::new(ui::muted("Advanced"))
-                .id_salt("adv")
-                .show(ui, |ui| {
-                    ui::setting(
-                        ui,
-                        "Update source",
-                        "The repo StowLock updates from.",
-                        |ui| {
-                            ui::named(
-                                ui.add_sized(
-                                    [300.0, 32.0],
-                                    egui::TextEdit::singleline(&mut self.config.update_repo)
-                                        .font(egui::TextStyle::Monospace),
-                                ),
-                                "Update source",
-                            );
-                        },
-                    );
+            d.space(4.0);
+            if self.folded(d, "updates-advanced", "Advanced", "Update source") {
+                d.setting("Update source", "The repo StowLock updates from.", |r| {
+                    r.input_mono("Update source", &mut self.config.update_repo, "owner/repo");
                 });
+            }
         });
-        ui.add_space(8.0);
-        self.jump_here(ui, "Appearance");
-        ui::card(ui, |ui| {
-            ui::section_title(ui, "Appearance");
-            ui::setting(ui, "Theme", "", |ui| {
-                let sel = match self.config.theme.as_str() {
-                    "light" => 1,
-                    "dark" => 2,
-                    _ => 0,
-                };
-                if let Some(i) = ui::segmented(ui, &["Follow system", "Light", "Dark"], sel, 320.0)
-                {
-                    self.config.theme = ["", "light", "dark"][i].to_string();
-                }
+        d.space(8.0);
+        self.jump_here(d, "Appearance");
+        d.card(|d| {
+            d.heading("Appearance");
+            let mut sel = match self.config.theme.as_str() {
+                "light" => 1,
+                "dark" => 2,
+                _ => 0,
+            };
+            let mut changed = false;
+            d.setting("Theme", "", |r| {
+                changed = r.segmented("Theme", &["Follow system", "Light", "Dark"], &mut sel);
             });
-            ui::setting_switch(
-                ui,
+            if changed {
+                self.config.theme = ["", "light", "dark"][sel].to_string();
+            }
+            d.setting_switch(
                 &mut self.config.plain_look,
                 "Plain look",
-                "No dot pattern behind the screens.",
+                "Flat colours instead of the rendered cards, buttons and backdrop.",
             );
-            ui::setting_switch(
-                ui,
+            d.setting_switch(
                 &mut self.config.clock_24h,
                 "24-hour clock",
                 "Show times as 19:42 instead of 7:42 PM. Logs and bug reports always use 24-hour times.",
@@ -383,13 +314,28 @@ impl App {
                 } else {
                     "Native Wayland is sharp at any scaling, but dropping zips won't work (Ctrl+V, Choose a .zip and Downloads still do). Takes effect the next time StowLock starts."
                 };
-                ui::setting_switch(
-                    ui,
-                    &mut self.config.use_xwayland,
-                    "Open through XWayland",
-                    help,
-                );
+                d.setting_switch(&mut self.config.use_xwayland, "Open through XWayland", help);
             }
         });
+    }
+
+    /// A section that folds away (Advanced), remembered while StowLock runs.
+    /// True when it's open.
+    pub(super) fn folded(
+        &mut self,
+        d: &mut Doc,
+        key: &'static str,
+        title: &str,
+        summary: &str,
+    ) -> bool {
+        let open = self.folds.contains(key);
+        if d.fold(title, summary, open) {
+            if open {
+                self.folds.remove(key);
+            } else {
+                self.folds.insert(key);
+            }
+        }
+        self.folds.contains(key)
     }
 }

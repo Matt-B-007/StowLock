@@ -283,46 +283,38 @@ impl App {
     /// box each, what will happen, the checks, any blocker or extra tick,
     /// and how its push is going. Returns a project whose "Full review…"
     /// was clicked.
-    pub(super) fn batch_rows_ui(&mut self, ui: &mut egui::Ui) -> Option<u64> {
+    pub(super) fn batch_rows_ui(&mut self, d: &mut Doc) -> Option<u64> {
         let started = self.batch.rows.iter().any(|r| r.state.is_some());
         let mut review: Option<u64> = None;
         for r in &mut self.batch.rows {
             let active = r.state == Some(RowState::Pushing);
-            ui::card_active(ui, active, |ui| {
-                ui.horizontal(|ui| {
+            d.card_active(active, |d| {
+                d.row(|row| {
                     // Once pushing starts the tick box has done its job (greyed
                     // out it looked like an empty square).
                     let can = r.blocker.is_none() && !started;
                     if !started {
-                        ui.add_enabled_ui(can, |ui| {
-                            let t = ui::named(
-                                ui::tick(ui, &mut r.ticked, ""),
-                                &format!("Push {}", r.slug),
-                            );
-                            // Unticking the row takes back its "yes" too.
-                            if t.changed() && !r.ticked {
-                                r.ack = false;
-                            }
-                        });
+                        let name = format!("Push {}", r.slug);
+                        // Unticking the row takes back its "yes" too.
+                        if row.tick_named(&mut r.ticked, "", &name, can) && !r.ticked {
+                            r.ack = false;
+                        }
                     }
-                    ui.label(ui::semibold(&r.slug, ui::HEADING));
+                    row.text(t(&r.slug).heading().elide());
                     if !r.tag.is_empty() {
-                        ui.label(ui::mono(&r.tag).size(ui::SMALL).color(MUTED()));
+                        row.text(t(&r.tag).mono().small().muted());
                     }
-                    if !started {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui::named(
-                                ui::small_btn(ui, "Full review…"),
-                                &format!("Review {}", r.slug),
-                            )
-                            .on_hover_text(
+                    row.fill();
+                    if !started
+                        && row.add(
+                            B::small("Full review…")
+                                .name(format!("Review {}", r.slug))
+                                .tip(
                                 "Open this one's review page (to change its version or details)",
-                            )
-                            .clicked()
-                            {
-                                review = Some(r.id);
-                            }
-                        });
+                            ),
+                        )
+                    {
+                        review = Some(r.id);
                     }
                 });
                 let what = match (r.new_repo, r.private) {
@@ -330,82 +322,64 @@ impl App {
                     (true, false) => "New repo · public",
                     (false, _) => "Update",
                 };
-                ui.label(
-                    ui::muted(format!(
+                d.text(
+                    muted(format!(
                         "github.com/{}/{} · {what} · {}",
                         r.owner, r.slug, r.size
                     ))
-                    .size(ui::SMALL),
+                    .small(),
                 );
-                let (icon, color) = if r.checks.starts_with("Skipped") {
-                    (ui::icon::INFO, MUTED())
+                let (icon, tone) = if r.checks.starts_with("Skipped") {
+                    (ui::icon::INFO, doc::MUTED)
                 } else {
-                    (ui::icon::CIRCLE_CHECK, SUCCESS())
+                    (ui::icon::CIRCLE_CHECK, doc::SUCCESS)
                 };
-                ui.label(
-                    RichText::new(format!("{icon} {}", r.checks))
-                        .color(color)
-                        .size(ui::SMALL),
-                );
+                d.row(|row| {
+                    row.icon(icon, tone);
+                    row.text(t(&r.checks).tone(tone).small());
+                });
                 if let Some(b) = &r.blocker {
-                    ui.label(RichText::new(format!("Blocked: {b}")).color(WARNING()));
+                    d.text(t(format!("Blocked: {b}")).tone(doc::WARNING));
                 } else if let Some(c) = &r.caution {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(c).color(WARNING()));
-                        ui.add_enabled_ui(!started, |ui| {
-                            let text = if r.new_repo && !r.private {
-                                "Push it as a public repo"
-                            } else {
-                                "Push it anyway"
-                            };
-                            let a = ui::named(
-                                ui::tick(ui, &mut r.ack, text),
-                                &format!("{text}: {}", r.slug),
-                            );
-                            // Saying yes to it means pushing it.
-                            if a.changed() && r.ack {
-                                r.ticked = true;
-                            }
-                        });
+                    d.text(t(c).tone(doc::WARNING));
+                    d.row(|row| {
+                        let text = if r.new_repo && !r.private {
+                            "Push it as a public repo"
+                        } else {
+                            "Push it anyway"
+                        };
+                        let name = format!("{text}: {}", r.slug);
+                        // Saying yes to it means pushing it.
+                        if row.tick_named(&mut r.ack, text, &name, !started) && r.ack {
+                            r.ticked = true;
+                        }
                     });
                 }
                 match &r.state {
-                    None if started => {
-                        ui.label(ui::muted("Not pushed (not ticked)."));
-                    }
+                    None if started => d.text(muted("Not pushed (not ticked).")),
                     None => {}
-                    Some(RowState::Waiting) => {
-                        ui.label(ui::muted("Waiting its turn"));
-                    }
-                    Some(RowState::Pushing) => {
-                        ui.horizontal(|ui| {
-                            ui::spinner(ui);
-                            ui.label("Pushing…");
-                        });
-                    }
+                    Some(RowState::Waiting) => d.text(muted("Waiting its turn")),
+                    Some(RowState::Pushing) => d.row(|row| {
+                        row.spinner();
+                        row.text("Pushing…");
+                    }),
                     Some(RowState::Done(url)) => {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!("{} Pushed", ui::icon::CHECK))
-                                    .color(SUCCESS()),
-                            );
-                            if ui.link("View on GitHub").clicked() {
-                                let _ = proc::xdg_open(url);
-                            }
+                        let mut view = false;
+                        d.row(|row| {
+                            row.icon(ui::icon::CHECK, doc::SUCCESS);
+                            row.text(t("Pushed").tone(doc::SUCCESS));
+                            view = row.link("View on GitHub");
                         });
+                        if view {
+                            let _ = proc::xdg_open(url);
+                        }
                     }
-                    Some(RowState::Failed(why)) => {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(format!("{} Didn't push: {why}", ui::icon::CIRCLE_X))
-                                    .color(ERROR()),
-                            )
-                            .wrap(),
-                        );
-                    }
+                    Some(RowState::Failed(why)) => d.row(|row| {
+                        row.icon(ui::icon::CIRCLE_X, doc::ERROR);
+                        row.text(t(format!("Didn't push: {why}")).tone(doc::ERROR));
+                    }),
                 }
             });
-            ui.add_space(8.0);
         }
         review
     }

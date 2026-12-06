@@ -4,9 +4,11 @@
 use crate::auth::{self, SignInEvent};
 use crate::config::{AppPaths, Config, APP_VERSION};
 use crate::detect;
+use crate::doc::{self, muted, t, Doc, Events, Txt, B};
 use crate::errors::{self, Action, Friendly};
 use crate::git;
 use crate::github::{Account, GitHubApi, RealGh};
+use crate::gui::{FrameIn, Frames, KeyPress, Modal, Screen, Waker, WindowCmd};
 use crate::health::{self, Health, HealthState};
 use crate::history::{History, PushRecord};
 use crate::install::{self, InstallPaths};
@@ -20,12 +22,11 @@ use crate::proc::{self, Output};
 use crate::report::{self, RedactContext, ReportInput, SessionInfo};
 use crate::selftest::{self, SelfTestReport};
 use crate::state::ProjectsState;
-use crate::ui::{self, ACCENT, BORDER, ERROR, MUTED, SUCCESS, TEXT, WARNING};
+use crate::ui;
 use crate::uninstall::{self, Level as UninstallLevel, Plan};
 use crate::updater;
 use crate::util;
 use crate::version::{self, Channel};
-use eframe::egui::{self, RichText};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -364,7 +365,22 @@ pub struct App {
     gh: Arc<dyn GitHubApi>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
-    egui_ctx: egui::Context,
+    /// Asks the window for a frame (from any thread).
+    waker: Waker,
+    /// What the window said at the start of this frame.
+    input: FrameIn,
+    /// Keys pressed since the last frame, until a shortcut takes one.
+    keys: Vec<KeyPress>,
+    key_used: bool,
+    /// What the window should do after this frame.
+    cmds: Vec<WindowCmd>,
+    /// The soonest the next frame is wanted (a countdown, a toast fading).
+    soon: Option<Instant>,
+    /// The page's width last frame.
+    page_width: f32,
+    /// The corner notice (a project ready while you're typing) and its clicks.
+    notice: Vec<doc::RowSpec>,
+    notice_events: Events,
     busy: Option<String>,
     cancel: Arc<AtomicBool>,
     tab: Tab,
@@ -417,7 +433,6 @@ pub struct App {
     confirm_clear_attempts: bool,
     /// History: show pushes older than 90 days too.
     history_all: bool,
-    logo: Option<egui::TextureHandle>,
     history: History,
     health: HealthState,
     error: Option<(Friendly, String)>,
@@ -452,14 +467,12 @@ pub struct App {
     really_installed: bool,
     /// Settings shows its sections down the left (a wide window).
     settings_side: bool,
-    /// The Settings section at the top of the page, for the list's highlight.
-    settings_seen: &'static str,
     /// The section last picked from the list, lit until you scroll.
     settings_picked: Option<&'static str>,
     /// Settings › Checks › Advanced is open.
     checks_advanced: bool,
-    /// Where the About card starts (for the room left below it).
-    about_top: f32,
+    /// Sections folded open (Advanced and the like).
+    folds: std::collections::HashSet<&'static str>,
     /// The "Push several projects" page.
     batch: push_all::Batch,
     /// Each project's git tags, kept for a few seconds (see `tags_for`).
@@ -510,17 +523,14 @@ pub struct App {
 
 impl App {
     pub fn new(
-        cc: &eframe::CreationContext<'_>,
+        waker: Waker,
         paths: AppPaths,
         log: Logger,
         guard: Option<instance::InstanceGuard>,
         zip_arg: Option<PathBuf>,
     ) -> Self {
-        ui::install_fonts(&cc.egui_ctx);
         let config = Config::load(&paths);
-        let light = wants_light(&config.theme, cc.egui_ctx.system_theme());
-        ui::apply_theme(&cc.egui_ctx, light);
-        crate::shutdown::set_ctx(&cc.egui_ctx);
+        crate::shutdown::set_waker(waker.clone());
         let (tx, rx) = channel();
         let crash_report = std::fs::read_to_string(paths.crash_marker())
             .ok()
@@ -600,7 +610,15 @@ impl App {
             gh: Arc::new(RealGh),
             tx,
             rx,
-            egui_ctx: cc.egui_ctx.clone(),
+            waker,
+            input: FrameIn::default(),
+            keys: Vec::new(),
+            key_used: false,
+            cmds: Vec::new(),
+            soon: None,
+            page_width: 900.0,
+            notice: Vec::new(),
+            notice_events: Events::default(),
             busy: None,
             cancel: Arc::new(AtomicBool::new(false)),
             tab: Tab::Stage,
@@ -612,7 +630,6 @@ impl App {
             confirm_delete_attempt: None,
             confirm_clear_attempts: false,
             history_all: false,
-            logo: None,
             error: None,
             toast: None,
             update: UpdateState::None,
@@ -659,10 +676,9 @@ impl App {
             installed,
             really_installed: installed,
             settings_side: false,
-            settings_seen: "",
             settings_picked: None,
             checks_advanced: false,
-            about_top: 0.0,
+            folds: Default::default(),
             batch: Default::default(),
             tags_cache: Default::default(),
             installed_version,
@@ -704,7 +720,7 @@ impl App {
             app.paths.clone(),
             &app.watch_want,
             app.tx.clone(),
-            app.egui_ctx.clone(),
+            app.waker.clone(),
         );
         if let Some(z) = zip_arg {
             app.load_zip(z);
@@ -739,34 +755,14 @@ impl App {
     }
 }
 
-/// A pop-up window that always fits inside the app window and scrolls
-/// inside itself instead of growing past the screen.
-fn ui_window(ctx: &egui::Context, title: &str, width: f32) -> egui::Window<'static> {
-    // Keep pop-ups below the top bar so its buttons stay visible.
-    let top = ctx
-        .data(|d| d.get_temp::<f32>(egui::Id::unique("top_bar_bottom")))
-        .unwrap_or(56.0);
-    let full = ctx.content_rect();
-    let screen = egui::Rect::from_min_max(egui::pos2(full.left(), top), full.max);
-    let w = width.min(screen.width() - 24.0).max(280.0);
-    egui::Window::new(title.to_string())
-        .constrain_to(screen.shrink(4.0))
-        .collapsible(false)
-        .default_width(w)
-        .max_width(screen.width() - 24.0)
-        .max_height(screen.height() - 32.0)
-        .default_pos(egui::pos2(screen.center().x - w / 2.0, screen.top() + 12.0))
-        .vscroll(true)
-}
-
 /// Save dialog: KDE's dialog, then zenity, then the desktop portal. Each asks
 /// before replacing an existing file. None = cancelled.
 /// Light theme? "light"/"dark" in Settings, otherwise follow the desktop.
-fn wants_light(choice: &str, system: Option<egui::Theme>) -> bool {
+fn wants_light(choice: &str, system_dark: bool) -> bool {
     match choice {
         "light" => true,
         "dark" => false,
-        _ => system == Some(egui::Theme::Light),
+        _ => !system_dark,
     }
 }
 
@@ -903,19 +899,94 @@ fn pick_file_dialog(start: &Path) -> Vec<PathBuf> {
 
 // ================================================================== drawing
 
-impl eframe::App for App {
-    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = &root.ctx().clone();
+/// A pop-up being described: the first window to claim it this frame
+/// shows; the rest wait their turn (one thing talks at a time).
+pub(super) struct Pop<'a> {
+    pub d: Doc<'a>,
+    head: Option<(String, f32, bool, String)>,
+}
+
+impl<'a> Pop<'a> {
+    /// Show this pop-up if none has claimed the frame. `close` names what
+    /// Esc and the cross do (an id `closed` answers to); "" = they can't.
+    pub fn claim(&mut self, title: &str, width: f32, close: &str) -> bool {
+        if self.head.is_some() {
+            return false;
+        }
+        self.head = Some((
+            title.to_string(),
+            width,
+            close.is_empty(),
+            format!("modal:close:{close}"),
+        ));
+        true
+    }
+    /// Esc or the cross closed the pop-up claimed as `close`.
+    pub fn closed(&mut self, close: &str) -> bool {
+        self.d.take_raw(&format!("modal:close:{close}"))
+    }
+    pub fn is_claimed(&self) -> bool {
+        self.head.is_some()
+    }
+}
+
+impl App {
+    /// Is this key pressed (and not yet taken by another shortcut)?
+    pub(super) fn key(&mut self, key: &str, ctrl: bool) -> bool {
+        if let Some(i) = self.keys.iter().position(|k| k.is(key, ctrl)) {
+            self.keys.remove(i);
+            self.key_used = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Ask for a frame within `d` (a countdown, something fading).
+    pub(super) fn repaint_after(&mut self, d: Duration) {
+        let at = Instant::now() + d;
+        self.soon = Some(self.soon.map_or(at, |s| s.min(at)));
+    }
+
+    /// Copy text to the clipboard.
+    pub(super) fn copy(&self, text: &str) {
+        crate::gui::copy_text(text);
+    }
+}
+
+impl Frames for App {
+    fn next_frame_in(&self) -> Duration {
+        // Something running: once a second for its time. Otherwise a slow
+        // heartbeat keeps "5 min ago" times and list tidying current.
+        let busy = self.busy.is_some()
+            || !self.parked.is_empty()
+            || self.build.is_some()
+            || self.toast.is_some();
+        let beat = if busy {
+            Duration::from_secs(1)
+        } else {
+            Duration::from_secs(30)
+        };
+        match self.soon {
+            Some(at) => at.saturating_duration_since(Instant::now()).min(beat),
+            None => beat,
+        }
+    }
+
+    fn frame(&mut self, ev: &mut Events, input: FrameIn) -> Screen {
+        self.soon = None;
+        self.key_used = false;
+        self.keys.extend(input.keys.iter().cloned());
+        self.page_width = input.page_width.max(300.0);
+        let close_requested = input.close_requested;
+        self.input = input;
         while let Ok(m) = self.rx.try_recv() {
             self.handle(m);
         }
         // Push several at once: the next push when the last one finished.
         self.pump_batch();
-        // Workers and the watcher wake the window when something happens; a
-        // slow heartbeat keeps "5 min ago" times and list tidying current.
-        ctx.request_repaint_after(Duration::from_secs(30));
         // Back in front: GitHub may have changed meanwhile (a repo deleted, say).
-        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        let focused = self.input.focused;
         if focused && !self.was_focused && self.env.login.is_some() {
             let owner = self.session.owner.clone();
             self.refresh_repos(&owner, false);
@@ -928,8 +999,9 @@ impl eframe::App for App {
             self.refresh_project_owners(false);
         }
         // Each screen opens at its top.
+        let mut scroll_top = std::mem::take(&mut self.scroll_top);
         if self.tab != self.prev_tab {
-            self.scroll_top = true;
+            scroll_top = true;
         }
         self.prev_tab = self.tab;
         if let Some(child) = self.run_child.as_mut() {
@@ -937,16 +1009,8 @@ impl eframe::App for App {
                 self.run_child = None;
             }
         }
-        // Drag and drop (may not work on every Wayland setup; the button always does).
-        let dropped: Vec<PathBuf> = ctx.input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .map(|f| f.path().to_path_buf())
-                .filter(|p| !p.as_os_str().is_empty())
-                .collect()
-        });
         // Several zips at once: each gets its own row in the list.
+        let dropped = std::mem::take(&mut self.input.dropped);
         for z in dropped.into_iter().filter(|p| {
             p.extension()
                 .map(|x| x.eq_ignore_ascii_case("zip"))
@@ -955,113 +1019,147 @@ impl eframe::App for App {
             self.load_zip(z);
         }
         // Pasted zips, and new ones in Downloads.
-        self.paste_zips(ctx);
+        self.paste_zips();
         self.watch_downloads();
-        let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
-        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::O)) {
+        let hovering = self.input.hovering_files;
+        if self.key("o", true) {
             self.pick_zip();
         }
-        self.shortcuts(ctx);
+        self.shortcuts();
+        if close_requested {
+            self.close_requested();
+        }
 
         // Light or dark, following the desktop unless chosen in Settings.
-        let light = wants_light(&self.config.theme, ctx.system_theme());
-        if light != ui::is_light() {
-            ui::apply_theme(ctx, light);
+        let light = wants_light(&self.config.theme, self.input.system_dark);
+        crate::clock::set_24h(self.config.clock_24h);
+
+        let mut screen = Screen {
+            title: self.window_title(),
+            version: format!("v{APP_VERSION}"),
+            light,
+            plain: self.config.plain_look,
+            drop_hover: hovering,
+            ..Default::default()
+        };
+
+        let mut d = Doc::new("side", ev, 236.0);
+        self.sidebar(&mut d);
+        screen.side = d.into_rows();
+        let mut d = Doc::new("side-bottom", ev, 236.0);
+        self.sidebar_bottom(&mut d);
+        screen.side_bottom = d.into_rows();
+
+        // Settings: its sections down the left in a wide window.
+        // (Measured on the window: the list itself takes room from the page.)
+        let room = (self.input.window_width - 236.0).max(self.page_width);
+        self.settings_side = self.tab == Tab::Settings && room >= 820.0;
+        if self.settings_side {
+            let mut d = Doc::new("subnav", ev, 190.0);
+            self.settings_nav(&mut d);
+            screen.subnav = d.into_rows();
         }
 
-        self.sidebar(root);
-        if self.tab == Tab::Stage {
-            self.action_bar(root);
+        let wide = (self.input.window_width - 236.0) >= 1000.0;
+        let mut d = Doc::new("main", ev, self.page_width);
+        // Notices scroll with the page instead of taking room on every screen.
+        self.banners(&mut d);
+        match self.tab {
+            // Stage draws its own heading: the welcome, or the project.
+            Tab::Stage => self.stage_tab(&mut d, hovering),
+            Tab::Projects => {
+                d.title(
+                    "Projects",
+                    &format!(
+                        "Everything in {} and on GitHub.",
+                        util::tilde(&self.config.workspace())
+                    ),
+                );
+                d.space(8.0);
+                self.projects_tab(&mut d)
+            }
+            Tab::History => self.history_screen(&mut d),
+            Tab::Health => self.health_screen(&mut d),
+            Tab::Report => self.report_screen(&mut d),
+            Tab::Settings => self.settings_screen(&mut d),
+            Tab::Overview => self.overview_screen(&mut d),
         }
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(ui::BG())
-                    .inner_margin(egui::Margin {
-                        left: 28,
-                        right: 28,
-                        top: 22,
-                        bottom: 8,
-                    }),
-            )
-            .show(root, |ui| {
-                crate::clock::set_24h(self.config.clock_24h);
-                // A faint dot grid behind empty areas (House Standard v1.3).
-                if !self.config.plain_look {
-                    ui::dot_grid(ui.painter(), ui.max_rect());
-                }
-                // Settings: its sections down the left in a wide window,
-                // staying put while the page scrolls.
-                self.settings_side = self.tab == Tab::Settings && ui.available_width() >= 820.0;
-                if self.settings_side {
-                    egui::Panel::left("settings_nav")
-                        .resizable(false)
-                        .exact_size(190.0)
-                        .show_separator_line(false)
-                        .frame(egui::Frame::new().inner_margin(egui::Margin {
-                            left: 0,
-                            right: 24,
-                            top: 0,
-                            bottom: 0,
-                        }))
-                        .show(ui, |ui| self.settings_nav(ui));
-                }
-                // Sideways scrolling only when the window is narrower than
-                // the screens can be: text never wraps a letter per line.
-                let mut area = egui::ScrollArea::both().auto_shrink([false, false]);
-                if std::mem::take(&mut self.scroll_top) && self.settings_jump.is_none() {
-                    area = area.vertical_scroll_offset(0.0);
-                }
-                area.show(ui, |ui| {
-                    let w = ui.available_width().clamp(460.0, 1240.0);
-                    ui.set_max_width(w);
-                    ui.set_min_width(w.min(ui.available_width().max(460.0)));
-                    // Notices scroll with the page instead of taking room
-                    // on every screen.
-                    self.banners(ui);
-                    match self.tab {
-                        // Stage draws its own heading: the welcome, or the project.
-                        Tab::Stage => self.stage_tab(ui, hovering),
-                        Tab::Projects => {
-                            ui::title(
-                                ui,
-                                "Projects",
-                                &format!(
-                                    "Everything in {} and on GitHub.",
-                                    util::tilde(&self.config.workspace())
-                                ),
-                            );
-                            ui.add_space(8.0);
-                            self.projects_tab(ui)
-                        }
-                        Tab::History => self.history_screen(ui),
-                        Tab::Health => self.health_screen(ui),
-                        Tab::Report => self.report_screen(ui),
-                        Tab::Settings => self.settings_screen(ui),
-                        Tab::Overview => self.overview_screen(ui),
-                    }
-                    ui.add_space(16.0);
-                });
+        // Stage's side column: beside the page when there's room, else under it.
+        if self.tab == Tab::Stage {
+            if wide {
+                screen.main = d.into_rows();
+                let mut a = Doc::new("aside", ev, 300.0);
+                self.stage_aside(&mut a);
+                screen.aside = a.into_rows();
+            } else {
+                d.space(10.0);
+                self.stage_aside(&mut d);
+                screen.main = d.into_rows();
+            }
+            let mut b = Doc::new("bar", ev, self.page_width);
+            self.action_bar(&mut b);
+            screen.bar = b.into_rows();
+        } else {
+            screen.main = d.into_rows();
+        }
+
+        // The corner notice keeps its own clicks (it's described inside the
+        // pop-up's turn, see ready_window).
+        if ev
+            .clicked
+            .as_deref()
+            .is_some_and(|c| c.starts_with("notice:"))
+        {
+            self.notice_events.clicked = ev.clicked.take();
+        }
+        self.notice.clear();
+        let mut pop = Pop {
+            d: Doc::new("modal", ev, 560.0),
+            head: None,
+        };
+        self.quit_window(&mut pop);
+        self.windows(&mut pop);
+        self.help_windows(&mut pop);
+        self.replace_window(&mut pop);
+        self.ready_window(&mut pop);
+        if let Some((title, width, sticky, close_id)) = pop.head.take() {
+            screen.modal = Some(Modal {
+                title,
+                width,
+                sticky,
+                rows: pop.d.into_rows(),
+                close_id,
             });
-        self.windows(ctx);
-        self.help_windows(ctx);
-        self.replace_window(ctx);
-        self.ready_window(ctx);
-        self.quit_window(ctx);
+        }
+        screen.notice = std::mem::take(&mut self.notice);
         self.tidy_slots();
-        self.show_progress_outside(ctx);
-        // A toast waits while a pop-up is open, so two things don't talk
-        // at once (docs/notices.md); it shows when the pop-up closes.
-        if ctx.memory(|m| m.top_modal_layer().is_some()) {
+        self.show_progress_outside();
+        // A toast waits while a pop-up is open, so two things don't talk at
+        // once (docs/notices.md); it shows when the pop-up closes.
+        if screen.modal.is_some() {
             if let Some((_, at)) = &mut self.toast {
                 *at = Instant::now();
             }
         } else if let Some((t, at)) = &self.toast {
-            let gap = if self.tab == Tab::Stage { 88.0 } else { 24.0 };
-            if !ui::toast(ctx, t, at.elapsed().as_secs_f32(), gap) {
+            let age = at.elapsed().as_secs_f32();
+            if age > TOAST_SECS {
                 self.toast = None;
+            } else {
+                let gap = if self.tab == Tab::Stage { 88.0 } else { 24.0 };
+                screen.toast = Some((t.clone(), gap));
+                self.repaint_after(Duration::from_secs_f32((TOAST_SECS - age).max(0.05)));
             }
         }
         self.save_config();
+        screen.scroll_top = scroll_top;
+        screen.jump = self.settings_jump.take().map(str::to_string);
+        screen.cmds = std::mem::take(&mut self.cmds);
+        screen.key_used = self.key_used;
+        // Keys no shortcut wanted are dropped (each frame sees fresh ones).
+        self.keys.clear();
+        screen
     }
 }
+
+/// How long a toast stays.
+const TOAST_SECS: f32 = 4.0;

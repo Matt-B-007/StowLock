@@ -426,8 +426,8 @@ pub fn privacy_filter(lines: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let (mut files, mut tests) = (0usize, 0usize);
     let mut prefix_for_note = String::new();
-    // A group of left-out lines with no command line before it (the start of
-    // "Latest log lines") takes the time of its first line instead.
+    // A note takes the time of the first line it stands for, so it sorts
+    // where those lines were (not at the command's start, hours earlier).
     let mut first_hidden = String::new();
     let flush = |out: &mut Vec<String>, files: &mut usize, tests: &mut usize, prefix: &str| {
         let mut notes = Vec::new();
@@ -455,10 +455,10 @@ pub fn privacy_filter(lines: &[String]) -> Vec<String> {
         let is_header = body.starts_with("$ ");
         if is_header {
             {
-                let p = if prefix_for_note.is_empty() {
-                    first_hidden.clone()
-                } else {
+                let p = if first_hidden.is_empty() {
                     prefix_for_note.clone()
+                } else {
+                    first_hidden.clone()
                 };
                 flush(&mut out, &mut files, &mut tests, &p);
                 first_hidden.clear();
@@ -490,10 +490,10 @@ pub fn privacy_filter(lines: &[String]) -> Vec<String> {
             continue;
         }
         {
-            let p = if prefix_for_note.is_empty() {
-                first_hidden.clone()
-            } else {
+            let p = if first_hidden.is_empty() {
                 prefix_for_note.clone()
+            } else {
+                first_hidden.clone()
             };
             flush(&mut out, &mut files, &mut tests, &p);
             first_hidden.clear();
@@ -501,10 +501,10 @@ pub fn privacy_filter(lines: &[String]) -> Vec<String> {
         out.push(l.clone());
     }
     {
-        let p = if prefix_for_note.is_empty() {
-            first_hidden.clone()
-        } else {
+        let p = if first_hidden.is_empty() {
             prefix_for_note.clone()
+        } else {
+            first_hidden.clone()
         };
         flush(&mut out, &mut files, &mut tests, &p);
         first_hidden.clear();
@@ -1512,6 +1512,27 @@ mod tests {
         .collect();
         let out = privacy_filter(&lines);
         assert!(out.iter().all(|l| l.starts_with("18:49:")), "{out:?}");
+        // A long-running command: the note sits where its lines were, in
+        // time order, not at the command's start two hours before.
+        let lines: Vec<String> = [
+            "08:45:06 INFO  [tests] $ [test] Rust checks  (exit Some(0), 2 h)",
+            "10:37:01 INFO  [tests]   Compiling a v1",
+            "10:37:02 INFO  [tests]   Compiling b v1",
+            "10:47:00 INFO  [push] Pushed",
+        ]
+        .iter()
+        .map(|l| l.to_string())
+        .collect();
+        let out = privacy_filter(&lines);
+        let times: Vec<&str> = out.iter().map(|l| &l[..8]).collect();
+        let mut sorted = times.clone();
+        sorted.sort();
+        assert_eq!(times, sorted, "{out:?}");
+        assert!(
+            out.iter()
+                .any(|l| l.starts_with("10:37:01") && l.contains("left out")),
+            "{out:?}"
+        );
     }
 
     #[test]

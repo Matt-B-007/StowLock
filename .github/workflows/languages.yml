@@ -1,0 +1,133 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# StowLock's built-in checks for every language it knows, run on the samples
+# in tests/samples with each language's real tools. One job per language, so
+# a failure names the language. It runs on release tags and by hand (Actions
+# → Languages → Run workflow), not on every push: it's slow, and it isn't one
+# of the checks StowLock runs on this computer before a push.
+name: Languages
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build StowLock
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: |
+          TC="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$TC" --profile minimal
+      - name: The window's font libraries (fontconfig, FreeType)
+        run: sudo apt-get update -qq && sudo apt-get install -y libfontconfig1-dev libfreetype-dev
+      - name: Build
+        run: cargo build --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stowlock
+          path: target/release/stowlock
+          retention-days: 3
+
+  check:
+    name: ${{ matrix.sample }}
+    needs: build
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        sample:
+          - java-maven
+          - kotlin-gradle
+          - cpp-cmake
+          - c-make
+          - c-meson
+          - csharp
+          - ruby
+          - php
+          - swift
+          - dart
+          - flutter
+          - elixir
+          - deno
+          - bun
+          - website
+          - shell
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: stowlock
+          path: bin
+      - name: Java
+        if: matrix.sample == 'java-maven' || matrix.sample == 'kotlin-gradle'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Gradle
+        if: matrix.sample == 'kotlin-gradle'
+        uses: gradle/actions/setup-gradle@v4
+      - name: Meson
+        if: matrix.sample == 'c-meson'
+        run: sudo apt-get update -qq && sudo apt-get install -y meson ninja-build
+      - name: .NET
+        if: matrix.sample == 'csharp'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Ruby
+        if: matrix.sample == 'ruby'
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+      - name: PHP
+        if: matrix.sample == 'php'
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          tools: composer
+      - name: Swift
+        if: matrix.sample == 'swift'
+        uses: swift-actions/setup-swift@v2
+        with:
+          swift-version: '6.0'
+      - name: Dart
+        if: matrix.sample == 'dart'
+        uses: dart-lang/setup-dart@v1
+      - name: Flutter
+        if: matrix.sample == 'flutter'
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Elixir
+        if: matrix.sample == 'elixir'
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: '27'
+          elixir-version: '1.17'
+      - name: Deno
+        if: matrix.sample == 'deno'
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Bun
+        if: matrix.sample == 'bun'
+        uses: oven-sh/setup-bun@v2
+      - name: ShellCheck
+        if: matrix.sample == 'shell'
+        run: sudo apt-get update -qq && sudo apt-get install -y shellcheck
+      # GitHub's machine limits user namespaces (AppArmor), so the checks run
+      # without StowLock's sandbox here; on your computer they're sandboxed.
+      - name: StowLock's checks
+        env:
+          SAMPLE: ${{ matrix.sample }}
+          STOWLOCK_ROOT: ${{ runner.temp }}/stowlock
+        run: |
+          chmod +x bin/stowlock
+          bin/stowlock --check "tests/samples/$SAMPLE" --no-sandbox

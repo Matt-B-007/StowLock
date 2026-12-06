@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: sample
+description: StowLock's Dart sample.
+publish_to: none
+environment:
+  sdk: ^3.4.0
+dev_dependencies:
+  test: ^1.25.0

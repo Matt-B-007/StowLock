@@ -4,6 +4,56 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.6.0-beta.1] - 2026-12-06
+
+A new look, drawn a new way: StowLock is all Rust now, with its window made in Slint instead of egui, and cards, buttons, status lights and pictures rendered in Blender. Everything the app did before, it still does; this beta is for finding anything the move missed.
+
+### Changed
+- **The window is drawn with Slint.** The screens are the same (Stage, Projects, History, Health, Settings, the bug report), with the same buttons in the same places and the same keyboard shortcuts. Underneath, each screen now says what it shows as rows of cards, settings and buttons, and the window draws them. egui is gone entirely.
+- **Rendered materials.** Cards and buttons have a soft 3D edge and shadow, the project list has glass status lights, the Ready card has an emerald seal, and the empty Stage shows the StowLock lock on a pedestal with a zip parcel beside it. Each is rendered at twice its size, so it's sharp on HiDPI screens, in light and dark versions made from the theme's own colours. They're made by `assets/blender/render.py`, which builds every scene in code (Blender's Python module, bpy 5.3), so a colour change is one edit and a re-run.
+- **Plain look** (Settings › Appearance) now means flat colours instead of the rendered materials.
+- **Long text scrolls in its own box** (a check's output, the bug report preview, the log), so the buttons under it stay in reach.
+- **The tour** sits in the corner, so the part of the window it's describing stays visible.
+- The quick self-test (`--self-test --quick`) now draws the whole window once in memory, so it checks the interface, its fonts and pictures can be shown.
+
+### For packagers
+- StowLock now links fontconfig and FreeType (installed on every desktop). Building needs their development files; the AUR package depends on `fontconfig` and `freetype2`.
+- The click-through tests use Slint's testing backend: they click through the real window, without a screen, as a screen reader would.
+
+## [0.5.0-beta.1] - 2026-12-06
+
+The first 0.5 beta: built-in checks for every common language, ready for the weeks of testing.
+
+### Added
+- **Built-in checks for many more languages.** Java and Kotlin (Maven or Gradle, using the project's wrapper when it has one), C and C++ (CMake with CTest, Meson, or make and its test target), C#/.NET, Ruby, PHP, Swift, Dart and Flutter, Elixir, Deno and Bun, plain websites and shell scripts. A project without a GitHub workflow of its own now gets its language's usual build and tests before the push, with the test count on the Ready card. Projects with a workflow run that, as before.
+- **Recognised from their files**, with a matching `.gitignore`, a run command and a starter README for each.
+- **Builds happen in a copy** of the project, so build folders never end up in a push, and downloaded packages (Maven, Gradle, NuGet, gems, Composer, pub, Hex, Deno and Bun) are kept in StowLock's cache between runs.
+- **Websites:** every link between the site's own pages, styles, scripts and pictures is followed, and each script is checked to parse.
+- **Health lists the tools your projects need**, only for the languages you actually have, with Install (or the command to copy, for Swift, Flutter and Bun, which come from the AUR). A missing tool skips that check with how to install it; it doesn't fail.
+- **`stowlock --check <folder>`** runs a project's checks from a terminal and prints the result (exit 0 passed, 1 failed, 3 skipped), for trying a project without loading a zip.
+- **A Languages check on GitHub** runs StowLock's checks on a sample project per language, with each language's real tools, on every release tag.
+
+### Fixed
+- Tools installed in your home folder (Bun, Deno, .NET, an npm folder) can now be run by sandboxed checks; the rest of your home folder stays hidden.
+- A check that fails because packages couldn't be downloaded says so ("couldn't reach the internet"), so it isn't taken for a problem in the code.
+- In bug reports, a "[lines left out]" note now carries the time of the lines it stands for, so "Latest log lines" stays in time order.
+
+## [0.4.0] - 2026-12-05
+
+The first full release since 0.2: everything from the 0.4.0 betas, tried on real projects over two weeks (beta.13 with only the version changed).
+
+### Highlights
+- **Several projects at once.** Load as many zips as you like: each is unpacked and checked in turn, the list on the left shows where each one stands, and finished ones leave the list after a minute (they're in History).
+- **Ready to push, in one place.** Once the checks pass, a card at the top of Stage says so with the push button right there (Ctrl+Enter too). Projects you're not looking at are listed in one pop-up that pushes them all, then closes itself.
+- **Checks that behave like GitHub.** The project's own workflow runs here, job by job, in a sandbox with a clean home folder and GitHub's fonts. Steps that only make sense on GitHub's machine are said so; a container job can run here with podman. Tools a project needs (shellcheck, cargo-audit, cargo-deny, actionlint) are fetched into StowLock's own folder, no password needed.
+- **A countdown for everything.** The checks count down from last time, on a ring; GitHub's build counts down from the project's recent builds, and says when a build runs longer than usual.
+- **Failures that explain themselves.** A failed check names the failing test, blocks the push and writes a fix prompt for your AI. A failed GitHub build says where it failed and quotes the error, with Re-run and Copy for AI first and taking the release down set apart.
+- **A cleaner layout.** Finished sections fold to one line, text is easier to read, plain words throughout ("Where it goes"), and Settings › Checks has three recommended switches with the rest under Advanced.
+- **Times as you'd say them.** 12-hour clock with a 24-hour switch, and lengths like "1 min 43 s".
+- **Bug reports you can trust.** Each project's runs are kept under its own name, failed GitHub builds are described, test counts add up, and Health says how the last close went (a restart or logout counts as a normal close).
+
+The betas' full notes follow.
+
 ## [0.4.0-beta.13] - 2026-12-02
 
 The release candidate again: actionlint without installing it, a clean close on restart, and smaller fixes from using beta.12.

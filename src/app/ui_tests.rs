@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Click-through tests: the real app, driven by clicking its buttons (through
-//! the accessibility tree, as a screen reader would). GitHub is the local
-//! stand-in, so nothing ever reaches the real GitHub.
+//! Click-through tests: the real app in the real window (without a screen),
+//! driven by clicking its buttons through the accessibility tree, as a
+//! screen reader would. GitHub is the local stand-in, so nothing ever
+//! reaches the real GitHub.
 use super::*;
-use egui_kittest::kittest::{NodeT, Queryable};
-use egui_kittest::Harness;
+use crate::gui::{KeyPress, MainWindow, Shell};
+use i_slint_backend_testing::{ElementHandle, ElementRoot};
+use slint::ComponentHandle;
+use std::cell::{Ref, RefCell, RefMut};
+use std::rc::Rc;
 
-/// The light/dark choice is one setting for the whole program, so the window
-/// tests take turns instead of running at the same time.
+/// The window tests take turns (each sets up a whole app and its folders).
 static ONE_WINDOW_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn one_window() -> std::sync::MutexGuard<'static, ()> {
@@ -16,51 +19,259 @@ fn one_window() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|e| e.into_inner())
 }
 
-fn wait_until(h: &mut Harness<'_, App>, what: &str, f: impl Fn(&App) -> bool) {
+/// Something the window sent back, waiting for the next frame.
+enum Sent {
+    Act(String),
+    Edit(String, String),
+    CloseModal,
+}
+
+/// The app in its window, without a screen.
+struct Harness {
+    shell: Rc<RefCell<Shell<App>>>,
+    w: MainWindow,
+    sent: Rc<RefCell<Vec<Sent>>>,
+    /// Esc was pressed: if no shortcut takes it, it closes the pop-up (as
+    /// the window does).
+    escape: bool,
+}
+
+impl Harness {
+    fn new(app: App, width: f32, height: f32) -> Self {
+        i_slint_backend_testing::init_no_event_loop();
+        let w = MainWindow::new().expect("the window");
+        let shell = Rc::new(RefCell::new(Shell::new(app)));
+        shell.borrow().regions.attach(&w);
+        let sent: Rc<RefCell<Vec<Sent>>> = Rc::default();
+        {
+            let s = sent.clone();
+            w.on_act(move |id| s.borrow_mut().push(Sent::Act(id.to_string())));
+        }
+        {
+            let s = sent.clone();
+            w.on_edit(move |id, v| {
+                s.borrow_mut()
+                    .push(Sent::Edit(id.to_string(), v.to_string()))
+            });
+        }
+        {
+            let s = sent.clone();
+            w.on_close_modal(move || s.borrow_mut().push(Sent::CloseModal));
+        }
+        w.on_key(|_, _, _, _| false);
+        w.window().set_size(slint::LogicalSize::new(width, height));
+        w.show().expect("shown");
+        Harness {
+            shell,
+            w,
+            sent,
+            escape: false,
+        }
+    }
+
+    /// One frame: what the window sent, then the app draws again.
+    fn step(&mut self) {
+        let sent: Vec<Sent> = self.sent.borrow_mut().drain(..).collect();
+        {
+            let mut sh = self.shell.borrow_mut();
+            for m in sent {
+                match m {
+                    Sent::Act(id) => sh.ev.click(&id),
+                    Sent::Edit(id, v) => {
+                        sh.ev.edits.insert(id, v);
+                    }
+                    Sent::CloseModal => {
+                        let id = sh
+                            .last
+                            .modal
+                            .as_ref()
+                            .map(|m| m.close_id.clone())
+                            .unwrap_or_default();
+                        if !id.is_empty() {
+                            sh.ev.click(&id);
+                        }
+                    }
+                }
+            }
+        }
+        let _ = self.shell.borrow_mut().frame(&self.w);
+        if std::mem::take(&mut self.escape) {
+            let sh = self.shell.borrow();
+            if !sh.last.key_used && sh.last.modal.as_ref().is_some_and(|m| !m.sticky) {
+                self.sent.borrow_mut().push(Sent::CloseModal);
+            }
+        }
+        // What the window does after a frame (its change handlers: scrolling
+        // to a section) runs as it would between frames on screen.
+        slint::platform::update_timers_and_animations();
+        let _ = self.w.get_main_scroll();
+        let _ = self.w.get_page_content_height();
+    }
+
+    fn state(&self) -> Ref<'_, App> {
+        Ref::map(self.shell.borrow(), |s| &s.app)
+    }
+
+    fn state_mut(&self) -> RefMut<'_, App> {
+        RefMut::map(self.shell.borrow_mut(), |s| &mut s.app)
+    }
+
+    /// Everything in view with a name containing `text`.
+    fn in_view(&self, text: &str) -> Vec<ElementHandle> {
+        let text = text.to_string();
+        self.w
+            .root_element()
+            .query_descendants()
+            .match_predicate(move |e| {
+                e.accessible_label()
+                    .is_some_and(|l| l.contains(text.as_str()))
+            })
+            .find_all()
+    }
+
+    /// Everything with a name containing `text`: what's in view, else the
+    /// page is scrolled down until it shows (as a person would), and stays
+    /// there.
+    fn query_all_by_label_contains(&self, text: &str) -> std::vec::IntoIter<ElementHandle> {
+        let found = self.in_view(text);
+        if !found.is_empty() {
+            return found.into_iter();
+        }
+        let start = self.w.get_main_scroll();
+        let view = self.w.get_page_height().max(100.0);
+        let total = self.w.get_page_content_height();
+        let mut y = 0.0;
+        while y <= total {
+            self.w.set_main_scroll(-y);
+            let found = self.in_view(text);
+            if !found.is_empty() {
+                return found.into_iter();
+            }
+            y += view * 0.8;
+        }
+        self.w.set_main_scroll(start);
+        Vec::new().into_iter()
+    }
+
+    fn get_all_by_label_contains(&self, text: &str) -> std::vec::IntoIter<ElementHandle> {
+        self.query_all_by_label_contains(text)
+    }
+
+    fn query_by_label_contains(&self, text: &str) -> Option<ElementHandle> {
+        self.query_all_by_label_contains(text).next()
+    }
+
+    /// A key pressed (StowLock's shortcuts).
+    fn key(&mut self, text: &str, ctrl: bool, alt: bool) {
+        if text == crate::gui::keys::ESCAPE {
+            self.escape = true;
+        }
+        self.shell.borrow_mut().keys.push(KeyPress {
+            text: text.into(),
+            ctrl,
+            shift: false,
+            alt,
+        });
+    }
+
+    /// Type into the field called `name` (as if typed there).
+    fn type_into(&mut self, name: &str, text: &str) {
+        let id = self
+            .shell
+            .borrow()
+            .last
+            .all_rows()
+            .flat_map(|r| r.items.iter())
+            .find(|i| i.kind == "input" && i.text == name)
+            .map(|i| i.id.clone())
+            .unwrap_or_else(|| panic!("no field called {name}"));
+        self.sent.borrow_mut().push(Sent::Edit(id, text.into()));
+    }
+
+    /// Buttons, switches and tick boxes with no name a screen reader can say.
+    fn unnamed_widgets(&self) -> Vec<String> {
+        use i_slint_backend_testing::AccessibleRole as R;
+        self.w
+            .root_element()
+            .query_descendants()
+            .match_predicate(|e| {
+                matches!(e.accessible_role(), Some(R::Button) | Some(R::Checkbox))
+                    && e.accessible_label().is_none_or(|l| l.trim().is_empty())
+            })
+            .find_all()
+            .into_iter()
+            .map(|e| format!("{:?} {:?}", e.accessible_role(), e.id()))
+            .collect()
+    }
+
+    fn light(&self) -> bool {
+        self.w.global::<crate::gui::Theme>().get_light()
+    }
+}
+
+fn is_disabled(e: &ElementHandle) -> bool {
+    e.accessible_enabled() == Some(false)
+}
+
+fn wait_until(h: &mut Harness, what: &str, f: impl Fn(&App) -> bool) {
     for _ in 0..1500 {
         h.step();
-        if f(h.state()) {
+        if f(&h.state()) {
             h.step();
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    panic!("timed out waiting for {what}");
+    let a = h.state();
+    panic!(
+        "timed out waiting for {what} (busy: {:?}, checks: {:?})",
+        a.busy.as_ref().map(|b| format!("{b:?}")),
+        a.session.checks.as_ref().map(|c| c.tests.summary.clone())
+    );
 }
 
-fn steps(h: &mut Harness<'_, App>, n: usize) {
+fn steps(h: &mut Harness, n: usize) {
     for _ in 0..n {
         h.step();
     }
 }
 
-/// Click the button whose name contains `text`.
-fn click_button(h: &mut Harness<'_, App>, text: &str) {
+/// Click the button (or switch, or tick box) whose name contains `text`.
+fn click_button(h: &mut Harness, text: &str) {
+    use i_slint_backend_testing::AccessibleRole as R;
     let n = h
         .query_all_by_label_contains(text)
-        .find(|n| {
-            n.accesskit_node().role() == egui::accesskit::Role::Button
-                || n.accesskit_node().role() == egui::accesskit::Role::CheckBox
-        })
+        .find(|n| matches!(n.accessible_role(), Some(R::Button) | Some(R::Checkbox)))
         .unwrap_or_else(|| {
             let st = h.state();
             panic!(
-                "no button named like \"{text}\" (ready {:?}, confirm {}, typing {}, palette {}, tour {:?})",
+                "no button named like \"{text}\" (ready {:?}, confirm {}, palette {}, tour {:?})",
                 st.ready,
                 st.session.confirm,
-                h.ctx.egui_wants_keyboard_input(),
                 st.palette.is_some(),
                 st.tour_step
             )
         });
-    n.click_accesskit();
+    n.invoke_accessible_default_action();
     steps(h, 2);
 }
 
-fn click_nav(h: &mut Harness<'_, App>, label: &str) {
-    h.get_by_role_and_label(egui::accesskit::Role::Button, label)
-        .click_accesskit();
-    steps(h, 3);
+/// Click the button called exactly `name`.
+fn click_exact(h: &mut Harness, name: &str) {
+    use i_slint_backend_testing::AccessibleRole as R;
+    let n = h
+        .query_all_by_label_contains(name)
+        .find(|n| {
+            n.accessible_label().as_deref() == Some(name)
+                && matches!(n.accessible_role(), Some(R::Button) | Some(R::Checkbox))
+        })
+        .unwrap_or_else(|| panic!("nothing called {name}"));
+    n.invoke_accessible_default_action();
+    steps(h, 2);
+}
+
+fn click_nav(h: &mut Harness, label: &str) {
+    click_exact(h, label);
 }
 
 #[test]
@@ -85,13 +296,15 @@ fn click_through_the_app() {
         );
 
     let p2 = paths.clone();
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1280.0, 860.0))
-        .build_eframe(move |cc| App::new(cc, p2, Logger::new(None), None, None));
+    let mut h = Harness::new(
+        App::new(Waker::none(), p2, Logger::new(None), None, None),
+        1280.0,
+        860.0,
+    );
     // Let the start-up checks finish, then sign in to the stand-in GitHub.
     wait_until(&mut h, "start-up checks", |a| a.env.checked);
     {
-        let a = h.state_mut();
+        let mut a = h.state_mut();
         a.env.git = true;
         a.env.gh = true;
         a.env.login = Some("selftest-user".into());
@@ -119,18 +332,21 @@ fn click_through_the_app() {
     click_nav(&mut h, "Settings");
 
     // Settings: the update channel and the theme switch.
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Stable")
-        .click_accesskit();
-    steps(&mut h, 2);
-    assert_eq!(h.state().config.update_channel, "stable");
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Light")
-        .click_accesskit();
-    steps(&mut h, 3);
-    assert!(ui::is_light(), "Light theme didn't apply");
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Dark")
-        .click_accesskit();
-    steps(&mut h, 3);
-    assert!(!ui::is_light());
+    // (Pick the channel this build isn't on already: a stable build starts
+    // on Stable, a beta on Beta.)
+    let other = if h.state().config.beta_updates() {
+        "Stable"
+    } else {
+        "Beta"
+    };
+    click_exact(&mut h, other);
+    assert_eq!(h.state().config.update_channel, other.to_lowercase());
+    click_exact(&mut h, "Light");
+    steps(&mut h, 1);
+    assert!(h.light(), "Light theme didn't apply");
+    click_exact(&mut h, "Dark");
+    steps(&mut h, 1);
+    assert!(!h.light());
 
     // Stage & check a zip.
     click_nav(&mut h, "Stage");
@@ -195,7 +411,7 @@ fn click_through_the_app() {
     // valid) isn't "ready": no pop-up, and the review page can't push.
     {
         let c = (*h.state().session.checks.clone().unwrap()).clone();
-        let a = h.state_mut();
+        let mut a = h.state_mut();
         a.session.tag = "not a version".into();
         a.ready.clear();
         a.session.review_when_ready = true;
@@ -213,13 +429,13 @@ fn click_through_the_app() {
         .next()
         .expect("the review page's push button");
     assert!(
-        egui_kittest::kittest::NodeT::accesskit_node(&push).is_disabled(),
+        is_disabled(&push),
         "the review page could push past a blocker"
     );
     // The review page says why (and the list's row too).
     assert!(h.query_all_by_label_contains("Blocked:").count() > 0);
     {
-        let a = h.state_mut();
+        let mut a = h.state_mut();
         a.session.confirm = false;
         a.session.tag = "v0.2.0".into();
         a.session.review_when_ready = false;
@@ -231,7 +447,7 @@ fn click_through_the_app() {
     // drawn in between must not lose the Ready card.
     {
         let c = (*h.state().session.checks.clone().unwrap()).clone();
-        let a = h.state_mut();
+        let mut a = h.state_mut();
         a.ready.clear();
         a.busy = Some("Checking demo-app".into());
         a.session.review_when_ready = true;
@@ -427,7 +643,7 @@ fn click_through_the_app() {
     // Finished (pushed, nothing left to follow): it says it's leaving the
     // list, can be kept, and otherwise leaves after a minute.
     {
-        let a = h.state_mut();
+        let mut a = h.state_mut();
         a.build = None;
         a.session.outcome.as_mut().unwrap().nothing_to_push = false;
     }
@@ -479,9 +695,11 @@ fn help_shortcuts_palette_and_tour() {
     };
     cfg.save(&paths).unwrap();
     let p2 = paths.clone();
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1280.0, 860.0))
-        .build_eframe(move |cc| App::new(cc, p2, Logger::new(None), None, None));
+    let mut h = Harness::new(
+        App::new(Waker::none(), p2, Logger::new(None), None, None),
+        1280.0,
+        860.0,
+    );
     // Let the start-up checks finish first (they may switch to Settings).
     wait_until(&mut h, "start-up checks", |a| a.env.checked);
     steps(&mut h, 3);
@@ -501,29 +719,29 @@ fn help_shortcuts_palette_and_tour() {
     assert!(Config::load(&paths).tour_seen, "the tour is remembered");
 
     // Ctrl+K, type, Enter.
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+    h.key("k", true, false);
     steps(&mut h, 2);
     assert!(h.state().palette.is_some(), "Ctrl+K opens the palette");
-    h.event(egui::Event::Text("health".into()));
+    h.type_into("Find a command", "health");
     steps(&mut h, 2);
-    h.key_press(egui::Key::Enter);
+    h.key(crate::gui::keys::ENTER, false, false);
     steps(&mut h, 3);
     assert!(h.state().palette.is_none());
     assert_eq!(h.state().tab, Tab::Health, "Enter ran the command");
 
     // Ctrl+1 and Ctrl+, go to tabs.
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num1);
+    h.key("1", true, false);
     steps(&mut h, 2);
     assert_eq!(h.state().tab, Tab::Stage);
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    h.key(",", true, false);
     steps(&mut h, 2);
     assert_eq!(h.state().tab, Tab::Settings);
 
     // F1 lists the shortcuts; Esc closes it.
-    h.key_press(egui::Key::F1);
+    h.key(crate::gui::keys::F1, false, false);
     steps(&mut h, 2);
     assert!(h.query_by_label_contains("Find any command").is_some());
-    h.key_press(egui::Key::Escape);
+    h.key(crate::gui::keys::ESCAPE, false, false);
     steps(&mut h, 2);
     assert!(!h.state().show_shortcuts);
 
@@ -531,7 +749,7 @@ fn help_shortcuts_palette_and_tour() {
     click_nav(&mut h, "Settings");
     click_button(&mut h, "Take the tour");
     assert_eq!(h.state().tour_step, Some(0));
-    h.key_press(egui::Key::Escape);
+    h.key(crate::gui::keys::ESCAPE, false, false);
     steps(&mut h, 2);
     assert_eq!(h.state().tour_step, None);
 }
@@ -556,9 +774,11 @@ fn every_screen_names_its_controls() {
     };
     cfg.save(&paths).unwrap();
     let p2 = paths.clone();
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1280.0, 2400.0))
-        .build_eframe(move |cc| App::new(cc, p2, Logger::new(None), None, None));
+    let mut h = Harness::new(
+        App::new(Waker::none(), p2, Logger::new(None), None, None),
+        1280.0,
+        2400.0,
+    );
     wait_until(&mut h, "start-up checks", |a| a.env.checked);
     for tab in [
         Tab::Stage,
@@ -628,12 +848,14 @@ fn several_projects_at_once() {
     );
 
     let p2 = paths.clone();
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1280.0, 860.0))
-        .build_eframe(move |cc| App::new(cc, p2, Logger::new(None), None, None));
+    let mut h = Harness::new(
+        App::new(Waker::none(), p2, Logger::new(None), None, None),
+        1280.0,
+        860.0,
+    );
     wait_until(&mut h, "start-up checks", |a| a.env.checked);
     {
-        let a = h.state_mut();
+        let mut a = h.state_mut();
         a.env.git = true;
         a.env.gh = true;
         a.env.login = Some("selftest-user".into());
@@ -724,7 +946,7 @@ fn several_projects_at_once() {
     h.state_mut().select_slot(first);
     steps(&mut h, 2);
     assert_eq!(h.state().session.slug, "slow-one");
-    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowDown);
+    h.key(crate::gui::keys::DOWN, false, true);
     steps(&mut h, 2);
     assert_eq!(h.state().session.slug, "quick-two");
     // Everything going on lists both.
@@ -797,13 +1019,13 @@ fn several_projects_at_once() {
     // Esc with Ctrl+K open closes only Ctrl+K, not the page as well.
     h.state_mut().palette = Some(help::Palette::default());
     steps(&mut h, 2);
-    h.key_press(egui::Key::Escape);
+    h.key(crate::gui::keys::ESCAPE, false, false);
     steps(&mut h, 2);
     assert!(h.state().palette.is_none());
     assert!(!h.state().ready.is_empty(), "one Esc, one thing closed");
     // Close the pop-up, unblock it, and open it again (from the command
     // palette's command): both now.
-    h.key_press(egui::Key::Escape);
+    h.key(crate::gui::keys::ESCAPE, false, false);
     steps(&mut h, 2);
     // A pop-up holding only blocked projects has nothing to push: it closes.
     {
@@ -827,7 +1049,22 @@ fn several_projects_at_once() {
         .with_slot(slow_id, |a| a.session.tag = "v1.0.0".into());
     h.state_mut().run_cmd(help::Cmd::PushAll);
     steps(&mut h, 2);
-    assert!(h.state().batch.rows.iter().all(|r| r.will_push()));
+    assert!(
+        h.state().batch.rows.iter().all(|r| r.will_push()),
+        "{:?}",
+        h.state()
+            .batch
+            .rows
+            .iter()
+            .map(|r| (
+                r.slug.clone(),
+                r.ticked,
+                r.blocker.clone(),
+                r.caution.clone(),
+                r.ack
+            ))
+            .collect::<Vec<_>>()
+    );
     // The button waits half a second after the pop-up opens.
     h.state_mut().batch.opened = Some(Instant::now() - Duration::from_secs(1));
     steps(&mut h, 2);
@@ -890,9 +1127,11 @@ fn builds_are_followed_again_after_a_restart() {
     }];
     util::write_json(&paths.state_dir.join("builds.json"), &saved).unwrap();
     let p2 = paths.clone();
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1280.0, 860.0))
-        .build_eframe(move |cc| App::new(cc, p2, Logger::new(None), None, None));
+    let mut h = Harness::new(
+        App::new(Waker::none(), p2, Logger::new(None), None, None),
+        1280.0,
+        860.0,
+    );
     steps(&mut h, 3);
     let rows = h.state().slot_views();
     assert_eq!(rows.len(), 1, "{rows:?}");
@@ -905,7 +1144,6 @@ fn builds_are_followed_again_after_a_restart() {
 
 #[test]
 fn every_settings_section_can_be_reached_from_the_list() {
-    use egui_kittest::kittest::NodeT;
     let _window = one_window();
     let d = tempfile::tempdir().unwrap();
     let paths = AppPaths::under(&d.path().join("app"));
@@ -917,9 +1155,11 @@ fn every_settings_section_can_be_reached_from_the_list() {
     cfg.save(&paths).unwrap();
     let p2 = paths.clone();
     // The window size people have: the last sections used to be out of reach.
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1120.0, 800.0))
-        .build_eframe(move |cc| App::new(cc, p2, Logger::new(None), None, None));
+    let mut h = Harness::new(
+        App::new(Waker::none(), p2, Logger::new(None), None, None),
+        1120.0,
+        800.0,
+    );
     wait_until(&mut h, "start-up checks", |a| a.env.checked);
     h.state_mut().tab = Tab::Settings;
     steps(&mut h, 4);
@@ -928,32 +1168,266 @@ fn every_settings_section_can_be_reached_from_the_list() {
         "a wide window lists the sections down the side"
     );
     for (name, heading) in [
-        ("Updates", "UPDATES"),
-        ("Appearance", "APPEARANCE"),
-        ("GitHub account", "GITHUB ACCOUNT"),
-        ("Folders & defaults", "FOLDERS & DEFAULTS"),
-        ("Checks", "CHECKS BEFORE PUSHING"),
-        ("Privacy", "PRIVACY"),
-        ("Help", "HELP"),
-        ("About", "ABOUT"),
+        ("Updates", "Updates"),
+        ("Appearance", "Appearance"),
+        ("GitHub account", "GitHub account"),
+        ("Folders & defaults", "Folders & defaults"),
+        ("Checks", "Checks before pushing"),
+        ("Privacy", "Privacy"),
+        ("Help", "Help"),
+        ("About", "About"),
     ] {
-        h.get_by_role_and_label(egui::accesskit::Role::Button, name)
-            .click_accesskit();
-        // Scrolling there is animated.
-        for _ in 0..40 {
-            h.step();
-        }
+        // In the side list (the narrow page has the same names as links).
+        let item = h
+            .query_all_by_label_contains(name)
+            .find(|n| {
+                n.accessible_label().as_deref() == Some(name)
+                    && n.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button)
+            })
+            .unwrap_or_else(|| panic!("{name} isn't in the list"));
+        item.invoke_accessible_default_action();
+        steps(&mut h, 3);
         assert_eq!(
-            h.state().settings_seen,
-            name,
+            h.state().settings_picked,
+            Some(name),
             "{name} isn't lit after clicking it"
         );
-        let top = h
-            .get_by_label(heading)
-            .accesskit_node()
-            .bounding_box()
-            .map(|r| r.y0)
-            .unwrap_or(f64::MAX);
+        let heading_el = h
+            .query_all_by_label_contains(heading)
+            .find(|n| {
+                n.accessible_label().as_deref() == Some(heading)
+                    && n.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Text)
+                    // On the page, not in the list down its left.
+                    && n.absolute_position().x > 236.0 + 214.0
+            })
+            .unwrap_or_else(|| panic!("no heading {heading}"));
+        let top = heading_el.absolute_position().y;
         assert!(top < 200.0, "{name} didn't come to the top (at {top})");
     }
+}
+
+#[test]
+fn a_website_project_is_checked_before_its_push() {
+    let _window = one_window();
+    let d = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(&d.path().join("app"));
+    paths.ensure().unwrap();
+    let mut cfg = Config::load(&paths);
+    cfg.workspace_dir = d.path().join("ws").display().to_string();
+    cfg.check_for_updates = false;
+    cfg.tour_seen = true;
+    cfg.fallback_git_name = "StowLock Test".into();
+    cfg.fallback_git_email = "test@example.invalid".into();
+    cfg.save(&paths).unwrap();
+    let sb = crate::fixtures::Sandbox::new(&d.path().join("sb")).unwrap();
+    let good = sb.zip(
+        "my-site-v1.0.0.zip",
+        &[
+            (
+                "index.html",
+                b"<a href=\"about.html\">About</a><link href=\"style.css\" rel=\"stylesheet\">\n",
+                0o644,
+            ),
+            ("about.html", b"<a href=\"index.html\">Home</a>\n", 0o644),
+            ("style.css", b"body { margin: 0 }\n", 0o644),
+        ],
+    );
+    let broken = sb.zip(
+        "other-site-v1.0.1.zip",
+        &[
+            ("index.html", b"<a href=\"about.html\">About</a>\n", 0o644),
+            ("style.css", b"body { margin: 0 }\n", 0o644),
+        ],
+    );
+    let p2 = paths.clone();
+    let mut h = Harness::new(
+        App::new(Waker::none(), p2, Logger::new(None), None, None),
+        1280.0,
+        860.0,
+    );
+    wait_until(&mut h, "start-up checks", |a| a.env.checked);
+    {
+        let mut a = h.state_mut();
+        a.env.git = true;
+        a.env.gh = true;
+        a.env.login = Some("selftest-user".into());
+        a.gh = Arc::new(crate::github::FakeGh::new(&d.path().join("gh")));
+    }
+    steps(&mut h, 2);
+
+    // A site whose links all lead somewhere: ready to push, and the checks
+    // say what they looked at.
+    h.state_mut().load_zip(good);
+    steps(&mut h, 3);
+    click_button(&mut h, "Stage & check");
+    wait_until(&mut h, "checks", |a| {
+        a.session.checks.is_some() && a.busy.is_none()
+    });
+    steps(&mut h, 2);
+    let summary = h
+        .state()
+        .session
+        .checks
+        .as_ref()
+        .unwrap()
+        .tests
+        .summary
+        .clone();
+    assert!(summary.contains("2 pages"), "{summary}");
+    assert!(h.query_by_label_contains("Push v1.0.0 to GitHub").is_some());
+
+    // A link to a page that isn't there: the push is held, and it says why.
+    let id = h.state().slot_id;
+    h.state_mut().remove_slot(id);
+    steps(&mut h, 2);
+    h.state_mut().load_zip(broken);
+    steps(&mut h, 3);
+    click_button(&mut h, "Stage & check");
+    wait_until(&mut h, "checks", |a| {
+        a.session
+            .checks
+            .as_ref()
+            .is_some_and(|c| c.tests.summary.contains("broken link"))
+            && a.busy.is_none()
+    });
+    steps(&mut h, 2);
+    assert!(h.query_by_label_contains("Push v1.0.1 to GitHub").is_none());
+    assert!(h.get_all_by_label_contains("1 broken link").count() > 0);
+}
+
+/// Pictures of each screen, drawn in memory (not a check: run by hand with
+/// `cargo test screens -- --ignored`, then look at /tmp/stowlock-screens).
+#[test]
+#[ignore]
+fn screens() {
+    use slint::platform::software_renderer::{
+        MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
+    };
+    struct P(Rc<MinimalSoftwareWindow>);
+    impl slint::platform::Platform for P {
+        fn create_window_adapter(
+            &self,
+        ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+    let out = std::path::Path::new("/tmp/stowlock-screens");
+    std::fs::create_dir_all(out).unwrap();
+    let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(P(win.clone()))).unwrap();
+    let (wd, ht) = (1180u32, 820u32);
+    let d = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(&d.path().join("app"));
+    paths.ensure().unwrap();
+    let mut cfg = Config::load(&paths);
+    cfg.workspace_dir = d.path().join("ws").display().to_string();
+    cfg.check_for_updates = false;
+    cfg.rust_update_check = false;
+    cfg.tour_seen = true;
+    cfg.install_notice_dismissed = true;
+    cfg.theme = std::env::var("STOWLOCK_SHOT_THEME").unwrap_or_else(|_| "dark".into());
+    cfg.fallback_git_name = "StowLock Test".into();
+    cfg.fallback_git_email = "test@example.invalid".into();
+    cfg.save(&paths).unwrap();
+    let zip = crate::fixtures::Sandbox::new(&d.path().join("sb"))
+        .unwrap()
+        .zip(
+            "demo-app-v0.2.0.zip",
+            &[
+                ("main.py", b"print('hi')\n", 0o644),
+                (
+                    "test_main.py",
+                    b"def test_ok():\n    assert 1 + 1 == 2\n",
+                    0o644,
+                ),
+            ],
+        );
+    let w = MainWindow::new().unwrap();
+    let shell = Rc::new(RefCell::new(Shell::new(App::new(
+        Waker::none(),
+        paths.clone(),
+        Logger::new(None),
+        None,
+        None,
+    ))));
+    shell.borrow().regions.attach(&w);
+    w.show().unwrap();
+    win.set_size(slint::PhysicalSize::new(wd, ht));
+    let frame = |n: usize| {
+        for _ in 0..n {
+            let _ = shell.borrow_mut().frame(&w);
+            slint::platform::update_timers_and_animations();
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+    };
+    let shot = |name: &str| {
+        win.request_redraw();
+        let mut buf = vec![PremultipliedRgbaColor::default(); (wd * ht) as usize];
+        win.draw_if_needed(|r| {
+            r.render(&mut buf, wd as usize);
+        });
+        let bytes: Vec<u8> = buf
+            .iter()
+            .flat_map(|p| [p.red, p.green, p.blue, 255])
+            .collect();
+        let f = std::fs::File::create(out.join(format!("{name}.png"))).unwrap();
+        let mut e = png::Encoder::new(f, wd, ht);
+        e.set_color(png::ColorType::Rgba);
+        e.set_depth(png::BitDepth::Eight);
+        e.write_header().unwrap().write_image_data(&bytes).unwrap();
+    };
+    let wait = |what: &str, f: &dyn Fn(&App) -> bool| {
+        for _ in 0..1500 {
+            frame(1);
+            if f(&shell.borrow().app) {
+                return;
+            }
+        }
+        panic!("timed out: {what}");
+    };
+    wait("start-up", &|a| a.env.checked);
+    {
+        let mut s = shell.borrow_mut();
+        let a = &mut s.app;
+        a.env.git = true;
+        a.env.gh = true;
+        a.env.login = Some("selftest-user".into());
+        a.gh = Arc::new(crate::github::FakeGh::new(&d.path().join("gh")));
+        a.build_poll = (0, 1);
+    }
+    frame(3);
+    shot("01-stage-empty");
+    shell.borrow_mut().app.load_zip(zip.clone());
+    frame(3);
+    shot("02-stage-loaded");
+    shell.borrow_mut().app.stage();
+    frame(8);
+    shot("03-checking");
+    wait("checks", &|a| {
+        a.session.checks.is_some() && a.busy.is_none()
+    });
+    frame(3);
+    shot("04-ready");
+    shell.borrow_mut().app.open_review();
+    frame(3);
+    shot("05-review");
+    shell.borrow_mut().app.session.confirm = false;
+    for (tab, name) in [
+        (Tab::Projects, "06-projects"),
+        (Tab::History, "07-history"),
+        (Tab::Health, "08-health"),
+        (Tab::Report, "09-report"),
+        (Tab::Settings, "10-settings"),
+    ] {
+        if tab == Tab::Report {
+            shell.borrow_mut().app.open_bug_report();
+        }
+        shell.borrow_mut().app.tab = tab;
+        frame(4);
+        shot(name);
+    }
+    shell.borrow_mut().app.tab = Tab::Stage;
+    shell.borrow_mut().app.palette = Some(help::Palette::default());
+    frame(3);
+    shot("11-palette");
 }

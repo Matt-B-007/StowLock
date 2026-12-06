@@ -1,0 +1,8 @@
+{
+  "name": "stowlock/sample",
+  "description": "StowLock's PHP sample",
+  "license": "GPL-3.0-or-later",
+  "require": {},
+  "autoload": { "psr-4": { "Sample\\": "src/" } },
+  "scripts": { "test": "php tests/run.php" }
+}
