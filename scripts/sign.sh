@@ -26,6 +26,17 @@ say() {
     printf '%s\n' "$*"
 }
 
+# minisign 2 makes post-quantum (SLH-DSA) keys unless asked for Ed25519 with
+# -E. StowLock's keys, and every installed StowLock that checks an update,
+# are Ed25519, so it's asked for whenever this minisign knows -E (2 or
+# newer; 0.11 and 0.12 don't, and make Ed25519 anyway).
+ed25519_flag() {
+    major="$(minisign -v 2>&1 | sed -n 's/^minisign \([0-9][0-9]*\)\..*/\1/p' | head -n 1)"
+    if [ -n "$major" ] && [ "$major" -ge 2 ]; then
+        printf '%s' "-E"
+    fi
+}
+
 # The key line of a .pub or .key file (the line that isn't the comment).
 key_line() {
     grep -v '^untrusted comment:' "$1" | grep -m1 .
@@ -90,8 +101,20 @@ sign_files() {
     chmod 600 "$key"
     printf '%s\n' "$MINISIGN_SECRET_KEY" | tr -d '\r' > "$key"
     for f in "$@"; do
-        if ! minisign -S -s "$key" -m "$f" -t "$APP $tag" < /dev/null; then
-            say "Signing $f failed. If it said the secret key couldn't be loaded, the"
+        # The key file decides the kind of signature (no -E here: that's for
+        # making a key). The signature's file is named outright: minisign 2
+        # would otherwise write a .minisig2 beside it.
+        if ! said="$(minisign -S -s "$key" -m "$f" -x "$f.minisig" -t "$APP $tag" < /dev/null 2>&1)"; then
+            # minisign's own words on the same line, so a summary keeps them.
+            said="$(printf '%s' "$said" | tr '\n' ' ')"
+            if [ -n "${DRY_RUN:-}" ]; then
+                # A key minisign made a moment ago: the secret isn't involved.
+                say "Signing $f failed with a key minisign had just made. minisign said: $said"
+                rm -f "$key"
+                return 1
+            fi
+            say "Signing $f failed. minisign said: $said"
+            say "If it said the secret key couldn't be loaded, the"
             say "MINISIGN_SECRET_KEY secret's contents are wrong; the workflow is fine."
             secret_fix_hint
             rm -f "$key"
@@ -106,9 +129,9 @@ verify_files() {
     primary="$(key_line "$PRIMARY_PUB_FILE")"
     backup="$(key_line "$BACKUP_PUB_FILE")"
     for f in "$@"; do
-        if minisign -V -q -P "$primary" -m "$f" 2>/dev/null; then
+        if minisign -V -q -P "$primary" -m "$f" -x "$f.minisig" 2>/dev/null; then
             say "$f: signed with the primary key"
-        elif minisign -V -q -P "$backup" -m "$f" 2>/dev/null; then
+        elif minisign -V -q -P "$backup" -m "$f" -x "$f.minisig" 2>/dev/null; then
             say "$f: signed with the backup key"
         else
             say "$f.minisig doesn't verify with either public key, so nothing was published."
@@ -120,26 +143,41 @@ verify_files() {
 # Sign and verify with a throwaway key, and make sure bad secrets and
 # strangers' signatures are refused. Runs on every push.
 dry_run() {
-    work="$(mktemp -d "${TMPDIR:-/tmp}/sign-dry-run.XXXXXX")"
+    work="$(mktemp -d "${TMPDIR:-/tmp}/sign-dry-run.XXXXXX")" || {
+        say "Dry run: couldn't make a temporary folder in ${TMPDIR:-/tmp}."
+        return 1
+    }
     trap 'rm -rf "$work"' EXIT
-    minisign -G -W -f -p "$work/test.pub" -s "$work/test.key" > /dev/null
+    version="$(minisign -v 2>&1 | head -n 1)"
+    # shellcheck disable=SC2046 # the flag is empty or one word
+    if ! out="$(minisign -G $(ed25519_flag) -W -f -p "$work/test.pub" -s "$work/test.key" 2>&1)"; then
+        say "Dry run: minisign ($version) couldn't make a throwaway key. minisign said: $(printf '%s' "$out" | tr '\n' ' ')"
+        return 1
+    fi
     printf 'abc  stowlock-linux-x86_64\n' > "$work/SHA256SUMS"
     MINISIGN_SECRET_KEY="$(cat "$work/test.key")"
     export MINISIGN_SECRET_KEY
-    sign_files v0.0.0-dry-run "$work/SHA256SUMS" > /dev/null || return 1
-    if ! PRIMARY_PUB_FILE="$work/test.pub" verify_files "$work/SHA256SUMS" > /dev/null; then
-        say "Dry run: a signature from the test key didn't verify."
+    # Each part runs in its own subshell: its output is kept to show if it
+    # fails (and its traps don't replace this one's).
+    if ! out="$(DRY_RUN=1 sign_files v0.0.0-dry-run "$work/SHA256SUMS" 2>&1)"; then
+        say "Dry run: signing with a throwaway key failed (minisign: $version):"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    if ! out="$(PRIMARY_PUB_FILE="$work/test.pub" verify_files "$work/SHA256SUMS" 2>&1)"; then
+        say "Dry run: a signature from the test key didn't verify (minisign: $version):"
+        printf '%s\n' "$out"
         return 1
     fi
     # The real keys must refuse a stranger's signature.
-    if verify_files "$work/SHA256SUMS" > /dev/null 2>&1; then
+    if (verify_files "$work/SHA256SUMS") > /dev/null 2>&1; then
         say "Dry run: StowLock's public keys accepted a stranger's signature."
         return 1
     fi
     # Common paste mistakes must be caught before signing.
     only_key="$(key_line "$work/test.key")"
     for bad in "" "$only_key" "$(cat "$work/test.pub")"; do
-        if MINISIGN_SECRET_KEY="$bad" check_secret > /dev/null 2>&1; then
+        if (MINISIGN_SECRET_KEY="$bad" check_secret) > /dev/null 2>&1; then
             say "Dry run: a wrongly pasted secret wasn't caught."
             return 1
         fi

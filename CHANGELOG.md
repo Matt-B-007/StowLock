@@ -19,6 +19,7 @@ A new look, drawn a new way: StowLock is all Rust now, with its window made in S
 ### For packagers
 - StowLock now links fontconfig and FreeType (installed on every desktop). Building needs their development files; the AUR package depends on `fontconfig` and `freetype2`.
 - The click-through tests use Slint's testing backend: they click through the real window, without a screen, as a screen reader would.
+- The release signing works with minisign 2 (released December 4, 2026), which makes post-quantum keys by default: StowLock's signatures stay Ed25519 (`-E`), so every installed StowLock can still check its updates. The signing dry run now says why it failed, and cleans up after itself.
 
 ## [0.5.0-beta.1] - 2026-12-06
 

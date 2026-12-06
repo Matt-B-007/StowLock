@@ -272,7 +272,7 @@ export component RowView inherits Rectangle {
             height: min(code.preferred-height + 16px, 360px);
             Flickable {
                 x: 10px; y: 8px; width: parent.width - 20px; height: parent.height - 16px;
-                viewport-height: code.preferred-height;
+                content-height: code.preferred-height;
                 code := TextInput {
                     width: parent.width;
                     text: r.text; read-only: true; wrap: word-wrap; single-line: false;
