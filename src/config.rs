@@ -146,6 +146,8 @@ pub struct Config {
     pub attempts_seen: String,
     /// How many projects are checked at the same time (1 or 2).
     pub checks_at_once: u32,
+    /// Unpack and check a zip as soon as it's added (no Stage & check click).
+    pub auto_check: bool,
     /// Show a pop-up when a project's checks pass and it's ready to push.
     pub ready_popup: bool,
     /// Run workflow jobs that use a container (Arch, Fedora…) here, with
@@ -199,6 +201,7 @@ impl Default for Config {
             attempt_days: 30,
             attempts_seen: String::new(),
             checks_at_once: 1,
+            auto_check: true,
             ready_popup: true,
             container_jobs: false,
             use_xwayland: true,

@@ -230,6 +230,9 @@ struct Session {
     older_ack: bool,
     /// Open the review window by itself once the checks pass.
     review_when_ready: bool,
+    /// Added with "Start the checks when a zip is added" on: when, so the
+    /// checks start by themselves once nothing stands in the way.
+    auto_stage: Option<Instant>,
     outcome: Option<PushOutcome>,
     /// The release notes shown on the review page (read once per version).
     review_notes: Option<(String, Option<String>)>,
@@ -291,6 +294,7 @@ impl Session {
             last_tag: String::new(),
             older_ack: false,
             review_when_ready: false,
+            auto_stage: None,
             outcome: None,
             review_notes: None,
             review_files: Vec::new(),
@@ -1133,6 +1137,7 @@ impl Frames for App {
         }
         screen.notice = std::mem::take(&mut self.notice);
         self.tidy_slots();
+        self.start_added_zips();
         self.show_progress_outside();
         // A toast waits while a pop-up is open, so two things don't talk at
         // once (docs/notices.md); it shows when the pop-up closes.

@@ -68,6 +68,8 @@ component ItemView inherits Rectangle {
             font-family: it.style == "mono" || it.style == "small-mono" ? Theme.mono-font : it.style == "strong" || it.style == "heading" ? Theme.strong-font : it.style == "display" ? Theme.display-font : Theme.body-font;
             accessible-role: text;
             accessible-label: it.text;
+            // Room kept for this many lines (src/doc.rs Txt::lines).
+            min-height: it.fraction * self.font-size * 1.4;
         }
         if it.kind == "icon": Text {
             text: it.text; font-family: Theme.icon-font; font-size: it.size > 0 ? it.size * 1px : 15px;
@@ -269,10 +271,20 @@ export component RowView inherits Rectangle {
             border-radius: 8px;
             background: Theme.control.with-alpha(0.8);
             border-width: 1px; border-color: Theme.border;
-            height: min(code.preferred-height + 16px, 360px);
-            Flickable {
+            // A live log (r.on) keeps one size and follows its newest line,
+            // unless you've scrolled up to read.
+            height: r.on ? 260px : min(code.preferred-height + 16px, 360px);
+            fl := Flickable {
                 x: 10px; y: 8px; width: parent.width - 20px; height: parent.height - 16px;
                 content-height: code.preferred-height;
+                property <bool> at-end: true;
+                flicked => { self.at-end = self.content-y <= -(self.content-height - self.height) + 6px; }
+                changed content-height => {
+                    if r.on && self.at-end { self.content-y = min(0px, self.height - self.content-height); }
+                }
+                init => {
+                    if r.on { self.content-y = min(0px, self.height - self.content-height); }
+                }
                 code := TextInput {
                     width: parent.width;
                     text: r.text; read-only: true; wrap: word-wrap; single-line: false;

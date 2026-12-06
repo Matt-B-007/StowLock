@@ -285,6 +285,8 @@ fn click_through_the_app() {
     cfg.check_for_updates = false;
     cfg.theme = "dark".into();
     cfg.tour_seen = true;
+    // The Stage & check button is what's tested (the automatic start has its own test).
+    cfg.auto_check = false;
     cfg.fallback_git_name = "StowLock Test".into();
     cfg.fallback_git_email = "test@example.invalid".into();
     cfg.save(&paths).unwrap();
@@ -826,6 +828,8 @@ fn several_projects_at_once() {
     cfg.check_for_updates = false;
     cfg.theme = "dark".into();
     cfg.tour_seen = true;
+    // The Stage & check button is what's tested (the automatic start has its own test).
+    cfg.auto_check = false;
     cfg.fallback_git_name = "StowLock Test".into();
     cfg.fallback_git_email = "test@example.invalid".into();
     cfg.save(&paths).unwrap();
@@ -1116,6 +1120,8 @@ fn builds_are_followed_again_after_a_restart() {
     let mut cfg = Config::load(&paths);
     cfg.check_for_updates = false;
     cfg.tour_seen = true;
+    // The Stage & check button is what's tested (the automatic start has its own test).
+    cfg.auto_check = false;
     cfg.save(&paths).unwrap();
     let saved = vec![slots::SavedWatch {
         owner: "selftest-user".into(),
@@ -1152,6 +1158,8 @@ fn every_settings_section_can_be_reached_from_the_list() {
     cfg.workspace_dir = d.path().join("ws").display().to_string();
     cfg.check_for_updates = false;
     cfg.tour_seen = true;
+    // The Stage & check button is what's tested (the automatic start has its own test).
+    cfg.auto_check = false;
     cfg.save(&paths).unwrap();
     let p2 = paths.clone();
     // The window size people have: the last sections used to be out of reach.
@@ -1216,6 +1224,8 @@ fn a_website_project_is_checked_before_its_push() {
     cfg.workspace_dir = d.path().join("ws").display().to_string();
     cfg.check_for_updates = false;
     cfg.tour_seen = true;
+    // The Stage & check button is what's tested (the automatic start has its own test).
+    cfg.auto_check = false;
     cfg.fallback_git_name = "StowLock Test".into();
     cfg.fallback_git_email = "test@example.invalid".into();
     cfg.save(&paths).unwrap();
@@ -1324,6 +1334,8 @@ fn screens() {
     cfg.check_for_updates = false;
     cfg.rust_update_check = false;
     cfg.tour_seen = true;
+    // The Stage & check button is what's tested (the automatic start has its own test).
+    cfg.auto_check = false;
     cfg.install_notice_dismissed = true;
     cfg.theme = std::env::var("STOWLOCK_SHOT_THEME").unwrap_or_else(|_| "dark".into());
     cfg.fallback_git_name = "StowLock Test".into();
@@ -1430,4 +1442,266 @@ fn screens() {
     shell.borrow_mut().app.palette = Some(help::Palette::default());
     frame(3);
     shot("11-palette");
+}
+
+/// Diagnostic: a real check of a three-job project, noting every time
+/// something already on screen moves up or down while the checks run.
+/// `cargo test --bin stowlock layout_while_checking -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn layout_while_checking() {
+    let _one = one_window();
+    let d = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(&d.path().join("app"));
+    paths.ensure().unwrap();
+    let mut cfg = Config::load(&paths);
+    cfg.workspace_dir = d.path().join("ws").display().to_string();
+    cfg.check_for_updates = false;
+    cfg.rust_update_check = false;
+    cfg.tour_seen = true;
+    // The Stage & check button is what's tested (the automatic start has its own test).
+    cfg.auto_check = false;
+    cfg.install_notice_dismissed = true;
+    cfg.fallback_git_name = "StowLock Test".into();
+    cfg.fallback_git_email = "test@example.invalid".into();
+    cfg.save(&paths).unwrap();
+    let wf = b"name: CI\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - name: First step\n        run: sleep 2; echo one\n      - name: Second step with a much longer name than the first one has\n        run: sleep 2; echo two\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Check shell scripts (bash -n + shellcheck), Python (pyflakes, ruff format --check) and the version files (scripts/check.sh shell python)\n        run: sleep 2; echo lint\n      - name: Short\n        run: sleep 2; echo s\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Build it\n        run: sleep 2; echo build\n";
+    let zip = crate::fixtures::Sandbox::new(&d.path().join("sb"))
+        .unwrap()
+        .zip(
+            "demo-app-v0.2.0.zip",
+            &[
+                ("main.py", b"print('hi')\n", 0o644),
+                (
+                    "test_main.py",
+                    b"def test_ok():\n    assert 1 + 1 == 2\n",
+                    0o644,
+                ),
+                (".github/workflows/ci.yml", wf, 0o644),
+            ],
+        );
+    let app = App::new(
+        crate::gui::Waker::none(),
+        paths.clone(),
+        Logger::new(None),
+        None,
+        None,
+    );
+    let mut h = Harness::new(app, 1000.0, 760.0);
+    wait_until(&mut h, "start-up", |a| a.env.checked);
+    {
+        let mut a = h.state_mut();
+        a.env.git = true;
+        a.env.gh = true;
+        a.env.login = Some("selftest-user".into());
+        a.gh = Arc::new(crate::github::FakeGh::new(&d.path().join("gh")));
+    }
+    h.step();
+    h.state_mut().load_zip(zip);
+    for _ in 0..3 {
+        h.step();
+    }
+    h.state_mut().stage();
+    let snap = |h: &Harness| -> Vec<(String, f32, f32)> {
+        h.w.root_element()
+            .query_descendants()
+            .match_predicate(|e| e.accessible_label().is_some_and(|l| !l.trim().is_empty()))
+            .find_all()
+            .into_iter()
+            .map(|e| {
+                (
+                    e.accessible_label().unwrap().to_string()
+                        + &format!(" @x{:.0}", e.absolute_position().x),
+                    e.absolute_position().y,
+                    e.size().height,
+                )
+            })
+            .collect()
+    };
+    let mut last = snap(&h);
+    let mut moves = 0;
+    let start = std::time::Instant::now();
+    loop {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let now = snap(&h);
+        let once =
+            |v: &Vec<(String, f32, f32)>, l: &str| v.iter().filter(|(x, _, _)| x == l).count() == 1;
+        for (label, y, ht) in &now {
+            if !once(&now, label) || !once(&last, label) {
+                continue;
+            }
+            if let Some((_, oy, oh)) = last.iter().find(|(l, _, _)| l == label) {
+                if (y - oy).abs() > 0.5 || (ht - oh).abs() > 0.5 {
+                    moves += 1;
+                    let l: String = label.chars().take(60).collect();
+                    println!(
+                        "{:>5.1}s  {l:<60}  y {oy:.0}→{y:.0}  h {oh:.0}→{ht:.0}",
+                        start.elapsed().as_secs_f32()
+                    );
+                }
+            }
+        }
+        last = now;
+        let done = {
+            let a = h.state();
+            a.session.checks.is_some() && a.busy.is_none()
+        };
+        if done || start.elapsed().as_secs() > 120 {
+            break;
+        }
+    }
+    println!("moves while checking: {moves}");
+
+    // GitHub's build after a push: jobs appear, steps change, the estimate
+    // goes over time.
+    {
+        let mut a = h.state_mut();
+        a.session.outcome = Some(crate::pipeline::PushOutcome {
+            tag: Some("v0.2.0".into()),
+            ..Default::default()
+        });
+        a.build = Some(BuildWatch {
+            id: 1,
+            owner: "selftest-user".into(),
+            slug: a.session.slug.clone(),
+            tag: Some("v0.2.0".into()),
+            commit: "abc".into(),
+            status: Some(crate::github::Build::Running {
+                url: "https://example.invalid".into(),
+            }),
+            local_passed: true,
+            dismissed: false,
+            progress: None,
+        });
+    }
+    h.step();
+    h.step();
+    let mut last = snap(&h);
+    let mut moves = 0;
+    let now0 = chrono::Utc::now().timestamp();
+    let step_names = [
+        "Set up job",
+        "The window's font libraries (fontconfig, FreeType)",
+        "Run the tests (scripts/check.sh tests; Qt libraries check, then pytest) with a long name that goes on and on",
+        "Lint",
+    ];
+    for f in 0..40u32 {
+        {
+            let mut a = h.state_mut();
+            let b = a.build.as_mut().unwrap();
+            if f >= 4 {
+                let n_jobs = if f < 12 { 1 } else { 2 };
+                let jobs = (0..n_jobs)
+                    .map(|j| crate::github::JobProgress {
+                        name: if j == 0 {
+                            "Checks (Ubuntu)".into()
+                        } else {
+                            "Arch".into()
+                        },
+                        status: "in_progress".into(),
+                        conclusion: String::new(),
+                        done: (f as usize / 6) % 4,
+                        steps: 4,
+                        current: step_names[(f as usize / 6) % 4].into(),
+                    })
+                    .collect();
+                b.progress = Some(crate::github::BuildProgress {
+                    started: Some(now0 - 60 * f as i64),
+                    typical_secs: Some(600),
+                    jobs,
+                    typicals: Vec::new(),
+                });
+            }
+        }
+        h.step();
+        let now = snap(&h);
+        let once =
+            |v: &Vec<(String, f32, f32)>, l: &str| v.iter().filter(|(x, _, _)| x == l).count() == 1;
+        for (label, y, ht) in &now {
+            if !once(&now, label) || !once(&last, label) {
+                continue;
+            }
+            if let Some((_, oy, oh)) = last.iter().find(|(l, _, _)| l == label) {
+                if (y - oy).abs() > 0.5 || (ht - oh).abs() > 0.5 {
+                    moves += 1;
+                    let l: String = label.chars().take(60).collect();
+                    println!("frame {f:>2}  {l:<60}  y {oy:.0}→{y:.0}  h {oh:.0}→{ht:.0}");
+                }
+            }
+        }
+        last = now;
+    }
+    println!("moves while GitHub builds: {moves}");
+}
+
+/// With "Start the checks when a zip is added" on (the default), a zip is
+/// unpacked and checked with no click; off, it waits for Stage & check.
+#[test]
+fn an_added_zip_starts_its_checks_by_itself() {
+    added_zip(true);
+}
+
+#[test]
+fn an_added_zip_waits_for_the_button_when_asked() {
+    added_zip(false);
+}
+
+fn added_zip(auto: bool) {
+    {
+        let _window = one_window();
+        let d = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(&d.path().join("app"));
+        paths.ensure().unwrap();
+        let mut cfg = Config::load(&paths);
+        assert!(cfg.auto_check, "on by default");
+        cfg.workspace_dir = d.path().join("ws").display().to_string();
+        cfg.check_for_updates = false;
+        cfg.rust_update_check = false;
+        cfg.tour_seen = true;
+        cfg.auto_check = auto;
+        cfg.fallback_git_name = "StowLock Test".into();
+        cfg.fallback_git_email = "test@example.invalid".into();
+        cfg.save(&paths).unwrap();
+        let zip = crate::fixtures::Sandbox::new(&d.path().join("sb"))
+            .unwrap()
+            .zip(
+                "demo-app-v0.2.0.zip",
+                &[("main.py", b"print('hi')\n", 0o644)],
+            );
+        let mut h = Harness::new(
+            App::new(Waker::none(), paths.clone(), Logger::new(None), None, None),
+            1180.0,
+            820.0,
+        );
+        wait_until(&mut h, "start-up", |a| a.env.checked);
+        {
+            let mut a = h.state_mut();
+            a.env.git = true;
+            a.env.gh = true;
+            a.env.login = Some("selftest-user".into());
+            a.gh = Arc::new(crate::github::FakeGh::new(&d.path().join("gh")));
+        }
+        h.step();
+        h.state_mut().load_zip(zip);
+        if auto {
+            wait_until(&mut h, "the checks to start by themselves", |a| {
+                a.session.stage.is_some() || a.busy.is_some()
+            });
+            wait_until(&mut h, "the checks to finish", |a| {
+                a.session.checks.is_some() && a.busy.is_none()
+            });
+        } else {
+            let t = std::time::Instant::now();
+            while t.elapsed() < std::time::Duration::from_millis(1500) {
+                h.step();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let a = h.state();
+            assert!(
+                a.session.stage.is_none() && a.busy.is_none(),
+                "it started without the click"
+            );
+        }
+    }
 }

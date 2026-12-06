@@ -231,6 +231,9 @@ impl App {
                 };
             }
         }
+        if self.config.auto_check {
+            s.auto_stage = Some(Instant::now());
+        }
         let label = format!("Stage {}", s.slug);
         self.place_session(s);
         if self.replace_ask.is_some() {
@@ -431,6 +434,67 @@ impl App {
     }
 
     /// Stage & check: now, or in line if other projects are being checked.
+    /// Why Stage & check can't be pressed now (said beside the button).
+    pub(super) fn stage_blocker(&self) -> Option<String> {
+        let s = &self.session;
+        let folder_ok =
+            s.mode == Mode::Update || !s.local_exists || s.local_is_ours || s.replace_local;
+        if let Some(p) = detect::name_problem(&s.slug) {
+            Some(p)
+        } else if !folder_ok && s.deleted_on_github {
+            Some("This repo was deleted on GitHub: tick \"Create it again\" above, or type another name.".to_string())
+        } else if !folder_ok {
+            Some("A folder with this name already exists: tick \"Replace the existing folder\" above, or type another name.".to_string())
+        } else {
+            None
+        }
+    }
+
+    /// Zips just added start their checks by themselves (Settings › Checks),
+    /// once GitHub's list of repos is in (it decides new repo or update).
+    /// Anything that needs a decision first (a name problem, a folder in the
+    /// way) leaves it to the Stage & check button.
+    pub(super) fn start_added_zips(&mut self) {
+        if self.replace_ask.is_some() {
+            return;
+        }
+        let ids: Vec<u64> = self
+            .slot_views()
+            .iter()
+            .map(|v| v.id)
+            .chain(std::iter::once(self.slot_id))
+            .collect();
+        for id in ids {
+            self.with_slot(id, |a| {
+                let Some(at) = a.session.auto_stage else {
+                    return;
+                };
+                let s = &a.session;
+                if s.zip.is_none()
+                    || s.stage.is_some()
+                    || s.archive_only
+                    || s.queued.is_some()
+                    || a.busy.is_some()
+                    || a.error.is_some()
+                    || !a.config.auto_check
+                    || a.stage_blocker().is_some()
+                {
+                    a.session.auto_stage = None;
+                    return;
+                }
+                let owner = s.owner.to_ascii_lowercase();
+                // A moment to see what was added; and the repo list.
+                let wait = Duration::from_millis(700);
+                if at.elapsed() < wait || a.repos_loading.contains(&owner) {
+                    a.repaint_after(Duration::from_millis(150));
+                    return;
+                }
+                a.session.auto_stage = None;
+                a.stage();
+            });
+        }
+    }
+
     pub(super) fn stage(&mut self) {
         if self.session.zip.is_none() || self.busy.is_some() {
             return;

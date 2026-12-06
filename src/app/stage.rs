@@ -948,7 +948,9 @@ impl App {
             r.ring(frac, &big, small, doc::ACCENT);
             r.text(t(head).heading());
         });
-        d.text(muted(line));
+        // Its words change as the estimate does: two lines kept, so the
+        // job list below stays put.
+        d.text(muted(line).lines(2));
         self.repaint_after(Duration::from_secs(1));
     }
 

@@ -239,6 +239,11 @@ impl App {
                     c.sandbox_checks = on && bwrap;
                 }
                 d.setting_switch(
+                    &mut c.auto_check,
+                    "Start the checks when a zip is added",
+                    "Unpacks and checks it straight away, with no Stage & check click. Nothing goes to GitHub until you push.",
+                );
+                d.setting_switch(
                     &mut c.block_on_secrets,
                     "Block pushes with possible secrets",
                     "Keys and passwords found in the project stop the push until you check them. You can mark a finding as not a secret.",

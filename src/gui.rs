@@ -219,62 +219,144 @@ impl Region {
         ModelRc::from(self.model.clone())
     }
 
-    /// Change only what changed: a row whose items are the same kinds keeps
-    /// its controls (and their focus), with new words or values.
+    /// Change only what changed. Rows and the things in them are matched by
+    /// what they are (their kind and control names), not by where they sit,
+    /// so a line appearing above a button, or a spinner beside it, doesn't
+    /// rebuild the button: a click in progress, and keyboard focus, survive.
     pub fn sync(&mut self, rows: &[RowSpec]) {
-        for (i, new) in rows.iter().enumerate() {
-            if i < self.last.len() {
-                let old = &self.last[i];
-                if old == new {
-                    continue;
-                }
-                let same_shape = old.kind == new.kind
-                    && old.items.len() == new.items.len()
-                    && old
-                        .items
-                        .iter()
-                        .zip(&new.items)
-                        .all(|(a, b)| a.kind == b.kind && a.id == b.id);
-                if same_shape {
-                    let im = &self.items[i];
-                    for (j, (a, b)) in old.items.iter().zip(&new.items).enumerate() {
-                        if a != b {
-                            im.set_row_data(j, to_item(b));
+        let old_keys: Vec<String> = self.last.iter().map(row_key).collect();
+        let new_keys: Vec<String> = rows.iter().map(row_key).collect();
+        let mut at = 0; // where we are in the model
+        for step in diff(&old_keys, &new_keys) {
+            match step {
+                Step::Keep(o, n) => {
+                    let old = &self.last[o];
+                    let new = &rows[n];
+                    if old != new {
+                        let im = &self.items[at];
+                        sync_items(im, &old.items, &new.items);
+                        let mut oh = old.clone();
+                        let mut nh = new.clone();
+                        oh.items.clear();
+                        nh.items.clear();
+                        if oh != nh {
+                            self.model
+                                .set_row_data(at, to_row(new, ModelRc::from(im.clone())));
                         }
                     }
-                    let head_changed = {
-                        let mut o = old.clone();
-                        let mut n = new.clone();
-                        o.items.clear();
-                        n.items.clear();
-                        o != n
-                    };
-                    if head_changed {
-                        self.model
-                            .set_row_data(i, to_row(new, ModelRc::from(im.clone())));
-                    }
-                } else {
+                    at += 1;
+                }
+                Step::Remove(_) => {
+                    self.model.remove(at);
+                    self.items.remove(at);
+                }
+                Step::Insert(n) => {
                     let im = Rc::new(VecModel::from(
-                        new.items.iter().map(to_item).collect::<Vec<_>>(),
+                        rows[n].items.iter().map(to_item).collect::<Vec<_>>(),
                     ));
                     self.model
-                        .set_row_data(i, to_row(new, ModelRc::from(im.clone())));
-                    self.items[i] = im;
+                        .insert(at, to_row(&rows[n], ModelRc::from(im.clone())));
+                    self.items.insert(at, im);
+                    at += 1;
                 }
-            } else {
-                let im = Rc::new(VecModel::from(
-                    new.items.iter().map(to_item).collect::<Vec<_>>(),
-                ));
-                self.model.push(to_row(new, ModelRc::from(im.clone())));
-                self.items.push(im);
             }
-        }
-        while self.model.row_count() > rows.len() {
-            self.model.remove(self.model.row_count() - 1);
-            self.items.pop();
         }
         self.last = rows.to_vec();
     }
+}
+
+/// What a row is, for matching it with last frame's: its kind, name and the
+/// controls in it (not its words, which change as things run).
+fn row_key(r: &RowSpec) -> String {
+    let mut k = format!("{}|{}|{}", r.kind, r.card, r.id);
+    for i in r.items.iter().filter(|i| !i.id.is_empty()) {
+        k.push('|');
+        k.push_str(&i.id);
+    }
+    k
+}
+
+fn item_key(i: &ItemSpec) -> String {
+    format!("{}|{}", i.kind, i.id)
+}
+
+/// The items of a row brought in step, keeping the ones that stayed.
+fn sync_items(im: &VecModel<Item>, old: &[ItemSpec], new: &[ItemSpec]) {
+    let ok: Vec<String> = old.iter().map(item_key).collect();
+    let nk: Vec<String> = new.iter().map(item_key).collect();
+    let mut at = 0;
+    for step in diff(&ok, &nk) {
+        match step {
+            Step::Keep(o, n) => {
+                if old[o] != new[n] {
+                    im.set_row_data(at, to_item(&new[n]));
+                }
+                at += 1;
+            }
+            Step::Remove(_) => {
+                im.remove(at);
+            }
+            Step::Insert(n) => {
+                im.insert(at, to_item(&new[n]));
+                at += 1;
+            }
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Step {
+    Keep(usize, usize),
+    Remove(usize),
+    Insert(usize),
+}
+
+/// The steps from `old` to `new` keeping as much as can be kept (longest
+/// common run, after the same start and end are set aside).
+fn diff(old: &[String], new: &[String]) -> Vec<Step> {
+    let mut head = 0;
+    while head < old.len() && head < new.len() && old[head] == new[head] {
+        head += 1;
+    }
+    let mut tail = 0;
+    while tail < old.len() - head
+        && tail < new.len() - head
+        && old[old.len() - 1 - tail] == new[new.len() - 1 - tail]
+    {
+        tail += 1;
+    }
+    let (o, n) = (&old[head..old.len() - tail], &new[head..new.len() - tail]);
+    let mut steps: Vec<Step> = (0..head).map(|i| Step::Keep(i, i)).collect();
+    // The middle: a table of the longest common runs.
+    let (h, w) = (o.len(), n.len());
+    let mut t = vec![0u32; (h + 1) * (w + 1)];
+    for i in (0..h).rev() {
+        for j in (0..w).rev() {
+            t[i * (w + 1) + j] = if o[i] == n[j] {
+                t[(i + 1) * (w + 1) + j + 1] + 1
+            } else {
+                t[(i + 1) * (w + 1) + j].max(t[i * (w + 1) + j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < h || j < w {
+        if i < h && j < w && o[i] == n[j] {
+            steps.push(Step::Keep(head + i, head + j));
+            i += 1;
+            j += 1;
+        } else if j < w && (i == h || t[i * (w + 1) + j + 1] >= t[(i + 1) * (w + 1) + j]) {
+            steps.push(Step::Insert(head + j));
+            j += 1;
+        } else {
+            steps.push(Step::Remove(head + i));
+            i += 1;
+        }
+    }
+    for k in 0..tail {
+        steps.push(Step::Keep(old.len() - tail + k, new.len() - tail + k));
+    }
+    steps
 }
 
 /// The window's lists of rows.
@@ -697,5 +779,186 @@ mod tests {
         };
         assert!(k.is("K", true));
         assert!(!k.is("K", false));
+    }
+
+    #[test]
+    fn diff_keeps_what_stayed() {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let steps = diff(&v(&["a", "b", "c"]), &v(&["a", "x", "b", "c"]));
+        assert_eq!(
+            steps,
+            vec![
+                Step::Keep(0, 0),
+                Step::Insert(1),
+                Step::Keep(1, 2),
+                Step::Keep(2, 3)
+            ]
+        );
+        let steps = diff(&v(&["s", "t", "b"]), &v(&["t", "b"]));
+        assert_eq!(
+            steps,
+            vec![Step::Remove(0), Step::Keep(1, 0), Step::Keep(2, 1)]
+        );
+        let steps = diff(&v(&["a", "b"]), &v(&["c"]));
+        assert_eq!(
+            steps.iter().filter(|s| matches!(s, Step::Keep(..))).count(),
+            0
+        );
+        assert_eq!(diff(&v(&[]), &v(&["a"])), vec![Step::Insert(0)]);
+        assert_eq!(diff(&v(&["a"]), &v(&[])), vec![Step::Remove(0)]);
+    }
+
+    /// A real mouse press and release on a button, with the app drawing
+    /// again in between (as it does several times a second while checks
+    /// run). The click must get through: a person shouldn't have to click
+    /// twice.
+    mod clicks_survive_redraws {
+        use super::*;
+        use crate::doc::Doc;
+        use i_slint_backend_testing::ElementHandle;
+        use slint::platform::{PointerEventButton, WindowEvent};
+
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+        type Build = dyn Fn(&mut Doc, u32);
+
+        fn rows(build: &Build, n: u32) -> Vec<RowSpec> {
+            let mut ev = Events::default();
+            let mut d = Doc::new("main", &mut ev, 800.0);
+            build(&mut d, n);
+            d.into_rows()
+        }
+
+        /// Press on the button called `name`, redraw with frames 1..=redraws,
+        /// release where it now is; true when the click arrived.
+        fn click_through(build: &Build, name: &str, redraws: u32) -> bool {
+            let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+            i_slint_backend_testing::init_no_event_loop();
+            let w = MainWindow::new().expect("the window");
+            let regions = Rc::new(RefCell::new(Regions::default()));
+            regions.borrow().attach(&w);
+            let got = Rc::new(RefCell::new(Vec::<String>::new()));
+            {
+                let g = got.clone();
+                w.on_act(move |id| g.borrow_mut().push(id.to_string()));
+            }
+            w.window().set_size(slint::LogicalSize::new(900.0, 700.0));
+            w.show().expect("shown");
+            regions.borrow_mut().main.sync(&rows(build, 0));
+            slint::platform::update_timers_and_animations();
+            let find = |w: &MainWindow| -> ElementHandle {
+                let found = ElementHandle::find_by_accessible_label(w, name).next();
+                found.unwrap_or_else(|| panic!("no button {name}"))
+            };
+            let centre = |e: &ElementHandle| {
+                let p = e.absolute_position();
+                let s = e.size();
+                slint::LogicalPosition::new(p.x + s.width / 2.0, p.y + s.height / 2.0)
+            };
+            let at = centre(&find(&w));
+            w.window()
+                .dispatch_event(WindowEvent::PointerMoved { position: at });
+            w.window().dispatch_event(WindowEvent::PointerPressed {
+                position: at,
+                button: PointerEventButton::Left,
+            });
+            for n in 1..=redraws {
+                regions.borrow_mut().main.sync(&rows(build, n));
+                slint::platform::update_timers_and_animations();
+            }
+            let at = centre(&find(&w));
+            w.window()
+                .dispatch_event(WindowEvent::PointerMoved { position: at });
+            w.window().dispatch_event(WindowEvent::PointerReleased {
+                position: at,
+                button: PointerEventButton::Left,
+            });
+            slint::platform::update_timers_and_animations();
+            let ok = !got.borrow().is_empty();
+            let _ = w.hide();
+            ok
+        }
+
+        #[test]
+        fn nothing_changes() {
+            let b: &Build = &|d, _| {
+                d.row(|r| {
+                    r.button("Go");
+                });
+            };
+            assert!(click_through(b, "Go", 3));
+        }
+
+        #[test]
+        fn words_beside_it_tick() {
+            let b: &Build = &|d, n| {
+                d.row(|r| {
+                    r.muted(format!("Running for {n} s"));
+                    r.fill();
+                    r.button("Stop");
+                });
+            };
+            assert!(click_through(b, "Stop", 3));
+        }
+
+        #[test]
+        fn a_spinner_comes_and_goes_beside_it() {
+            let b: &Build = &|d, n| {
+                d.row(|r| {
+                    if n % 2 == 1 {
+                        r.spinner();
+                    }
+                    r.muted("Checking");
+                    r.fill();
+                    r.button("Stop");
+                });
+            };
+            assert!(click_through(b, "Stop", 3));
+        }
+
+        #[test]
+        fn a_row_below_comes_and_goes() {
+            let b: &Build = &|d, n| {
+                d.row(|r| {
+                    r.button("Stop");
+                });
+                if n % 2 == 1 {
+                    d.text("A check finished");
+                }
+                d.row(|r| r.progress(n as f32 / 4.0, 300));
+            };
+            assert!(click_through(b, "Stop", 3));
+        }
+
+        #[test]
+        fn a_row_above_changes_kind_at_the_same_height() {
+            let b: &Build = &|d, n| {
+                if n % 2 == 1 {
+                    d.row(|r| {
+                        r.spinner();
+                        r.muted("Tests");
+                    });
+                } else {
+                    d.text("Tests");
+                }
+                d.row(|r| {
+                    r.button("Stop");
+                });
+            };
+            assert!(click_through(b, "Stop", 3));
+        }
+
+        #[test]
+        fn the_card_around_it_redraws() {
+            let b: &Build = &|d, n| {
+                d.card(|d| {
+                    d.heading_with(&format!("Checks · {n} of 8"), |_| {});
+                    d.row(|r| {
+                        r.button("Stop");
+                    });
+                });
+            };
+            assert!(click_through(b, "Stop", 3));
+        }
     }
 }

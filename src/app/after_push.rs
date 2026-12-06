@@ -130,11 +130,13 @@ impl App {
                         .map(|f| format!(" ({}% of the steps are done)", (f * 100.0) as u32))
                         .unwrap_or_default();
                     let basis = match progress.typical_secs {
-                        Some(t) if overdue => format!("This build is taking longer than this project's usual {} min, so the time left now goes by the steps GitHub has finished{steps}. Some steps take longer than others, so it's a rough guess.", (t + 30) / 60),
-                        Some(t) => format!("This project's recent builds took about {} min, so this is a good guess, not a promise: GitHub sometimes queues a build first.", (t + 30) / 60),
-                        None => "There's no earlier build to go by yet, so this shows the steps instead of a time.".to_string(),
+                        Some(t) if overdue => format!("Longer than this project's usual {} min, so the time left goes by the steps finished{steps}: a rough guess.", (t + 30) / 60),
+                        Some(t) => format!("Recent builds took about {} min: a good guess, not a promise (GitHub sometimes queues a build first).", (t + 30) / 60),
+                        None => "No earlier build to go by yet, so this shows the steps instead of a time.".to_string(),
                     };
-                    d.text(muted(format!("{started}{basis}")).small());
+                    // Its words change as the build goes: room for two
+                    // lines kept, so the jobs below stay put.
+                    d.text(muted(format!("{started}{basis}")).small().lines(2));
                     d.row(|r| {
                         r.text(muted("You'll get a desktop notification when it's done.").small());
                         if url.is_some() {
@@ -142,11 +144,11 @@ impl App {
                         }
                         r.fill();
                     });
+                    // Before GitHub lists its jobs: a lane where the first
+                    // one will be, the same height.
                     if progress.jobs.is_empty() {
-                        d.row(|r| {
-                            r.spinner();
-                            r.muted("Waiting for GitHub to start…");
-                        });
+                        d.lane("GitHub", "Waiting for GitHub to start…", ui::Lane::Waiting.state(), "", 0.0);
+                        d.space(4.0);
                     }
                     for j in &progress.jobs {
                         let lane = match (j.status.as_str(), j.conclusion.as_str()) {

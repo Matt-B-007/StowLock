@@ -59,7 +59,7 @@ impl App {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        d.code(&text.join("\n"), "Log");
+        d.code_tail(&text.join("\n"), "Log");
     }
 
     pub(super) fn action_bar(&mut self, d: &mut Doc) {
@@ -99,18 +99,8 @@ impl App {
             return;
         }
         let Some(_) = s.stage.as_ref() else {
-            let folder_ok =
-                s.mode == Mode::Update || !s.local_exists || s.local_is_ours || s.replace_local;
             // Why the button can't be pressed, said beside it.
-            let why = if let Some(p) = detect::name_problem(&s.slug) {
-                Some(p)
-            } else if !folder_ok && s.deleted_on_github {
-                Some("This repo was deleted on GitHub: tick \"Create it again\" above, or type another name.".to_string())
-            } else if !folder_ok {
-                Some("A folder with this name already exists: tick \"Replace the existing folder\" above, or type another name.".to_string())
-            } else {
-                None
-            };
+            let why = self.stage_blocker();
             if let Some(b) = &busy {
                 self.busy_line(d, b);
                 return;
@@ -121,9 +111,11 @@ impl App {
                     r.icon(ui::icon::CIRCLE_X, doc::ERROR);
                     r.text(t(why).tone(doc::ERROR));
                 } else {
-                    r.text(muted(
-                        "Unpack and check the project. Nothing goes to GitHub yet.",
-                    ));
+                    r.text(muted(if s.auto_stage.is_some() {
+                        "Starting the checks… Nothing goes to GitHub yet."
+                    } else {
+                        "Unpack and check the project. Nothing goes to GitHub yet."
+                    }));
                 }
                 go = r.add(
                     B::primary("Stage & check")

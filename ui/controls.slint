@@ -73,6 +73,10 @@ export component Btn inherits Rectangle {
         clicked => { root.clicked(); }
     }
     fs := FocusScope {
+        // It lies over the button: if it took focus on a press, it would
+        // swallow the press, and the first click would only select the
+        // button. Tab still reaches it from the keyboard.
+        focus-on-click: false;
         key-pressed(e) => {
             if root.enabled && (e.text == " " || e.text == "\n") { root.clicked(); return accept; }
             return reject;

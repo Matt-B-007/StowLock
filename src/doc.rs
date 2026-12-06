@@ -93,6 +93,9 @@ pub struct Txt {
     pub center: bool,
     pub width: i32,
     pub tip: String,
+    /// Room kept for this many lines, so words that change while something
+    /// runs don't move what's below.
+    pub lines: u8,
 }
 
 impl Txt {
@@ -155,6 +158,11 @@ impl Txt {
     }
     pub fn tip(mut self, tip: impl Into<String>) -> Self {
         self.tip = tip.into();
+        self
+    }
+    /// Always as tall as `n` lines (it can still wrap to more).
+    pub fn lines(mut self, n: u8) -> Self {
+        self.lines = n;
         self
     }
 }
@@ -407,6 +415,15 @@ impl<'a> Doc<'a> {
         let mut row = RowSpec::new("code");
         row.text = text.into();
         row.sub = label.into();
+        self.push(row);
+    }
+
+    /// A live log: one size, following its newest line.
+    pub fn code_tail(&mut self, text: &str, label: &str) {
+        let mut row = RowSpec::new("code");
+        row.text = text.into();
+        row.sub = label.into();
+        row.on = true;
         self.push(row);
     }
 
@@ -747,6 +764,7 @@ impl<'d, 'a> Row<'d, 'a> {
                 String::new()
             },
             size: t.width,
+            fraction: f32::from(t.lines),
             enabled: true,
             ..Default::default()
         });

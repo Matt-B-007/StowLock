@@ -4,6 +4,18 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.6.0-beta.2] - 2026-12-06
+
+Buttons work on the first click, the window holds still while checks run, and a zip starts its checks by itself.
+
+### Fixed
+- **Buttons needed two clicks.** Every button has an invisible layer for keyboard focus, and the first press went to that layer (to select the button) instead of the button, so only the second click did anything. The first click works now; Tab still moves between buttons.
+- **A click could be lost while something updated beside it.** Lines on screen are now matched by what they are rather than where they sit, so a spinner or a new line next to a button no longer rebuilds the button halfway through your click (or takes its keyboard focus).
+- **The window moved while checks ran.** Explanations whose words change mid-run (the time left, GitHub's build estimate) keep the same height. "Waiting for GitHub to start" holds the place of the first job, and the build estimate is worded to fit. The open log keeps one size and follows its newest line, staying where you are if you've scrolled up to read.
+
+### Changed
+- **Checks start when a zip is added**, with no Stage & check click. StowLock waits for your GitHub repo list first, so it knows whether this is a new repo or an update. Anything that needs a decision (a name that won't work, a folder in the way) still waits for you. Nothing goes to GitHub until you push. Turn it off in Settings › Checks › "Start the checks when a zip is added".
+
 ## [0.6.0-beta.1] - 2026-12-06
 
 A new look, drawn a new way: StowLock is all Rust now, with its window made in Slint instead of egui, and cards, buttons, status lights and pictures rendered in Blender. Everything the app did before, it still does; this beta is for finding anything the move missed.
