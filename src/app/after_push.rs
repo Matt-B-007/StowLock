@@ -281,7 +281,7 @@ impl App {
                         }
                     }
                     // The fix first: Copy for AI, then Re-run and the log.
-                    d.row(|r| {
+                    d.row_wrap(|r| {
                         copy_ai = r.add(B::primary("Copy fix prompt for AI").icon(ui::icon::COPY));
                         rerun = r.add(
                             B::button("Re-run on GitHub")

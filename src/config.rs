@@ -147,6 +147,7 @@ pub struct Config {
     /// How many projects are checked at the same time (1 or 2).
     pub checks_at_once: u32,
     /// Unpack and check a zip as soon as it's added (no Stage & check click).
+    /// Off by default: you may want to change something first.
     pub auto_check: bool,
     /// Show a pop-up when a project's checks pass and it's ready to push.
     pub ready_popup: bool,
@@ -201,7 +202,7 @@ impl Default for Config {
             attempt_days: 30,
             attempts_seen: String::new(),
             checks_at_once: 1,
-            auto_check: true,
+            auto_check: false,
             ready_popup: true,
             container_jobs: false,
             use_xwayland: true,
@@ -214,7 +215,7 @@ impl Default for Config {
 
 /// The settings layout this build writes. Raise it (and add a step to
 /// `migrate`) whenever a setting is renamed or its meaning changes.
-pub const SETTINGS_VERSION: u32 = 2;
+pub const SETTINGS_VERSION: u32 = 3;
 /// Keep a backup of the settings at most this often, and this many of them.
 const BACKUP_EVERY_SECS: u64 = 15 * 60;
 const BACKUPS_KEPT: usize = 5;
@@ -233,6 +234,12 @@ fn migrate(mut t: toml::Table) -> toml::Table {
             // it doesn't start by itself for them.
             1 => {
                 t.insert("tour_seen".into(), toml::Value::Boolean(true));
+            }
+            // 2 → 3: starting the checks by themselves was on by default
+            // (0.6.0-beta.2 to beta.5); now it's off, so you can change
+            // something first. Everyone upgrading gets the new default once.
+            2 => {
+                t.insert("auto_check".into(), toml::Value::Boolean(false));
             }
             _ => {}
         }
@@ -370,6 +377,17 @@ mod tests {
         let partial = Config::load(&paths);
         assert!(!partial.default_private);
         assert_eq!(partial.archive_mode, "move");
+    }
+
+    #[test]
+    fn checks_wait_for_the_button_again_after_upgrading() {
+        let c = parse("settings_version = 2\nauto_check = true\n").expect("parses");
+        assert!(!c.auto_check);
+        assert_eq!(c.settings_version, SETTINGS_VERSION);
+        // Turned on again afterwards: kept.
+        let c = parse("settings_version = 3\nauto_check = true\n").expect("parses");
+        assert!(c.auto_check);
+        assert!(!Config::default().auto_check);
     }
 
     #[test]

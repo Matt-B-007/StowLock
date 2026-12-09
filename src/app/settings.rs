@@ -81,15 +81,7 @@ impl App {
         if !self.settings_side {
             d.title("Settings", "Saved as you change them");
             d.space(6.0);
-            let mut pick = None;
-            d.row(|r| {
-                for s in SETTINGS_SECTIONS {
-                    if r.link(s) {
-                        pick = Some(s);
-                    }
-                }
-            });
-            if let Some(s) = pick {
+            if let Some(s) = d.links(&SETTINGS_SECTIONS) {
                 self.settings_jump = Some(s);
                 self.settings_picked = Some(s);
             }
@@ -241,7 +233,7 @@ impl App {
                 d.setting_switch(
                     &mut c.auto_check,
                     "Start the checks when a zip is added",
-                    "Unpacks and checks it straight away, with no Stage & check click. Nothing goes to GitHub until you push.",
+                    "Unpacks and checks it straight away, with no Stage & check click (off: you can change the details first). Nothing goes to GitHub until you push.",
                 );
                 d.setting_switch(
                     &mut c.block_on_secrets,

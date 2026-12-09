@@ -4,6 +4,26 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.6.0-beta.6] - 2026-12-08
+
+Everything fits its window, from the smallest size it allows, and checks wait for you again.
+
+### Changed
+- **Checks wait for Stage & check again.** Starting the checks as soon as a zip is added is off by default, so you can change the name, version or details first. It was on by default since beta.2, so upgrading turns it off once; turn it back on in Settings › Checks › "Start the checks when a zip is added".
+
+### Fixed
+- **Pages were cut off on the right in smaller windows.** At the window's smallest size (760 px), the Settings page and the Stage page were wider than the window: Settings' switches and fields were out of sight. Now:
+  - Settings' section links go onto as many lines as they need.
+  - A row of buttons goes on to another line when it doesn't fit, everywhere (Copy for AI, Copy fix prompt for AI, Run, Push, Help, Report).
+  - The steps along the top (Zip, Where it goes, Check, Review, GitHub build) show only the current step's name when there's no room for all of them; the others keep theirs as a tip.
+  - The repo name field can be narrower, so the Repo name line fits.
+  - The Settings list down the left is shown by the window's width alone: a page pushed wide used to bring it in where there was no room.
+- **A long GitHub name pushed the sidebar's account line out of the sidebar.** It's shortened there with "…"; the tip has it in full.
+- **A package server refusing a download looked like a broken project.** "429 Too Many Requests" or a 502 from a package server (Maven Central does this to GitHub's shared machines) now says so in the result: not your code, try again in a few minutes. The Languages workflow tries such a sample once more after a minute.
+
+### For developers
+- A test opens every page and pop-up at four window sizes (760×540 to 1600×1000) and fails when anything needs more width than it gets; the window reports it itself while testing (`Fit.check`, ui/theme.slint).
+
 ## [0.6.0-beta.5] - 2026-12-08
 
 ### Added

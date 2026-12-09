@@ -1059,7 +1059,9 @@ impl Frames for App {
 
         // Settings: its sections down the left in a wide window.
         // (Measured on the window: the list itself takes room from the page.)
-        let room = (self.input.window_width - 236.0).max(self.page_width);
+        // Only the window counts: the page can be pushed wider by what's in
+        // it, which used to bring the list in where there's no room for it.
+        let room = self.input.window_width - 236.0;
         self.settings_side = self.tab == Tab::Settings && room >= 820.0;
         if self.settings_side {
             let mut d = Doc::new("subnav", ev, 190.0);

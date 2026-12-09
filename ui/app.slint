@@ -3,13 +3,13 @@
 // action bar), a pop-up over it, a toast and tooltips. What each holds comes
 // from Rust (src/gui.rs) as rows; clicks and typing go back the same way.
 
-import { Theme, Focus, Jump } from "theme.slint";
+import { Theme, Focus, Jump, Fit } from "theme.slint";
 import { Frame9 } from "frame.slint";
 import { DocView, Row, Item } from "doc.slint";
 import { Btn } from "controls.slint";
 import { ScrollView, Palette } from "std-widgets.slint";
 
-export { Theme, Focus, Row, Item }
+export { Theme, Focus, Fit, Row, Item }
 
 export component MainWindow inherits Window {
     in property <string> window-title: "StowLock";
@@ -35,6 +35,9 @@ export component MainWindow inherits Window {
     out property <length> page-width: page.visible-width;
     out property <length> page-height: page.visible-height;
     out property <length> page-content-height: max(content.min-height, content.preferred-height);
+    // What the page's contents need across (tests: more than page-width means
+    // the page is cut off on the right).
+    out property <length> page-min-width: content.min-width;
     out property <length> window-width: root.width;
     out property <length> window-height: root.height;
 

@@ -84,6 +84,19 @@ impl App {
             .clone()
             .map(|l| format!("{l} · signed in"))
             .unwrap_or_else(|| "Not signed in".into());
+        // The sidebar is narrow and a link doesn't wrap: a long GitHub name
+        // (up to 39 letters) is shortened here; the tip has it in full.
+        let shown = match &signed_in {
+            Some(l) if who.chars().count() > 24 => {
+                let short: String = l.chars().take(20).collect();
+                if short.len() < l.len() {
+                    format!("{short}…")
+                } else {
+                    short
+                }
+            }
+            _ => who.clone(),
+        };
         let mut open = false;
         d.row(|r| {
             r.orb(if signed_in.is_some() {
@@ -92,7 +105,7 @@ impl App {
                 doc::WARNING
             });
             open = r.add(
-                B::link(&who)
+                B::link(&shown)
                     .name(format!("{who}: account and updates"))
                     .tip(format!("{who}: account and updates")),
             );

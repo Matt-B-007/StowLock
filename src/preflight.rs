@@ -2189,6 +2189,25 @@ fn tool_root(program: &str, home: &Path) -> Option<PathBuf> {
 
 /// The built-in checks for the languages in `langs`: run in a copy of the
 /// project, with each tool's downloads cached between checks.
+/// When a step failed because packages couldn't be downloaded (no internet,
+/// or a package server refusing: "429 Too Many Requests", a 502), what to add
+/// to the summary: it isn't the project's code, and trying later may pass.
+pub fn download_trouble(transcript: &str) -> Option<&'static str> {
+    let offline = crate::re!(
+        r"Name or service not known|Could not resolve host|Temporary failure in name resolution|Network is unreachable|getaddrinfo (?:ENOTFOUND|EAI_AGAIN)"
+    );
+    let refused = crate::re!(
+        r"(?i)status code:? (?:429|50[234])\b|\b429 Too Many Requests|Too Many Requests for url|HTTP (?:error )?(?:429|50[234])\b"
+    );
+    if offline.is_match(transcript) {
+        Some(" (couldn't reach the internet to download packages)")
+    } else if refused.is_match(transcript) {
+        Some(" (a package server refused the download for now, too many requests or a server error: not your code; try again in a few minutes)")
+    } else {
+        None
+    }
+}
+
 fn run_lang(dir: &Path, stack: Stack, env: &TestEnv) -> TestResult {
     let start = Instant::now();
     let holder = tempfile::tempdir();
@@ -2289,14 +2308,7 @@ fn run_lang(dir: &Path, stack: Stack, env: &TestEnv) -> TestResult {
                 .map(|c| format!(" · {}", with_failed_names(c, &transcript)))
                 .unwrap_or_default();
             // Packages that couldn't be downloaded: say so, it's not the code.
-            let offline = crate::re!(
-                r"Name or service not known|Could not resolve host|Temporary failure in name resolution|Network is unreachable|getaddrinfo (?:ENOTFOUND|EAI_AGAIN)"
-            );
-            let why = if offline.is_match(&transcript) {
-                " (couldn't reach the internet to download packages)"
-            } else {
-                ""
-            };
+            let why = download_trouble(&transcript).unwrap_or("");
             return finish(
                 TestStatus::Failed,
                 format!("{} {what}{why}{counts}", step.label),
@@ -2488,6 +2500,18 @@ mod tests {
             "{}",
             r.summary
         );
+    }
+
+    #[test]
+    fn a_refused_download_is_not_the_code() {
+        let gradle = "> Could not GET 'https://repo.maven.apache.org/maven2/x.pom'.\n   > Received status code 429 from server: Too Many Requests";
+        assert!(download_trouble(gradle).unwrap().contains("refused"));
+        assert!(download_trouble("curl: (6) Could not resolve host: x")
+            .unwrap()
+            .contains("internet"));
+        assert!(download_trouble("error: HTTP 502 from crates.io").is_some());
+        assert!(download_trouble("assert 2 == 3\nFAILED test_x").is_none());
+        assert!(download_trouble("expected 429 items, got 430").is_none());
     }
 
     /// Like GitHub's machines: C.UTF-8 sorting ("__init__.py" first) and

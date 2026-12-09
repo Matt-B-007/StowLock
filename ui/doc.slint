@@ -3,7 +3,7 @@
 // each a line of things side by side. Rows in a card each draw their slice
 // of it, so cards are as tall as their rows, with no nesting needed.
 
-import { Theme, Jump } from "theme.slint";
+import { Theme, Jump, Fit } from "theme.slint";
 import { Frame9 } from "frame.slint";
 import { Btn, Switch, Tick, Field, Choice, Badge, Orb, Spinner, Ring, Lane } from "controls.slint";
 
@@ -54,7 +54,7 @@ component ItemView inherits Rectangle {
     horizontal-stretch: stretchy ? 1 : 0;
     // A control is never squeezed below its own size.
     property <bool> control: is-btn || it.kind == "switch" || it.kind == "tick" || it.kind == "radio" || it.kind == "badge" || it.kind == "segmented" || it.kind == "combo" || it.kind == "icon" || it.kind == "orb" || it.kind == "ring" || it.kind == "spinner";
-    min-width: control ? self.preferred-width : it.kind == "input" ? (it.size > 0 ? it.size * 1px : 200px) : it.kind == "text" && it.size > 0 ? it.size * 1px : 0px;
+    min-width: control ? self.preferred-width : it.kind == "input" ? (it.size > 0 ? it.size * 1px : 140px) : it.kind == "text" && it.size > 0 ? it.size * 1px : 0px;
     max-width: it.kind == "text" && it.size > 0 ? it.size * 1px : it.kind == "input" && it.size > 0 ? it.size * 1px : 100000px;
     lay := VerticalLayout {
         alignment: center;
@@ -216,7 +216,16 @@ export component RowView inherits Rectangle {
         RowFrame { part: r.inset; tone: "inset"; pad: 4px; host-w: parent.width; host-h: parent.height; }
     }
 
-    VerticalLayout {
+    // Tests only (Fit.check): says when this line's contents need more width
+    // than it has. The marker exists only while testing.
+    if Fit.check && body.min-width > min(root.width, Fit.room) + 0.5px: Rectangle {
+        x: 0; y: 0; width: 0; height: 0;
+        accessible-role: text;
+        accessible-label: "doesn't fit";
+        accessible-description: "needs " + round(body.min-width / 1px) + " px, has " + round(min(root.width, Fit.room) / 1px);
+    }
+
+    body := VerticalLayout {
         padding-left: side-pad; padding-right: side-pad;
         padding-top: top-pad; padding-bottom: bottom-pad;
 

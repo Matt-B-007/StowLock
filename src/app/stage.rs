@@ -1019,7 +1019,7 @@ impl App {
             // The headline; the full summary is in the Checks row.
             d.text(headline);
             d.space(6.0);
-            d.row(|r| {
+            d.row_wrap(|r| {
                 let label = if tag.is_empty() {
                     "Push to GitHub".to_string()
                 } else {
@@ -1756,7 +1756,7 @@ impl App {
                 save_cmd = typed.enter;
                 run |= typed.enter;
             });
-            d.row(|r| {
+            d.row_wrap(|r| {
                 if !running {
                     run |= r.button_icon(ui::icon::PLAY, "Run");
                 } else {
@@ -2072,7 +2072,7 @@ impl App {
                 d.text("1. Copy for AI, paste it into your AI chat, and load the fixed zip it gives you. The failed attempt is kept, never lost.");
                 d.text("2. Or fix it in the project folder yourself, then Re-check.");
                 d.text("3. If it looks like StowLock's fault, send a bug report.");
-                d.row(|r| {
+                d.row_wrap(|r| {
                     copy_ai = r.add(
                         B::primary("Copy for AI")
                             .icon(ui::icon::COPY)
@@ -2085,7 +2085,7 @@ impl App {
                 });
                 // Re-check only what failed: quicker while fixing.
                 if several && idle && !jobs.is_empty() {
-                    d.row(|r| {
+                    d.row_wrap(|r| {
                         for job in &jobs {
                             if r.add(
                                 B::button(&format!("Re-check \"{job}\" only"))

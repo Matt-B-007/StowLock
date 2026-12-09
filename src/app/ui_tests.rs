@@ -1325,7 +1325,14 @@ fn screens() {
     std::fs::create_dir_all(out).unwrap();
     let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(P(win.clone()))).unwrap();
-    let (wd, ht) = (1180u32, 820u32);
+    // STOWLOCK_SHOT_SIZE=760x540 for another window size.
+    let (wd, ht) = std::env::var("STOWLOCK_SHOT_SIZE")
+        .ok()
+        .and_then(|s| {
+            let (a, b) = s.split_once('x')?;
+            Some((a.parse().ok()?, b.parse().ok()?))
+        })
+        .unwrap_or((1180u32, 820u32));
     let d = tempfile::tempdir().unwrap();
     let paths = AppPaths::under(&d.path().join("app"));
     paths.ensure().unwrap();
@@ -1654,7 +1661,7 @@ fn added_zip(auto: bool) {
         let paths = AppPaths::under(&d.path().join("app"));
         paths.ensure().unwrap();
         let mut cfg = Config::load(&paths);
-        assert!(cfg.auto_check, "on by default");
+        assert!(!cfg.auto_check, "off by default");
         cfg.workspace_dir = d.path().join("ws").display().to_string();
         cfg.check_for_updates = false;
         cfg.rust_update_check = false;
@@ -1758,5 +1765,311 @@ fn a_container_job_offers_to_run_here() {
             .next()
             .is_some(),
         "no Run it here button"
+    );
+}
+
+/// Every page and pop-up, at four window sizes from the smallest the window
+/// allows: nothing may need more width than it gets (it would spill over its
+/// card or window, or be drawn over its neighbours). The window says so
+/// itself while `Fit.check` is on (ui/doc.slint).
+#[test]
+fn everything_fits_at_every_window_size() {
+    use crate::gui::Fit;
+    let _window = one_window();
+    let d = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(&d.path().join("app"));
+    paths.ensure().unwrap();
+    let mut cfg = Config::load(&paths);
+    cfg.workspace_dir = d.path().join("ws").display().to_string();
+    cfg.check_for_updates = false;
+    cfg.rust_update_check = false;
+    cfg.tour_seen = true;
+    cfg.install_notice_dismissed = true;
+    cfg.fallback_git_name = "StowLock Test".into();
+    cfg.fallback_git_email = "test@example.invalid".into();
+    cfg.save(&paths).unwrap();
+    let sb = crate::fixtures::Sandbox::new(&d.path().join("sb")).unwrap();
+    let wf = b"on: [push]\njobs:\n  test:\n    name: Tests (Ubuntu)\n    runs-on: ubuntu-latest\n    steps:\n      - name: Run the tests with a long name that says a lot about what it does (scripts/check.sh tests)\n        run: python3 -m pytest -q || python3 test_main.py\n  arch:\n    name: Tests (Arch)\n    runs-on: ubuntu-latest\n    container: archlinux:latest\n    steps:\n      - run: true\n";
+    let good = sb.zip(
+        "a-project-with-a-rather-long-name-v0.12.0-beta.17.zip",
+        &[
+            ("main.py", b"print('hi')\n", 0o644),
+            (
+                "test_main.py",
+                b"def test_ok():\n    assert 1 + 1 == 2\n",
+                0o644,
+            ),
+            (".github/workflows/ci.yml", wf, 0o644),
+        ],
+    );
+    let bad = sb.zip(
+        "broken-app-v1.0.0.zip",
+        &[
+            ("main.py", b"print('hi')\n", 0o644),
+            (
+                "test_main.py",
+                b"def test_the_thing_with_a_long_name_that_fails():\n    assert 1 + 1 == 3, 'expected a much longer message about what went wrong here'\n",
+                0o644,
+            ),
+        ],
+    );
+    let mut h = Harness::new(
+        App::new(Waker::none(), paths.clone(), Logger::new(None), None, None),
+        1180.0,
+        820.0,
+    );
+    h.w.global::<Fit>().set_check(true);
+    wait_until(&mut h, "start-up", |a| a.env.checked);
+    {
+        let mut a = h.state_mut();
+        a.env.git = true;
+        a.env.gh = true;
+        a.env.login = Some("selftest-user-with-a-long-name".into());
+        a.gh = Arc::new(crate::github::FakeGh::new(&d.path().join("gh")));
+        a.build_poll = (3600, 3600);
+    }
+    const SIZES: [(f32, f32); 4] = [
+        (760.0, 540.0),
+        (1000.0, 700.0),
+        (1180.0, 820.0),
+        (1600.0, 1000.0),
+    ];
+    let mut problems: Vec<(String, Vec<String>)> = Vec::new();
+    // Every line at every size, scrolling through the page.
+    let mut check = |h: &mut Harness, what: &str| {
+        for (wd, ht) in SIZES {
+            h.w.window().set_size(slint::LogicalSize::new(wd, ht));
+            for _ in 0..3 {
+                h.step();
+            }
+            // The room the main lines get: the visible page less its margins
+            // (28 px each side) and the column beside it (300 + 24 px).
+            let aside = if slint::Model::row_count(&h.w.get_aside()) > 0 {
+                324.0
+            } else {
+                0.0
+            };
+            // From the window's own size: the sidebar (236 px) and the
+            // Settings list (214 px) take theirs first.
+            let subnav = if slint::Model::row_count(&h.w.get_subnav()) > 0 {
+                214.0
+            } else {
+                0.0
+            };
+            let page = wd - 236.0 - subnav;
+            let room = page - 56.0 - aside;
+            h.w.global::<Fit>().set_room(room);
+            slint::platform::update_timers_and_animations();
+            // Every element looked at first: Slint lays the page out lazily,
+            // and its width read before that can be an old one.
+            for e in h.w.root_element().query_descendants().find_all() {
+                let _ = e.size();
+            }
+            if h.w.get_page_min_width() > page + 0.5 {
+                let key = format!(
+                    "the page is cut off on the right  [needs {:.0} px, has {page:.0}]",
+                    h.w.get_page_min_width(),
+                );
+                let at = format!("{what} {wd}×{ht}");
+                match problems.iter_mut().find(|(k, _)| *k == key) {
+                    Some((_, ats)) => ats.push(at),
+                    None => problems.push((key, vec![at])),
+                }
+            }
+            let total = h.w.get_page_content_height();
+            let view = h.w.get_page_height().max(100.0);
+            let mut y = 0.0;
+            loop {
+                h.w.set_main_scroll(-y);
+                slint::platform::update_timers_and_animations();
+                let all: Vec<(String, String, f32, f32)> =
+                    h.w.root_element()
+                        .query_descendants()
+                        .match_predicate(|e| e.accessible_label().is_some_and(|l| !l.is_empty()))
+                        .find_all()
+                        .into_iter()
+                        .map(|e| {
+                            (
+                                e.accessible_label().unwrap().to_string(),
+                                e.accessible_description()
+                                    .map(|s| s.to_string())
+                                    .unwrap_or_default(),
+                                e.absolute_position().x,
+                                e.absolute_position().y,
+                            )
+                        })
+                        .collect();
+                for (l, desc, x, y0) in &all {
+                    if l != "doesn't fit" {
+                        continue;
+                    }
+                    // Name the line by the words in it (within its width).
+                    let has: f32 = desc
+                        .rsplit("has ")
+                        .next()
+                        .and_then(|n| n.trim().parse().ok())
+                        .unwrap_or(200.0);
+                    let words: Vec<&str> = all
+                        .iter()
+                        .filter(|(l2, _, x2, y2)| {
+                            l2 != "doesn't fit"
+                                && *y2 >= *y0 - 1.0
+                                && *y2 < *y0 + 40.0
+                                && *x2 >= *x - 1.0
+                                && *x2 < *x + has
+                        })
+                        .map(|(l2, ..)| l2.as_str())
+                        .take(3)
+                        .collect();
+                    let key = format!("{}  [{desc}]", words.join(" | "));
+                    let at = format!("{what} {wd}×{ht}");
+                    match problems.iter_mut().find(|(k, _)| *k == key) {
+                        Some((_, ats)) => {
+                            if !ats.contains(&at) {
+                                ats.push(at)
+                            }
+                        }
+                        None => problems.push((key, vec![at])),
+                    }
+                }
+                y += view * 0.8;
+                if y > total {
+                    break;
+                }
+            }
+            h.w.set_main_scroll(0.0);
+        }
+        h.w.window()
+            .set_size(slint::LogicalSize::new(1180.0, 820.0));
+        h.step();
+    };
+    h.state_mut().tab = Tab::Stage;
+    check(&mut h, "Stage, empty");
+    h.state_mut().tour_step = Some(0);
+    for s in 0..help::TOUR.len() {
+        h.state_mut().tour_step = Some(s);
+        check(&mut h, &format!("the tour, step {}", s + 1));
+    }
+    h.state_mut().tour_step = None;
+    h.state_mut().load_zip(bad);
+    h.step();
+    h.state_mut().stage();
+    wait_until(&mut h, "the failing checks", |a| {
+        a.session.checks.is_some() && a.busy.is_none()
+    });
+    check(&mut h, "Stage, checks failed");
+    h.state_mut().load_zip(good);
+    for _ in 0..3 {
+        h.step();
+    }
+    check(&mut h, "Stage, zip added");
+    h.state_mut().stage();
+    for _ in 0..4 {
+        h.step();
+    }
+    check(&mut h, "Stage, checking");
+    wait_until(&mut h, "the checks", |a| {
+        a.session.checks.is_some() && a.busy.is_none()
+    });
+    check(&mut h, "Stage, checks done");
+    {
+        let mut a = h.state_mut();
+        let me = a.slot_id;
+        a.ready = vec![me];
+        a.session.confirm = false;
+    }
+    check(&mut h, "the checks-passed pop-up");
+    h.state_mut().ready.clear();
+    h.state_mut().open_review();
+    check(&mut h, "Review");
+    h.state_mut().session.confirm = false;
+    for (tab, name) in [
+        (Tab::Projects, "Projects"),
+        (Tab::History, "History"),
+        (Tab::Health, "Health"),
+        (Tab::Settings, "Settings"),
+    ] {
+        h.state_mut().tab = tab;
+        check(&mut h, name);
+    }
+    h.state_mut().open_bug_report();
+    h.state_mut().tab = Tab::Report;
+    check(&mut h, "Report a problem");
+    h.state_mut().tab = Tab::Stage;
+    h.state_mut().palette = Some(help::Palette::default());
+    check(&mut h, "Find anything");
+    h.state_mut().palette = None;
+    h.state_mut().show_shortcuts = true;
+    check(&mut h, "Keyboard shortcuts");
+    h.state_mut().show_shortcuts = false;
+    h.state_mut().show_uninstall = true;
+    check(&mut h, "Uninstall");
+    h.state_mut().show_uninstall = false;
+    h.step();
+    h.state_mut().quit_ask = true;
+    check(&mut h, "Quit while busy");
+    h.state_mut().quit_ask = false;
+    h.step();
+    // After a push: each way GitHub's build can go.
+    let builds = [
+        ("GitHub building", crate::github::Build::Running { url: "https://example.invalid/run/1".into() }),
+        ("GitHub passed", crate::github::Build::Passed { url: "https://example.invalid/run/1".into() }),
+        (
+            "GitHub failed",
+            crate::github::Build::Failed {
+                url: "https://example.invalid/run/1".into(),
+                step: "Tests (Arch) (Open the window and go through every page at three widths)".into(),
+                log: "==> Open the window\nCheck failed: with text 1.5x larger, 34 part(s) of the window overlap or don't fit (on: About, Fixes, History, Keyboard shortcuts, Library): OverviewTab › Card › QQuickColumnLayout › QQuickRowLayout spills out".into(),
+            },
+        ),
+        ("GitHub cancelled", crate::github::Build::Cancelled { url: "https://example.invalid/run/1".into() }),
+        (
+            "GitHub not followed",
+            crate::github::Build::Lost {
+                url: "https://example.invalid/run/1".into(),
+                why: "GitHub kept failing to answer (HTTP 502: Server Error (https://api.github.com/repos/someone/a-project-with-a-rather-long-name/actions/runs))".into(),
+            },
+        ),
+    ];
+    for (name, b) in builds {
+        {
+            let mut a = h.state_mut();
+            a.session.outcome = Some(crate::pipeline::PushOutcome {
+                tag: Some("v0.12.0-beta.17".into()),
+                ..Default::default()
+            });
+            a.build = Some(BuildWatch {
+                id: 99,
+                owner: "selftest-user-with-a-long-name".into(),
+                slug: a.session.slug.clone(),
+                tag: Some("v0.12.0-beta.17".into()),
+                commit: "abc".into(),
+                status: Some(b),
+                local_passed: true,
+                dismissed: false,
+                progress: None,
+            });
+        }
+        check(&mut h, name);
+    }
+    let list: Vec<String> = problems
+        .iter()
+        .map(|(k, ats)| {
+            let more = if ats.len() > 3 {
+                format!(" (+{} more)", ats.len() - 3)
+            } else {
+                String::new()
+            };
+            format!(
+                "{k}\n    on: {}{more}",
+                ats.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+            )
+        })
+        .collect();
+    assert!(
+        problems.is_empty(),
+        "{} lines don't fit:\n{}",
+        problems.len(),
+        list.join("\n")
     );
 }

@@ -84,6 +84,30 @@ impl RowSpec {
 }
 
 /// Text with its look.
+/// About how wide `text` is drawn, at `per_char` px a letter (generous, so a
+/// row laid out by it fits).
+pub fn est_width(text: &str, per_char: f32) -> f32 {
+    text.chars().count() as f32 * per_char
+}
+
+/// About how wide an item is drawn (generous), for laying out a row that
+/// wraps.
+fn est_item(it: &ItemSpec) -> f32 {
+    let icon = if it.icon.is_empty() { 0.0 } else { 24.0 };
+    match it.kind {
+        "button" | "primary" | "danger" | "secondary" | "ghost" => {
+            est_width(&it.text, 8.2) + icon + 34.0
+        }
+        "small" => est_width(&it.text, 7.6) + icon + 26.0,
+        "link" => est_width(&it.text, 8.0) + icon + 20.0,
+        "text" if it.size > 0 => it.size as f32,
+        "text" => est_width(&it.text, if it.style == "small" { 6.8 } else { 7.6 }),
+        "tick" | "switch" | "radio" => est_width(&it.text, 7.6) + 34.0,
+        "icon" | "orb" | "spinner" => 22.0,
+        _ => 120.0,
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Txt {
     pub text: String,
@@ -335,10 +359,62 @@ impl<'a> Doc<'a> {
 
     /// Things side by side.
     pub fn row(&mut self, add: impl FnOnce(&mut Row<'_, 'a>)) {
-        let items = Self::packed(self.items(add));
+        let items = self.items(add);
+        // Only controls (nothing that can shrink: wrapping words, a field)
+        // and too many for the width: they go on to another line.
+        let shrinks = items.iter().any(|i| {
+            (i.kind == "text" && i.size == 0) || i.kind == "input" || i.kind == "progress"
+        });
+        if !shrinks && items.len() > 1 && self.row_need(&items) > self.row_room() {
+            self.push_wrapped(items);
+            return;
+        }
         let mut row = RowSpec::new("items");
-        row.items = items;
+        row.items = Self::packed(items);
         self.push(row);
+    }
+
+    /// The room inside the cards a row is in (20 px each side).
+    fn row_room(&self) -> f32 {
+        self.width - 40.0 * self.cards.len() as f32 - 8.0
+    }
+
+    fn row_need(&self, items: &[ItemSpec]) -> f32 {
+        items
+            .iter()
+            .filter(|i| i.kind != "fill")
+            .map(|i| est_item(i) + 8.0)
+            .sum()
+    }
+
+    /// A line of buttons (and words) that goes on to another line when the
+    /// page is too narrow for all of it, instead of pushing past the window.
+    pub fn row_wrap(&mut self, add: impl FnOnce(&mut Row<'_, 'a>)) {
+        let items = self.items(add);
+        self.push_wrapped(items);
+    }
+
+    fn push_wrapped(&mut self, items: Vec<ItemSpec>) {
+        let room = self.row_room();
+        let mut lines: Vec<Vec<ItemSpec>> = vec![Vec::new()];
+        let mut used = 0.0;
+        for it in items {
+            if it.kind == "fill" {
+                continue;
+            }
+            let w = est_item(&it);
+            if used + w > room && !lines.last().is_some_and(|l| l.is_empty()) {
+                lines.push(Vec::new());
+                used = 0.0;
+            }
+            used += w + 8.0;
+            lines.last_mut().expect("a line").push(it);
+        }
+        for line in lines {
+            let mut row = RowSpec::new("items");
+            row.items = Self::packed(line);
+            self.push(row);
+        }
     }
 
     fn items(&mut self, add: impl FnOnce(&mut Row<'_, 'a>)) -> Vec<ItemSpec> {
@@ -442,14 +518,31 @@ impl<'a> Doc<'a> {
     /// Steps along the top of Stage: (label, "done" | "current" | "todo" |
     /// "failed" | "stopped" | "skipped").
     pub fn steps(&mut self, steps: &[(&str, &str)]) {
+        // Each step: its circle, its name, and the line to the next.
+        let need: f32 = steps
+            .iter()
+            .map(|(l, _)| est_width(l, 8.0) + 26.0 + 44.0)
+            .sum();
+        let room = self.width - 40.0 * self.cards.len() as f32;
+        let short = need > room;
         let mut row = RowSpec::new("steps");
         row.items = steps
             .iter()
-            .map(|(label, state)| ItemSpec {
-                kind: "step",
-                text: (*label).into(),
-                tone: tone_of(state),
-                ..Default::default()
+            .map(|(label, state)| {
+                // Too narrow for every name: only the current step's is shown
+                // (the others keep theirs as a tip).
+                let current = matches!(*state, "current" | "failed" | "stopped");
+                ItemSpec {
+                    kind: "step",
+                    text: if short && !current {
+                        String::new()
+                    } else {
+                        (*label).into()
+                    },
+                    tip: (*label).into(),
+                    tone: tone_of(state),
+                    ..Default::default()
+                }
             })
             .collect();
         self.push(row);
@@ -527,6 +620,35 @@ impl<'a> Doc<'a> {
         row.items = self.items(add);
         self.push(row);
         clicked
+    }
+
+    /// Links in as many rows as the width needs (a row of links doesn't
+    /// wrap by itself, and one too long pushes the page past the window).
+    /// The one clicked, if any.
+    pub fn links(&mut self, labels: &[&'static str]) -> Option<&'static str> {
+        let room = self.width();
+        let mut rows: Vec<Vec<&'static str>> = vec![Vec::new()];
+        let mut used = 0.0;
+        for &l in labels {
+            let w = est_width(l, 8.6) + 32.0;
+            if used + w > room && !rows.last().is_some_and(|r| r.is_empty()) {
+                rows.push(Vec::new());
+                used = 0.0;
+            }
+            rows.last_mut().expect("a row").push(l);
+            used += w + 8.0;
+        }
+        let mut pick = None;
+        for row in rows {
+            self.row(|r| {
+                for l in row {
+                    if r.link(l) {
+                        pick = Some(l);
+                    }
+                }
+            });
+        }
+        pick
     }
 
     /// A project in the sidebar's list: its light, name and what it's doing.

@@ -113,6 +113,17 @@ export global Focus {
     in-out property <bool> typing;
 }
 
+// Tests turn this on: every line then says, in its accessible description,
+// when what's in it needs more width than it got (it would spill over or be
+// drawn over its neighbours). Off, nothing is measured or said.
+export global Fit {
+    in property <bool> check;
+    // The width the page's lines really have (the window's visible page,
+    // less its margins): a line may not need more, even when the page
+    // itself has been pushed wider than the window by it.
+    in property <length> room: 100000px;
+}
+
 // Bringing a section to the top: Rust names a row's id as the target, the
 // row says where it is, and the page scrolls there.
 export global Jump {

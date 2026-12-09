@@ -128,6 +128,19 @@ jobs:
         env:
           SAMPLE: ${{ matrix.sample }}
           STOWLOCK_ROOT: ${{ runner.temp }}/stowlock
+        # A package server refusing GitHub's shared addresses (Maven Central's
+        # "429 Too Many Requests") isn't the sample's fault: once, a minute
+        # later, it's tried again. Any other failure fails straight away.
         run: |
           chmod +x bin/stowlock
-          bin/stowlock --check "tests/samples/$SAMPLE" --no-sandbox
+          for try in 1 2; do
+            if bin/stowlock --check "tests/samples/$SAMPLE" --no-sandbox 2>&1 | tee check.log; then
+              exit 0
+            fi
+            if [ "$try" = 1 ] && grep -qE "status code (429|50[234])|Too Many Requests" check.log; then
+              echo "A package server refused the download (too many requests); trying again in a minute."
+              sleep 60
+              continue
+            fi
+            exit 1
+          done
