@@ -194,6 +194,13 @@ impl App {
                                     log.warn("build", &format!("  {l}"));
                                 }
                             }
+                            crate::github::Build::Cancelled { .. } => {
+                                log.info("build", &format!("GitHub's build was cancelled: {what}"))
+                            }
+                            crate::github::Build::Lost { why, .. } => log.warn(
+                                "build",
+                                &format!("Stopped following GitHub's build of {what}: {why}"),
+                            ),
                             crate::github::Build::Passed { .. } => {
                                 log.info("build", &format!("GitHub's build passed: {what}"))
                             }
@@ -366,11 +373,20 @@ impl App {
                         self.log.info("tools", &m);
                         self.toast(&m);
                         self.survey_tools();
-                        if recheck && self.session.stage.is_some() && self.busy.is_none() {
+                        if let Some(jobs) = self.after_podman.take() {
+                            if crate::preflight::containers_available()
+                                && self.session.stage.is_some()
+                            {
+                                self.recheck_jobs(jobs);
+                            }
+                        } else if recheck && self.session.stage.is_some() && self.busy.is_none() {
                             self.recheck();
                         }
                     }
-                    Err(e) => self.fail(&e, "tools"),
+                    Err(e) => {
+                        self.after_podman = None;
+                        self.fail(&e, "tools");
+                    }
                 }
             }
             Msg::CacheSize(n) => self.cache_size = Some(n),

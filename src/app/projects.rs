@@ -362,6 +362,8 @@ impl App {
                     None | Some(Build::Running { .. }) => ("building on GitHub…", doc::MUTED),
                     Some(Build::Passed { .. }) => ("built", doc::SUCCESS),
                     Some(Build::Failed { .. }) => ("build failed", doc::ERROR),
+                    Some(Build::Cancelled { .. }) => ("build cancelled", doc::WARNING),
+                    Some(Build::Lost { .. }) => ("build not followed", doc::MUTED),
                     Some(Build::None) => ("", doc::MUTED),
                 };
                 if !txt.is_empty() {

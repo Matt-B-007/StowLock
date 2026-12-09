@@ -352,6 +352,18 @@ impl App {
         m.claim(&title, 560.0, "ready");
         let closed = m.closed("ready");
         let (mut go, mut later, mut close) = (false, false, false);
+        // This project has a job GitHub runs in a container: offer to run it
+        // here before pushing (the pop-up is where most pushes start).
+        let container_jobs = if !started && self.ready.contains(&self.slot_id) {
+            self.session
+                .checks
+                .as_ref()
+                .map(|c| super::stage::container_only_jobs(&c.tests.tail))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let mut run_here = false;
         let d = &mut m.d;
         if !started {
             let others = self.work_running();
@@ -370,6 +382,25 @@ impl App {
         d.space(8.0);
         let review = self.batch_rows_ui(d);
         d.space(4.0);
+        if !container_jobs.is_empty() {
+            let what = match container_jobs.as_slice() {
+                [one] => format!("\"{one}\" runs only on GitHub (in a container)."),
+                many => format!("{} jobs run only on GitHub (in containers).", many.len()),
+            };
+            d.inset(|d| {
+                d.row(|r| {
+                    r.icon(ui::icon::INFO, doc::INFO);
+                    r.text(muted(what).small());
+                    r.fill();
+                    run_here = r.add(
+                        B::small("Run it here first")
+                            .icon(ui::icon::PLAY)
+                            .name("Run the container jobs here first"),
+                    );
+                });
+            });
+            d.space(4.0);
+        }
         let dont = &mut self.ready_dont_show;
         d.row(|r| {
             if running && in_turn > 1 {
@@ -407,6 +438,11 @@ impl App {
         if go {
             self.ready.clear();
             self.start_push_all();
+            return;
+        }
+        if run_here {
+            self.close_ready_popup();
+            self.run_containers_here(container_jobs);
             return;
         }
         if closed {

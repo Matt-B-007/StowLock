@@ -917,20 +917,42 @@ impl App {
         let ctx = self.waker.clone();
         let (first, every) = self.build_poll;
         std::thread::spawn(move || {
+            use crate::github::Build;
             let start = std::time::Instant::now();
             std::thread::sleep(std::time::Duration::from_secs(first));
             // How long each workflow usually takes: looked up once each.
             let mut known: std::collections::HashMap<String, u64> = Default::default();
+            // GitHub stops a job after 6 hours; a little more for queueing.
+            const LONGEST: u64 = 6 * 60 * 60 + 30 * 60;
+            let mut failures = 0u32; // GitHub not answering, in a row
+            let mut last_url = String::new();
+            let mut last_err = String::new();
             loop {
                 let r = gh.build_status(&owner, &slug, &commit);
                 let done = match &r {
-                    Ok(crate::github::Build::Passed { .. })
-                    | Ok(crate::github::Build::Failed { .. }) => true,
-                    Ok(crate::github::Build::None) => start.elapsed().as_secs() > 90,
-                    Ok(crate::github::Build::Running { .. }) => false,
-                    Err(_) => start.elapsed().as_secs() > 300,
+                    Ok(Build::Passed { .. })
+                    | Ok(Build::Failed { .. })
+                    | Ok(Build::Cancelled { .. })
+                    | Ok(Build::Lost { .. }) => true,
+                    Ok(Build::None) => start.elapsed().as_secs() > 90,
+                    Ok(Build::Running { .. }) => false,
+                    // A hiccup at GitHub (a 502, no network for a while)
+                    // isn't the end: keep asking, less often.
+                    Err(_) => false,
                 };
-                if matches!(r, Ok(crate::github::Build::Running { .. })) {
+                match &r {
+                    Ok(b) => {
+                        failures = 0;
+                        if let Build::Running { url } = b {
+                            last_url = url.clone();
+                        }
+                    }
+                    Err(e) => {
+                        failures += 1;
+                        last_err = e.lines().next().unwrap_or("").to_string();
+                    }
+                }
+                if matches!(r, Ok(Build::Running { .. })) {
                     if let Ok(p) = gh.build_progress(&owner, &slug, &commit, &known) {
                         known.extend(p.typicals.iter().cloned());
                         Self::send(
@@ -940,14 +962,40 @@ impl App {
                         );
                     }
                 }
-                let quiet_none = matches!(r, Ok(crate::github::Build::None)) && !done;
-                if !quiet_none {
+                let quiet_none = matches!(r, Ok(Build::None)) && !done;
+                // A passing hiccup isn't worth a line in the log each time.
+                let quiet_err = r.is_err() && failures != 1 && !failures.is_multiple_of(10);
+                if !quiet_none && !quiet_err {
                     Self::send(&tx, &ctx, Msg::For(slot, Box::new(Msg::Build(id, r))));
                 }
-                if done || start.elapsed().as_secs() > 40 * 60 {
+                if done {
                     break;
                 }
-                std::thread::sleep(std::time::Duration::from_secs(every));
+                if start.elapsed().as_secs() > LONGEST {
+                    // Never leave the window saying "still building" when
+                    // nothing is watching any more.
+                    let why = if failures > 0 {
+                        format!("GitHub kept failing to answer ({last_err})")
+                    } else {
+                        "it ran for more than six hours".to_string()
+                    };
+                    let lost = Build::Lost {
+                        url: last_url.clone(),
+                        why,
+                    };
+                    Self::send(
+                        &tx,
+                        &ctx,
+                        Msg::For(slot, Box::new(Msg::Build(id, Ok(lost)))),
+                    );
+                    break;
+                }
+                // After failures, wait longer each time (up to 5 minutes).
+                let wait = every
+                    .saturating_mul(1 << failures.min(4))
+                    .min(300)
+                    .max(every);
+                std::thread::sleep(std::time::Duration::from_secs(wait));
             }
         });
         self.save_watches();

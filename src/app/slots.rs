@@ -198,9 +198,10 @@ pub(super) fn state_of(
         if let Some(w) = build.as_ref().filter(|w| !w.dismissed) {
             return match &w.status {
                 Some(crate::github::Build::Failed { .. }) => SlotState::BuildFailed,
-                Some(crate::github::Build::Passed { .. }) | Some(crate::github::Build::None) => {
-                    SlotState::Done
-                }
+                Some(crate::github::Build::Passed { .. })
+                | Some(crate::github::Build::None)
+                | Some(crate::github::Build::Cancelled { .. })
+                | Some(crate::github::Build::Lost { .. }) => SlotState::Done,
                 _ => {
                     let p = w.progress.as_ref();
                     SlotState::Building {
@@ -637,7 +638,11 @@ impl App {
         let mut add = |b: &Option<BuildWatch>| {
             if let Some(w) = b.as_ref().filter(|w| {
                 !w.dismissed
-                    && matches!(w.status, None | Some(crate::github::Build::Running { .. }))
+                    && matches!(
+                        w.status,
+                        None | Some(crate::github::Build::Running { .. })
+                            | Some(crate::github::Build::Lost { .. })
+                    )
             }) {
                 list.push(SavedWatch {
                     owner: w.owner.clone(),

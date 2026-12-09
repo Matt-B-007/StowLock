@@ -183,6 +183,16 @@ pub enum Build {
         /// The end of the failed step's log.
         log: String,
     },
+    /// Someone cancelled it on GitHub (nothing failed, nothing still runs).
+    Cancelled {
+        url: String,
+    },
+    /// StowLock stopped following it without an answer (GitHub kept failing
+    /// to reply, or it ran for hours): not known to be running any more.
+    Lost {
+        url: String,
+        why: String,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -191,6 +201,7 @@ pub enum RunsState {
     Running(String),
     Passed(String),
     Failed(String),
+    Cancelled(String),
 }
 
 /// Overall state of a commit's GitHub runs, and the id of a failed run.
@@ -212,6 +223,13 @@ pub fn summarize_runs(runs: &[serde_json::Value]) -> (RunsState, Option<u64>) {
         .find(|r| r["status"].as_str() != Some("completed"))
     {
         return (RunsState::Running(url(r)), None);
+    }
+    // All finished, none failed: cancelled ones mean it didn't finish.
+    if let Some(r) = runs
+        .iter()
+        .find(|r| r["conclusion"].as_str() == Some("cancelled"))
+    {
+        return (RunsState::Cancelled(url(r)), None);
     }
     (RunsState::Passed(url(&runs[0])), None)
 }
@@ -717,6 +735,7 @@ impl GitHubApi for RealGh {
             (RunsState::None, _) => Build::None,
             (RunsState::Running(url), _) => Build::Running { url },
             (RunsState::Passed(url), _) => Build::Passed { url },
+            (RunsState::Cancelled(url), _) => Build::Cancelled { url },
             (RunsState::Failed(url), id) => {
                 let (step, log) = match id {
                     Some(id) => {
@@ -933,6 +952,7 @@ impl GitHubApi for FakeGh {
         Ok(match v["state"].as_str() {
             Some("passed") => Build::Passed { url },
             Some("running") => Build::Running { url },
+            Some("cancelled") => Build::Cancelled { url },
             Some("failed") => Build::Failed {
                 url,
                 step: v["step"].as_str().unwrap_or("a step").into(),
@@ -946,6 +966,25 @@ impl GitHubApi for FakeGh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cancelled_build_is_not_a_passed_one() {
+        let runs = |j: &str| serde_json::from_str::<Vec<serde_json::Value>>(j).unwrap();
+        let (st, _) = summarize_runs(&runs(
+            r#"[{"status":"completed","conclusion":"success","url":"u1"},{"status":"completed","conclusion":"cancelled","url":"u2"}]"#,
+        ));
+        assert_eq!(st, RunsState::Cancelled("u2".into()));
+        // One cancelled while another still runs: still building.
+        let (st, _) = summarize_runs(&runs(
+            r#"[{"status":"in_progress","conclusion":"","url":"u1"},{"status":"completed","conclusion":"cancelled","url":"u2"}]"#,
+        ));
+        assert_eq!(st, RunsState::Running("u1".into()));
+        // A failure says more than a cancel.
+        let (st, _) = summarize_runs(&runs(
+            r#"[{"status":"completed","conclusion":"cancelled","url":"u2"},{"status":"completed","conclusion":"failure","url":"u3","databaseId":7}]"#,
+        ));
+        assert_eq!(st, RunsState::Failed("u3".into()));
+    }
 
     #[test]
     fn the_countdown_comes_from_past_builds_and_the_current_steps() {

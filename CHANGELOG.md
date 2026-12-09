@@ -4,6 +4,21 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.6.0-beta.5] - 2026-12-08
+
+### Added
+- **Run it here, for jobs GitHub runs in a container.** When a check leaves a job to GitHub because it runs in a container there (an Arch image, say), the review page and the stage page say so, with a **Run it here** button; the "checks passed" pop-up has **Run it here first**. One click turns on Settings › Checks › Container jobs, installs podman if it's missing (after your password prompt) and checks just those jobs here, in the same image as GitHub: problems that show only there, like text that's wider with that image's fonts, turn up before you push. Podman stays optional.
+
+### Fixed
+- The note on a container job said "Settings › Checks › Containers"; the setting is called **Container jobs**.
+
+## [0.6.0-beta.4] - 2026-12-08
+
+### Fixed
+- **A cancelled GitHub build said "Still building", or "passed".** A run cancelled on GitHub ends as "completed, cancelled": StowLock only knew failures, so it took a cancelled run for a passed one. It now says "GitHub's build was cancelled", with View the build and Check again.
+- **StowLock could stop following a build and keep saying "Still building".** It gave up after 40 minutes, or after 5 minutes of GitHub errors (an HTTP 502, say), without telling the window. Now a GitHub hiccup only makes it ask less often (up to every 5 minutes), it follows a build as long as GitHub lets one run (six hours, plus queueing), and if it does stop, the card says so ("No longer following GitHub's build", with why) and offers Check again.
+- **Checks sorted and told time like this computer, not like GitHub.** Tests ran with your language settings and time zone. GitHub's machines use plain C.UTF-8 and UTC, so a test that lists files in order (expecting "\_\_init\_\_.py" before "engine.py", as on GitHub) failed here. With "clean home" on, checks now get LANG=C.UTF-8 and TZ=UTC, and none of the LC_ settings; a workflow's own env: still wins.
+
 ## [0.6.0-beta.3] - 2026-12-06
 
 ### Fixed

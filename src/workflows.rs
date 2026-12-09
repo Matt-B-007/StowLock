@@ -409,7 +409,7 @@ pub fn plan_with(dir: &Path, containers: bool) -> Option<Plan> {
                     continue;
                 }
                 skip_job(
-                    "runs in a container on GitHub (turn on Settings › Checks › Containers to run it here)",
+                    "runs in a container on GitHub (Run it here, or Settings › Checks › Container jobs)",
                     &mut plan,
                 );
                 continue;

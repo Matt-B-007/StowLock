@@ -1705,3 +1705,58 @@ fn added_zip(auto: bool) {
         }
     }
 }
+
+/// A job GitHub runs in a container shows "Run it here" in the results.
+#[test]
+fn a_container_job_offers_to_run_here() {
+    let _window = one_window();
+    let d = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(&d.path().join("app"));
+    paths.ensure().unwrap();
+    let mut cfg = Config::load(&paths);
+    cfg.workspace_dir = d.path().join("ws").display().to_string();
+    cfg.check_for_updates = false;
+    cfg.rust_update_check = false;
+    cfg.tour_seen = true;
+    cfg.auto_check = false;
+    cfg.fallback_git_name = "StowLock Test".into();
+    cfg.fallback_git_email = "test@example.invalid".into();
+    cfg.save(&paths).unwrap();
+    let wf = b"on: [push]\njobs:\n  ubuntu:\n    name: Tests (Ubuntu)\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n  arch:\n    name: Tests (Arch)\n    runs-on: ubuntu-latest\n    container: archlinux:latest\n    steps:\n      - run: true\n";
+    let zip = crate::fixtures::Sandbox::new(&d.path().join("sb"))
+        .unwrap()
+        .zip(
+            "demo-app-v0.2.0.zip",
+            &[
+                ("main.py", b"print('hi')\n", 0o644),
+                (".github/workflows/ci.yml", wf, 0o644),
+            ],
+        );
+    let mut h = Harness::new(
+        App::new(Waker::none(), paths.clone(), Logger::new(None), None, None),
+        1180.0,
+        820.0,
+    );
+    wait_until(&mut h, "start-up", |a| a.env.checked);
+    {
+        let mut a = h.state_mut();
+        a.env.git = true;
+        a.env.gh = true;
+        a.env.login = Some("selftest-user".into());
+        a.gh = Arc::new(crate::github::FakeGh::new(&d.path().join("gh")));
+    }
+    h.step();
+    h.state_mut().load_zip(zip);
+    h.step();
+    h.state_mut().stage();
+    wait_until(&mut h, "the checks to finish", |a| {
+        a.session.checks.is_some() && a.busy.is_none()
+    });
+    h.step();
+    assert!(
+        h.query_all_by_label_contains("Run the container jobs here")
+            .next()
+            .is_some(),
+        "no Run it here button"
+    );
+}

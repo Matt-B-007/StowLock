@@ -399,6 +399,12 @@ impl App {
         let notes = self.session.review_notes.clone().and_then(|(_, n)| n);
         let (older_tag, public_new) = self.review_facts();
         d.space(8.0);
+        // A job GitHub runs in a container: the moment to run it here too.
+        if self.busy.is_none() {
+            if let Some(c) = s.checks.clone() {
+                self.container_offer(d, &c, true);
+            }
+        }
         let tests = s
             .checks
             .as_ref()

@@ -178,6 +178,54 @@ impl App {
                 self.repaint_after(std::time::Duration::from_secs(1));
             }
             Some(Build::None) => {}
+            Some(Build::Cancelled { url }) => {
+                let url = url.clone();
+                let (mut view, mut again) = (false, false);
+                d.banner(doc::WARNING, |d| {
+                    d.row(|r| {
+                        r.icon(ui::icon::CIRCLE_ALERT, doc::WARNING);
+                        r.text("GitHub's build was cancelled");
+                        r.fill();
+                        view = r.link("View the build");
+                        again = r.button("Check again");
+                    });
+                    d.text(muted(
+                        "It didn't finish, so nothing is known about whether it would pass. \
+                         Re-run it on GitHub, or push again.",
+                    ));
+                });
+                if view {
+                    let _ = proc::xdg_open(&url);
+                }
+                if again {
+                    self.rewatch_build();
+                }
+            }
+            Some(Build::Lost { url, why }) => {
+                let (url, why) = (url.clone(), why.clone());
+                let (mut view, mut again) = (false, false);
+                d.banner(doc::INFO, |d| {
+                    d.row(|r| {
+                        r.icon(ui::icon::INFO, doc::INFO);
+                        r.text("No longer following GitHub's build");
+                        r.fill();
+                        if !url.is_empty() {
+                            view = r.link("View the build");
+                        }
+                        again = r.button("Check again");
+                    });
+                    d.text(muted(format!(
+                        "StowLock stopped asking because {why}. It may have finished: \
+                         Check again asks GitHub now."
+                    )));
+                });
+                if view {
+                    let _ = proc::xdg_open(&url);
+                }
+                if again {
+                    self.rewatch_build();
+                }
+            }
             Some(Build::Passed { url }) => {
                 let url = url.clone();
                 let mut view = false;

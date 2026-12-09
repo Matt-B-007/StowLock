@@ -295,6 +295,12 @@ impl BuildWatch {
             None | Some(Build::Running { .. }) => vec![format!("Still building: {what}")],
             Some(Build::None) => vec![format!("No GitHub build for {what}")],
             Some(Build::Passed { .. }) => vec![format!("Passed: {what}")],
+            Some(Build::Cancelled { .. }) => vec![format!("Cancelled on GitHub: {what}")],
+            Some(Build::Lost { why, .. }) => {
+                vec![format!(
+                    "No longer followed: {what} (StowLock stopped asking because {why})"
+                )]
+            }
             Some(Build::Failed { step, log, .. }) => {
                 let mut v = vec![format!("**Failed:** {what} at {step}.{checks}")];
                 v.extend(crate::logbook::key_lines(log, 20));

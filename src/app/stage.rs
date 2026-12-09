@@ -617,7 +617,9 @@ impl App {
             Some(w) => match &w.status {
                 Some(crate::github::Build::Passed { .. }) => Done,
                 Some(crate::github::Build::Failed { .. }) => Failed,
-                Some(crate::github::Build::None) => Skipped,
+                Some(crate::github::Build::None)
+                | Some(crate::github::Build::Cancelled { .. })
+                | Some(crate::github::Build::Lost { .. }) => Skipped,
                 _ => Active,
             },
             None if pushed => Done,
@@ -1157,6 +1159,13 @@ impl App {
         d.space(8.0);
         if self.checks_passed() && !self.session.archive_only {
             self.ready_card(d);
+        }
+        // Jobs left to GitHub's containers: offered where it's seen (the
+        // results themselves are folded away once the checks pass).
+        if self.session.outcome.is_none() && self.busy.is_none() && !self.session.archive_only {
+            if let Some(c) = self.session.checks.clone() {
+                self.container_offer(d, &c, true);
+            }
         }
         // Pushed: what GitHub is doing with it comes first.
         let pushed = self.session.outcome.is_some();
@@ -1811,6 +1820,76 @@ impl App {
 
     /// The checks' result: the verdict, anything secret-looking, what to do
     /// next, and the output.
+    /// A job GitHub runs in a container (an Arch image, say) that didn't
+    /// run here: one button turns on Container jobs, installs podman if it's
+    /// missing (after your password prompt) and checks just those jobs.
+    /// `own_card`: on its own (under "Ready to push"), not inside the results.
+    pub(super) fn container_offer(&mut self, d: &mut Doc, c: &Checks, own_card: bool) {
+        let jobs = container_only_jobs(&c.tests.tail);
+        if jobs.is_empty() {
+            return;
+        }
+        let podman = crate::preflight::containers_available();
+        let names = match jobs.as_slice() {
+            [one] => format!("\"{one}\" runs"),
+            many => format!("{} jobs run", many.len()),
+        };
+        let idle = self.busy.is_none() && !self.tools_busy;
+        let mut go = false;
+        let tools_busy = self.tools_busy && self.after_podman.is_some();
+        let body = |d: &mut Doc| {
+            d.row(|r| {
+                r.icon(ui::icon::INFO, doc::INFO);
+                r.text(format!("{names} in a container on GitHub, so not here yet"));
+                r.fill();
+                go = r.add(
+                    B::button("Run it here")
+                        .icon(ui::icon::PLAY)
+                        .enabled(idle)
+                        .name("Run the container jobs here"),
+                );
+            });
+            d.text(
+                muted(if podman {
+                    "Checks it here in the same image as GitHub (with podman), so problems that show only there, like different fonts, turn up before you push. It turns on Settings › Checks › Container jobs."
+                } else {
+                    "Installs podman (after your password prompt), turns on Settings › Checks › Container jobs and checks it here in the same image as GitHub, so problems that show only there turn up before you push. The first run downloads the image."
+                })
+                .small(),
+            );
+            if tools_busy {
+                d.row(|r| {
+                    r.spinner();
+                    r.text("Installing podman (approve the password prompt)…");
+                });
+            }
+        };
+        if own_card {
+            d.card(body);
+            d.space(8.0);
+        } else {
+            d.inset(body);
+        }
+        if go {
+            self.run_containers_here(jobs);
+        }
+    }
+
+    /// "Run it here": Container jobs on, podman installed if it's missing
+    /// (after the password prompt), then just those jobs checked.
+    pub(super) fn run_containers_here(&mut self, jobs: Vec<String>) {
+        if !self.config.container_jobs {
+            self.config.container_jobs = true;
+            self.save_config();
+        }
+        if crate::preflight::containers_available() {
+            self.recheck_jobs(jobs);
+        } else {
+            self.after_podman = Some(jobs);
+            self.install_tools(vec!["podman".to_string()], false);
+        }
+    }
+
     fn check_results(&mut self, d: &mut Doc, st: &StageResult, c: &Checks) {
         let failed = c.tests.status == TestStatus::Failed;
         let stopped = c.tests.status == TestStatus::Cancelled;
@@ -2287,5 +2366,69 @@ mod update_bar_tests {
                 last = v;
             }
         }
+    }
+}
+
+/// The jobs a check left to GitHub because they run in a container there,
+/// from the result's "Skipped on this computer" list.
+pub(super) fn container_only_jobs(tail: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for l in tail.lines() {
+        let Some(rest) = l.trim_start().strip_prefix("- ") else {
+            continue;
+        };
+        if !rest.contains("runs in a container on GitHub") {
+            continue;
+        }
+        if let Some((job, _)) = rest.split_once(": ") {
+            if !out.iter().any(|j| j == job) {
+                out.push(job.to_string());
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod container_offer_tests {
+    use super::container_only_jobs;
+
+    /// The jobs come from a real check's result, so the wording the offer
+    /// looks for can't drift from what the check writes.
+    #[test]
+    fn finds_the_jobs_github_runs_in_a_container() {
+        let d = tempfile::tempdir().unwrap();
+        let wf = d.path().join(".github/workflows");
+        std::fs::create_dir_all(&wf).unwrap();
+        std::fs::write(
+            wf.join("ci.yml"),
+            "on: [push]\njobs:\n  ubuntu:\n    name: Tests (Ubuntu)\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n  arch:\n    name: Tests (Arch)\n    runs-on: ubuntu-latest\n    container: archlinux:latest\n    steps:\n      - run: pacman -Syu --noconfirm\n      - run: true\n",
+        )
+        .unwrap();
+        std::fs::write(d.path().join("main.py"), "print(1)\n").unwrap();
+        let log = crate::logbook::Logger::new(None);
+        let env = crate::preflight::TestEnv {
+            timeout_secs: 60,
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            pass_env: false,
+            log: &log,
+            build_cache: None,
+            match_github: true,
+            exact: false,
+            clean_home: true,
+            github_fonts: false,
+            sandbox: false,
+            offline: false,
+            only_jobs: Vec::new(),
+            containers: false,
+        };
+        let r = crate::preflight::run_tests(d.path(), crate::detect::Stack::Python, &env);
+        assert_eq!(
+            container_only_jobs(&r.tail),
+            vec!["Tests (Arch)"],
+            "{}",
+            r.tail
+        );
+        assert!(container_only_jobs("Passed: tests\n").is_empty());
     }
 }

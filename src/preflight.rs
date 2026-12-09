@@ -775,6 +775,24 @@ fn sandbox_for(env: &TestEnv, extra: &[(String, String)]) -> Option<crate::sandb
 
 /// The desktop session's variables: GitHub's machine has none, and apps read
 /// them to decide how to look (effects, scaling, theme).
+/// Language settings that would override LANG=C.UTF-8 (GitHub sets none).
+const LOCALE_VARS: &[&str] = &[
+    "LC_ALL",
+    "LC_COLLATE",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "LC_NUMERIC",
+    "LC_TIME",
+    "LC_MONETARY",
+    "LC_PAPER",
+    "LC_NAME",
+    "LC_ADDRESS",
+    "LC_TELEPHONE",
+    "LC_MEASUREMENT",
+    "LC_IDENTIFICATION",
+    "LANGUAGE",
+];
+
 const SESSION_VARS: &[&str] = &[
     "DISPLAY",
     "WAYLAND_DISPLAY",
@@ -905,13 +923,24 @@ fn clean_home(dir: &Path, env: &TestEnv, job: &str) -> Option<EnvChanges> {
             "npm_config_cache".into(),
             keep("npm_config_cache", format!("{real}/.npm")),
         ),
+        // GitHub's machines: plain C.UTF-8 and UTC. Your own language
+        // settings sort and format differently ("engine.py" before
+        // "__init__.py"; dates in your time zone), so tests that pass on
+        // GitHub could fail here, or the other way round.
+        ("LANG".into(), "C.UTF-8".into()),
+        ("TZ".into(), "UTC".into()),
         ("GOPATH".into(), keep("GOPATH", format!("{real}/go"))),
         (
             "GOCACHE".into(),
             keep("GOCACHE", format!("{real}/.cache/go-build")),
         ),
     ];
-    Some((set, SESSION_VARS.iter().map(|v| v.to_string()).collect()))
+    let unset = SESSION_VARS
+        .iter()
+        .chain(LOCALE_VARS)
+        .map(|v| v.to_string())
+        .collect();
+    Some((set, unset))
 }
 
 /// The failures mention this computer itself (a running program, your real
@@ -2459,6 +2488,24 @@ mod tests {
             "{}",
             r.summary
         );
+    }
+
+    /// Like GitHub's machines: C.UTF-8 sorting ("__init__.py" first) and
+    /// UTC, whatever this computer's own language and time zone are.
+    #[test]
+    fn checks_sort_and_tell_time_like_github() {
+        let d = tempfile::tempdir().unwrap();
+        let wf = d.path().join(".github/workflows");
+        std::fs::create_dir_all(&wf).unwrap();
+        std::fs::write(
+            wf.join("ci.yml"),
+            "on: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Sorted like GitHub\n        run: |\n          first=$(printf '%s\\n' engine.py __init__.py | sort | head -n 1)\n          test \"$first\" = __init__.py\n          test \"$LANG\" = C.UTF-8\n          test -z \"${LC_ALL:-}\"\n          test \"$(date +%Z)\" = UTC\n",
+        )
+        .unwrap();
+        std::fs::write(d.path().join("main.py"), "print(1)\n").unwrap();
+        let log = Logger::new(None);
+        let r = run_tests(d.path(), Stack::Python, &env(&log));
+        assert_eq!(r.status, TestStatus::Passed, "{} {}", r.summary, r.tail);
     }
 
     fn qt_like_project(check_step: &str) -> tempfile::TempDir {

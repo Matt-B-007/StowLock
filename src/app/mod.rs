@@ -500,6 +500,8 @@ pub struct App {
     /// The family's tools (None until surveyed) and an install in progress.
     tools: Option<Vec<crate::tools::ToolInfo>>,
     tools_busy: bool,
+    /// Container jobs to check here once podman is installed ("Run it here").
+    after_podman: Option<Vec<String>>,
     /// The check caches' size (None until measured).
     cache_size: Option<u64>,
     rust_busy: bool,
@@ -695,6 +697,7 @@ impl App {
             cache_size: None,
             tools: None,
             tools_busy: false,
+            after_podman: None,
             rust_busy: false,
             rust_later: false,
             repo_lists: Default::default(),
