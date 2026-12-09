@@ -65,7 +65,12 @@ impl App {
     pub(super) fn spawn_bg(&self, f: impl FnOnce() -> Msg + Send + 'static) {
         let tx = self.tx.clone();
         let ctx = self.waker.clone();
-        std::thread::spawn(move || Self::send(&tx, &ctx, f()));
+        std::thread::spawn(move || {
+            let m = f();
+            // Whatever the work was, it's over: not "running" any more.
+            crate::proc::end_live_work();
+            Self::send(&tx, &ctx, m)
+        });
     }
 
     pub(super) fn toast(&mut self, s: &str) {

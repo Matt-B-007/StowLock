@@ -138,9 +138,9 @@ impl App {
                     // For the countdown: the jobs, and how long each took
                     // the last time the checks passed.
                     self.ensure_jobs(&dir);
-                    self.session.usual = ProjectsState::load(&self.paths)
-                        .get(&self.session.slug)
-                        .check_secs;
+                    self.session.usual = crate::state::usual_times(
+                        &ProjectsState::load(&self.paths).get(&self.session.slug),
+                    );
                     // Unpacked; the checks run next.
                     if self.busy.is_some() {
                         self.busy = Some("Checking".into());
@@ -255,19 +255,28 @@ impl App {
                     c.tests.status == TestStatus::Passed && c.secrets.is_empty() && !c.partial;
                 // How long each job took, kept for next time's countdown
                 // when they passed (a re-check updates just its jobs).
+                let shared = crate::proc::check_was_shared(&self.session.slug);
                 let times = crate::proc::take_job_times(&self.session.slug);
-                if c.tests.status == TestStatus::Passed && !times.is_empty() {
-                    let mut usual = std::mem::take(&mut self.session.usual);
-                    // A full check replaces the old times (jobs come and go).
-                    if !c.partial {
-                        usual.clear();
-                    }
-                    for (job, secs) in times {
-                        usual.insert(job, secs.max(1));
-                    }
-                    let keep = usual.clone();
+                // Not from a run that shared the computer with another
+                // project's check: it was slower than this project is.
+                if c.tests.status == TestStatus::Passed && !times.is_empty() && !shared {
+                    let partial = c.partial;
+                    let mut usual = Default::default();
                     let _ = ProjectsState::update(&self.paths, &self.session.slug, |p| {
-                        p.check_secs = keep;
+                        if !partial {
+                            // Jobs come and go: ones not in this check are dropped.
+                            let now: Vec<&String> = times.iter().map(|(j, _)| j).collect();
+                            p.check_history.retain(|j, _| now.contains(&j));
+                            p.check_secs.retain(|j, _| now.contains(&j));
+                        }
+                        for (job, secs) in &times {
+                            let h = p.check_history.entry(job.clone()).or_default();
+                            h.push((*secs).max(1));
+                            let n = h.len().saturating_sub(crate::state::TIMES_KEPT);
+                            h.drain(..n);
+                            p.check_secs.insert(job.clone(), (*secs).max(1));
+                        }
+                        usual = crate::state::usual_times(p);
                     });
                     self.session.usual = usual;
                 }

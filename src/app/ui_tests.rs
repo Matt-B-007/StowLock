@@ -1449,6 +1449,16 @@ fn screens() {
     shell.borrow_mut().app.palette = Some(help::Palette::default());
     frame(3);
     shot("11-palette");
+    shell.borrow_mut().app.palette = None;
+    {
+        let mut s = shell.borrow_mut();
+        let me = s.app.slot_id;
+        s.app.ready = vec![me];
+        s.app.session.confirm = false;
+        s.app.batch.opened = Some(std::time::Instant::now() - std::time::Duration::from_secs(5));
+    }
+    frame(4);
+    shot("12-ready-popup");
 }
 
 /// Diagnostic: a real check of a three-job project, noting every time
@@ -1857,7 +1867,13 @@ fn everything_fits_at_every_window_size() {
                 0.0
             };
             let page = wd - 236.0 - subnav;
-            let room = page - 56.0 - aside;
+            // With a pop-up open, its lines have their own width (the page
+            // behind it is checked in the other states).
+            let room = if h.w.get_modal_open() {
+                100000.0
+            } else {
+                page - 56.0 - aside
+            };
             h.w.global::<Fit>().set_room(room);
             slint::platform::update_timers_and_animations();
             // Every element looked at first: Slint lays the page out lazily,

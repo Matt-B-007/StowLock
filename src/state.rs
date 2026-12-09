@@ -33,6 +33,10 @@ pub struct ProjectState {
     /// How long each check job took the last time it passed (seconds), for
     /// the countdown while the checks run.
     pub check_secs: BTreeMap<String, u64>,
+    /// The last few passing times of each job (oldest first), so one odd run
+    /// (a fast one after a small change, a slow one downloading) doesn't set
+    /// the next countdown on its own.
+    pub check_history: BTreeMap<String, Vec<u64>>,
     pub updated_at: Option<String>,
 }
 
@@ -97,5 +101,59 @@ mod tests {
         let s = ProjectsState::load(&paths);
         assert_eq!(s.get("sluice").status, Status::Staged);
         assert_eq!(s.get("sluice").run_command.as_deref(), Some("cargo run"));
+    }
+}
+
+/// How many passing times of a job are kept.
+pub const TIMES_KEPT: usize = 5;
+
+/// The time to count down from: a little above the middle of the recent
+/// ones (the second longest of five), so the countdown would rather finish
+/// early than run out while the job is still going.
+pub fn usual_time(times: &[u64]) -> Option<u64> {
+    if times.is_empty() {
+        return None;
+    }
+    let mut t = times.to_vec();
+    t.sort_unstable();
+    Some(t[(t.len() * 2 / 3).min(t.len() - 1)])
+}
+
+/// Each job's countdown time, from its recent history (or, for a project
+/// checked before there was one, its last time).
+pub fn usual_times(p: &ProjectState) -> BTreeMap<String, u64> {
+    let mut out = p.check_secs.clone();
+    for (job, times) in &p.check_history {
+        if let Some(u) = usual_time(times) {
+            out.insert(job.clone(), u);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+
+    #[test]
+    fn one_quick_run_doesnt_shorten_the_countdown() {
+        // Four runs near 5 minutes and a quick one (a small change).
+        assert_eq!(usual_time(&[300, 310, 295, 320, 60]), Some(310));
+        // Leaning long: of two, the longer; of three, the longest.
+        assert_eq!(usual_time(&[100, 200]), Some(200));
+        assert_eq!(usual_time(&[100, 150, 200]), Some(200));
+        assert_eq!(usual_time(&[90]), Some(90));
+        assert_eq!(usual_time(&[]), None);
+    }
+
+    #[test]
+    fn history_wins_over_the_last_time() {
+        let mut p = ProjectState::default();
+        p.check_secs.insert("test".into(), 60);
+        p.check_secs.insert("lint".into(), 20);
+        p.check_history.insert("test".into(), vec![300, 310, 60]);
+        let u = usual_times(&p);
+        assert_eq!(u["test"], 310);
+        assert_eq!(u["lint"], 20);
     }
 }

@@ -147,22 +147,46 @@ pub fn parse_jobs(json: &str) -> Vec<JobProgress> {
     out
 }
 
-/// The median length in seconds of finished runs (`createdAt`, `updatedAt`).
-pub fn typical_secs(runs_json: &str) -> Option<u64> {
+/// A version tag ("v1.2.0", "0.6.0-beta.3") rather than a branch.
+pub fn is_tag_ref(head: &str) -> bool {
+    crate::re!(r"^v?\d+\.\d+").is_match(head)
+}
+
+/// How long a workflow's finished runs took, leaning long (the second
+/// longest of the last five), from `gh run list --json
+/// createdAt,startedAt,updatedAt,attempt,headBranch` (newest first).
+/// - From when each run started, not when it was queued.
+/// - First attempts only: a re-run's "updated" time is when it was re-run,
+///   so it would count the wait in between.
+/// - The same kind of push as this one (`tag_push`): a version tag's run can
+///   have jobs a branch push skips (publishing, say). Any kind when there
+///   isn't one of the same.
+pub fn typical_secs(runs_json: &str, tag_push: bool) -> Option<u64> {
     let runs: Vec<serde_json::Value> = serde_json::from_str(runs_json).unwrap_or_default();
-    let mut d: Vec<u64> = runs
+    let length = |r: &serde_json::Value| -> Option<u64> {
+        if r["attempt"].as_u64().unwrap_or(1) > 1 {
+            return None;
+        }
+        let a = r["startedAt"]
+            .as_str()
+            .and_then(parse_time)
+            .or_else(|| r["createdAt"].as_str().and_then(parse_time))?;
+        let b = parse_time(r["updatedAt"].as_str()?)?;
+        (b > a).then_some((b - a) as u64)
+    };
+    let kind = |r: &serde_json::Value| r["headBranch"].as_str().map(is_tag_ref);
+    let same: Vec<u64> = runs
         .iter()
-        .filter_map(|r| {
-            let a = parse_time(r["createdAt"].as_str()?)?;
-            let b = parse_time(r["updatedAt"].as_str()?)?;
-            (b > a).then_some((b - a) as u64)
-        })
+        .filter(|r| kind(r).is_none_or(|t| t == tag_push))
+        .filter_map(length)
+        .take(5)
         .collect();
-    if d.is_empty() {
-        return None;
-    }
-    d.sort();
-    Some(d[d.len() / 2])
+    let d = if same.is_empty() {
+        runs.iter().filter_map(length).take(5).collect()
+    } else {
+        same
+    };
+    crate::state::usual_time(&d)
 }
 
 /// How GitHub's build (Actions) for a pushed commit is going.
@@ -655,7 +679,7 @@ impl GitHubApi for RealGh {
             "--limit",
             "20",
             "--json",
-            "databaseId,status,createdAt,workflowName",
+            "databaseId,status,createdAt,startedAt,headBranch,workflowName",
         ]);
         if !o.ok() {
             return Err(o.combined());
@@ -663,8 +687,19 @@ impl GitHubApi for RealGh {
         let runs: Vec<serde_json::Value> = serde_json::from_str(&o.stdout).unwrap_or_default();
         let mut p = BuildProgress::default();
         let mut typical = Vec::new();
+        // A version tag's push (its runs carry the tag as their branch).
+        let tag_push = runs
+            .iter()
+            .any(|r| r["headBranch"].as_str().is_some_and(is_tag_ref));
+        let kind = if tag_push { "tag" } else { "branch" };
         for r in &runs {
-            if let Some(t) = r["createdAt"].as_str().and_then(parse_time) {
+            // From when the current attempt started (a re-run starts its own
+            // clock), not from when the first was queued.
+            if let Some(t) = r["startedAt"]
+                .as_str()
+                .and_then(parse_time)
+                .or_else(|| r["createdAt"].as_str().and_then(parse_time))
+            {
                 p.started = Some(p.started.map_or(t, |s: i64| s.min(t)));
             }
             if let Some(id) = r["databaseId"].as_u64() {
@@ -683,10 +718,11 @@ impl GitHubApi for RealGh {
             }
             // How long this workflow usually takes, from its last successful
             // runs (looked up once per workflow).
-            if let Some(&t) = r["workflowName"].as_str().and_then(|n| known.get(n)) {
+            let key = |n: &str| format!("{n} ({kind})");
+            if let Some(&t) = r["workflowName"].as_str().and_then(|n| known.get(&key(n))) {
                 typical.push(t);
                 p.typicals
-                    .push((r["workflowName"].as_str().unwrap_or("").into(), t));
+                    .push((key(r["workflowName"].as_str().unwrap_or("")), t));
             } else if let Some(name) = r["workflowName"].as_str() {
                 let past = gh(&[
                     "run",
@@ -698,13 +734,17 @@ impl GitHubApi for RealGh {
                     "--status",
                     "success",
                     "--limit",
-                    "5",
+                    "20",
                     "--json",
-                    "createdAt,updatedAt",
+                    "createdAt,startedAt,updatedAt,attempt,headBranch",
                 ]);
-                if let Some(t) = past.ok().then(|| typical_secs(&past.stdout)).flatten() {
+                if let Some(t) = past
+                    .ok()
+                    .then(|| typical_secs(&past.stdout, tag_push))
+                    .flatten()
+                {
                     typical.push(t);
-                    p.typicals.push((name.to_string(), t));
+                    p.typicals.push((key(name), t));
                 }
             }
         }
@@ -987,12 +1027,34 @@ mod tests {
     }
 
     #[test]
+    fn a_builds_usual_length_leaves_out_queues_reruns_and_other_pushes() {
+        // Newest first. A branch push's runs are quick (no publishing).
+        let past = r#"[
+            {"headBranch":"main","attempt":1,"createdAt":"2026-12-08T10:00:00Z","startedAt":"2026-12-08T10:00:05Z","updatedAt":"2026-12-08T10:04:05Z"},
+            {"headBranch":"v0.1.0-beta.48","attempt":1,"createdAt":"2026-12-08T09:00:00Z","startedAt":"2026-12-08T09:03:00Z","updatedAt":"2026-12-08T09:13:00Z"},
+            {"headBranch":"v0.1.0-beta.47","attempt":2,"createdAt":"2026-12-07T09:00:00Z","startedAt":"2026-12-07T09:40:00Z","updatedAt":"2026-12-07T09:50:00Z"},
+            {"headBranch":"v0.1.0-beta.46","attempt":1,"createdAt":"2026-12-06T09:00:00Z","startedAt":"2026-12-06T09:00:00Z","updatedAt":"2026-12-06T09:12:00Z"},
+            {"headBranch":"main","attempt":1,"createdAt":"2026-12-05T09:00:00Z","startedAt":"2026-12-05T09:00:00Z","updatedAt":"2026-12-05T09:05:00Z"}
+        ]"#;
+        // A tag push: the tag runs only (10 and 12 minutes; the re-run is
+        // left out; the 3 minutes in the queue don't count): the longer, 12.
+        assert_eq!(typical_secs(past, true), Some(12 * 60));
+        // A branch push: the branch runs (4 and 5 minutes): 5.
+        assert_eq!(typical_secs(past, false), Some(5 * 60));
+        // Nothing of the same kind: any.
+        let only_main = r#"[{"headBranch":"main","createdAt":"2026-12-05T09:00:00Z","updatedAt":"2026-12-05T09:05:00Z"}]"#;
+        assert_eq!(typical_secs(only_main, true), Some(5 * 60));
+        assert!(is_tag_ref("v1.2.0") && is_tag_ref("0.6.0-beta.3") && !is_tag_ref("main"));
+    }
+
+    #[test]
     fn the_countdown_comes_from_past_builds_and_the_current_steps() {
         let past = r#"[{"createdAt":"2026-11-27T10:00:00Z","updatedAt":"2026-11-27T10:09:00Z"},
             {"createdAt":"2026-11-26T10:00:00Z","updatedAt":"2026-11-26T10:11:00Z"},
             {"createdAt":"2026-11-25T10:00:00Z","updatedAt":"2026-11-25T10:10:00Z"}]"#;
-        assert_eq!(typical_secs(past), Some(600), "the median, 10 minutes");
-        assert_eq!(typical_secs("[]"), None);
+        // Leaning long: of three, the longest (11 minutes).
+        assert_eq!(typical_secs(past, false), Some(660));
+        assert_eq!(typical_secs("[]", false), None);
         let jobs = r#"{"jobs":[{"name":"Tests (Arch)","status":"in_progress","conclusion":"","steps":[
             {"name":"Set up","status":"completed"},{"name":"cargo test","status":"in_progress"},{"name":"Build","status":"queued"}]}]}"#;
         let j = parse_jobs(jobs);

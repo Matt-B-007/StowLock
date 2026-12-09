@@ -411,6 +411,9 @@ impl App {
                 ));
             } else if let Some(secs) = closes_in {
                 r.muted(format!("This window will close in {secs}…"));
+            } else if !started {
+                // On the buttons' line, at the other end: one tidy row.
+                r.switch(dont, "Don't show this; the list is enough");
             }
             r.fill();
             if !started {
@@ -425,12 +428,6 @@ impl App {
                 close = r.button("Close");
             }
         });
-        if !started {
-            d.space(4.0);
-            d.row(|r| {
-                r.switch(dont, "Don't show this; the list is enough");
-            });
-        }
         // Ctrl+Enter pushes, as on the review page.
         if !started && n > 0 && armed && self.key(crate::gui::keys::ENTER, true) {
             go = true;

@@ -4,6 +4,18 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.6.0-beta.7] - 2026-12-08
+
+Countdowns you can trust more, and a tidy push pop-up.
+
+### Fixed
+- **Countdowns ran out too soon.**
+  - While checking: each job's countdown came from its last passing run alone, so one quick run (after a small change) made the next countdown short. Now StowLock keeps each job's last five passing times and counts down from the second longest: it would rather finish early than run out while a job is still going.
+  - Runs that shared the computer with another project's check aren't learned from (both were slower than usual).
+  - GitHub's build: its usual length came from runs' "created" to "last updated" times. Now it's from when each run started (not queued), first attempts only (a re-run's "updated" time is when it was re-run), and from the same kind of push: a version tag's runs, which can include publishing, are timed by earlier tag runs, not quick branch pushes. Also leaning long.
+  - A re-run on GitHub starts its own clock, instead of counting from the first attempt (it showed as overdue straight away).
+- **The push pop-up wasn't lined up.** Every pop-up was 2 px too short for what's in it, so a scroll bar appeared, and the contents didn't leave room for it: cards and buttons ran under it, past the close button's edge. The "Don't show this" switch is now on the buttons' line.
+
 ## [0.6.0-beta.6] - 2026-12-08
 
 Everything fits its window, from the smallest size it allows, and checks wait for you again.

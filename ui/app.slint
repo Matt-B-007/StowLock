@@ -197,7 +197,9 @@ export component MainWindow inherits Window {
             box := Rectangle {
                 property <length> w: min(root.modal-width, root.width - 48px);
                 width: w;
-                height: min(head.preferred-height + body.preferred-height + 48px, root.height - 64px);
+                // Padding (18 + 22) and the gap under the title (10): exactly,
+                // or a scroll bar shows up for 2 px that don't fit.
+                height: min(head.preferred-height + body.preferred-height + 50px, root.height - 64px);
                 x: (parent.width - w) / 2;
                 y: max(32px, (parent.height - self.height) / 3);
                 TouchArea { }  // clicks inside don't close it
@@ -211,11 +213,14 @@ export component MainWindow inherits Window {
                         Text { text: root.modal-title; font-family: Theme.display-font; font-size: 19px; color: Theme.text; horizontal-stretch: 1; vertical-alignment: center; wrap: word-wrap; }
                         if !root.modal-sticky: Btn { kind: "ghost"; icon: "\u{e1b2}"; text: ""; width: 34px; accessible-label: "Close"; clicked => { root.close-modal(); } }
                     }
-                    ScrollView {
+                    sv := ScrollView {
                         vertical-stretch: 1;
                         content-height: body.preferred-height;
+                        content-width: self.visible-width;
+                        // As wide as the scroll view shows (less its scroll bar,
+                        // when there is one), so nothing runs under it.
                         body := DocView {
-                            width: box.w - 44px;
+                            width: sv.visible-width;
                             rows: root.modal;
                             act(id) => { root.act(id); }
                             edit(id, v) => { root.edit(id, v); }

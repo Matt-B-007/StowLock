@@ -104,6 +104,9 @@ static JOB_TIMES: LiveMap<Vec<(String, u64)>> = std::sync::Mutex::new(None);
 /// from here, so setting up before its first step (a Python environment,
 /// say) is part of it.
 static WORK_START: LiveMap<std::time::Instant> = std::sync::Mutex::new(None);
+/// Projects whose check ran while another project's did: they shared the
+/// computer, so their times are longer than usual and aren't learned from.
+static SHARED: LiveMap<bool> = std::sync::Mutex::new(None);
 
 /// Say which project the work on this thread is for (at a job's start).
 pub fn set_live_key(project: &str) {
@@ -119,6 +122,41 @@ pub fn set_live_key(project: &str) {
         m.get_or_insert_with(Default::default)
             .insert(project.to_string(), std::time::Instant::now());
     }
+    if let Ok(mut m) = SHARED.lock() {
+        m.get_or_insert_with(Default::default).remove(project);
+    }
+}
+
+/// The work on this thread has ended (finished, failed or stopped): its last
+/// job's time is noted, and it no longer counts as running, so it can't make
+/// a later check of another project look like it shared the computer.
+pub fn end_live_work() {
+    let key = live_key();
+    if key.is_empty() {
+        return;
+    }
+    let last = LIVE_JOB
+        .lock()
+        .ok()
+        .and_then(|mut m| m.get_or_insert_with(Default::default).remove(&key));
+    if let Some((job, since)) = last {
+        if let Ok(mut t) = JOB_TIMES.lock() {
+            t.get_or_insert_with(Default::default)
+                .entry(key.clone())
+                .or_default()
+                .push((job, since.elapsed().as_secs()));
+        }
+    }
+    LIVE_KEY.with(|k| k.borrow_mut().clear());
+}
+
+/// Did this project's check share the computer with another's?
+pub fn check_was_shared(project: &str) -> bool {
+    SHARED
+        .lock()
+        .ok()
+        .and_then(|m| m.as_ref().and_then(|m| m.get(project).copied()))
+        .unwrap_or(false)
 }
 
 /// The check job running for a project and how many seconds it has run.
@@ -186,6 +224,16 @@ pub fn set_live_label(label: &str) {
                     })
                     .flatten()
                     .unwrap_or_else(std::time::Instant::now);
+                // Another project checking at the same time: both shared.
+                if m.keys().any(|k| *k != key) {
+                    if let Ok(mut s) = SHARED.lock() {
+                        let s = s.get_or_insert_with(Default::default);
+                        for k in m.keys() {
+                            s.insert(k.clone(), true);
+                        }
+                        s.insert(key.clone(), true);
+                    }
+                }
                 if let Some((done, since)) = m.insert(key.clone(), (job.to_string(), start)) {
                     if let Ok(mut t) = JOB_TIMES.lock() {
                         t.get_or_insert_with(Default::default)
@@ -671,6 +719,39 @@ pub fn xdg_open(target: &str) -> Result<(), String> {
     spawn_detached("xdg-open", &[target], &Opts::default())
         .map(|_| ())
         .map_err(|e| format!("couldn't open {target}: {e}"))
+}
+
+#[cfg(test)]
+mod shared_tests {
+    use super::*;
+
+    #[test]
+    fn checks_side_by_side_are_marked_shared() {
+        let start = |p: &'static str| {
+            std::thread::spawn(move || {
+                set_live_key(p);
+                set_live_label("[test] Run the tests");
+            })
+            .join()
+            .unwrap()
+        };
+        start("shared-a");
+        start("shared-b");
+        assert!(check_was_shared("shared-a") && check_was_shared("shared-b"));
+        let _ = take_job_times("shared-a");
+        let _ = take_job_times("shared-b");
+        // Alone: not shared (a new check forgets the last one's mark).
+        start("alone-c");
+        let others_running = LIVE_JOB
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|m| m.keys().any(|k| k != "alone-c"));
+        if !others_running {
+            assert!(!check_was_shared("alone-c"));
+        }
+        let _ = take_job_times("alone-c");
+    }
 }
 
 #[cfg(test)]
