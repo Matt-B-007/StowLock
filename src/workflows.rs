@@ -467,6 +467,29 @@ pub fn plan_with(dir: &Path, containers: bool) -> Option<Plan> {
                 step_env.extend(env_of(st));
                 let convertible =
                     why.filter(|w| !w.starts_with("only runs") && *w != "uses PowerShell");
+                // A pinned shellcheck downloaded on GitHub (from its releases,
+                // say): the same version here from shellcheck-py, which carries
+                // the real program, so a check that insists on its version
+                // doesn't find this computer's newer one instead.
+                if let Some(v) =
+                    convertible.and_then(|_| shellcheck_pin(run, &step_env, &step_name, dir))
+                {
+                    let pip = format!("pip install \"shellcheck-py~={v}.0\"");
+                    if !plan.steps.iter().any(|p| p.run == pip) {
+                        plan.steps.push(PlanStep {
+                            job: job_name.clone(),
+                            name: format!(
+                                "shellcheck {v} (here: StowLock's own Python environment)"
+                            ),
+                            run: pip,
+                            python_deps: true,
+                            cargo_tools: false,
+                            env: step_env.clone(),
+                            workdir: None,
+                            container: None,
+                        });
+                    }
+                }
                 if let Some(cargo) = convertible.and_then(|_| cargo_lines(run, &step_env)) {
                     if !plan.steps.iter().any(|p| p.run == cargo) {
                         plan.steps.push(PlanStep {
@@ -650,6 +673,74 @@ pub fn pip_lines(run: &str, env: &[(String, String)]) -> Option<String> {
     (!out.is_empty()).then(|| out.join("\n"))
 }
 
+/// The shellcheck version a step installs some other way than pip (from
+/// shellcheck's releases, say), if it pins one: written in the step, in a
+/// variable it uses (from the workflow or a file it sources, like
+/// scripts/tool-versions), or, failing those, in the step's name.
+pub fn shellcheck_pin(
+    run: &str,
+    env: &[(String, String)],
+    step_name: &str,
+    dir: &Path,
+) -> Option<String> {
+    let ver = crate::re!(r"(\d+\.\d+\.\d+)");
+    let lines: Vec<String> = run
+        .lines()
+        .map(|l| fill_env(l.trim(), env))
+        .filter(|l| !l.starts_with('#'))
+        .collect();
+    let mentions = |l: &str| l.to_ascii_lowercase().contains("shellcheck");
+    // pip installs are handled already (shellcheck-py); this is for the rest.
+    if !lines.iter().any(|l| mentions(l)) || lines.iter().any(|l| mentions(l) && l.contains("pip"))
+    {
+        return None;
+    }
+    let installs =
+        crate::re!(r"(?i)\b(curl|wget|tar|unzip|install|pacman|apt|apt-get|dnf|brew|snap)\b");
+    if !lines.iter().any(|l| installs.is_match(l)) {
+        return None;
+    }
+    // Written in a line about shellcheck: "shellcheck-v0.11.0.linux...".
+    let literal = crate::re!(r"(?i)shellcheck[^\s]*?v?(\d+\.\d+\.\d+)");
+    for l in lines.iter().filter(|l| mentions(l)) {
+        if let Some(c) = literal.captures(l) {
+            return Some(c[1].to_string());
+        }
+    }
+    // A variable named for it: from the workflow, the step, or a file the
+    // step sources ("SHELLCHECK_VERSION=0.11.0").
+    let var =
+        crate::re!(r#"(?i)^\s*(?:export\s+)?(SHELLCHECK[A-Z0-9_]*)\s*=\s*["']?v?(\d+\.\d+\.\d+)"#);
+    for (k, v) in env {
+        if k.to_ascii_uppercase().starts_with("SHELLCHECK") {
+            if let Some(c) = ver.captures(v) {
+                return Some(c[1].to_string());
+            }
+        }
+    }
+    let sourced = crate::re!(r#"^(?:\.|source)\s+["']?([^\s"';&|]+)"#);
+    for l in &lines {
+        if let Some(c) = var.captures(l) {
+            return Some(c[2].to_string());
+        }
+        if let Some(c) = sourced.captures(l) {
+            let file = c[1].trim_start_matches("./");
+            if file.contains("..") || file.starts_with('/') {
+                continue;
+            }
+            if let Ok(text) = std::fs::read_to_string(dir.join(file)) {
+                if let Some(c) = text.lines().find_map(|t| var.captures(t)) {
+                    return Some(c[2].to_string());
+                }
+            }
+        }
+    }
+    // The step's name: "Install check tools (shellcheck 0.11.0, ...)".
+    crate::re!(r"(?i)shellcheck\s+v?(\d+\.\d+\.\d+)")
+        .captures(step_name)
+        .map(|c| c[1].to_string())
+}
+
 /// Fill in `${{ env.NAME }}` from the workflow's own values. Anything else in
 /// `${{ }}` (secrets, matrix, github.*) is left as it is, so the line is skipped.
 pub fn fill_env(line: &str, env: &[(String, String)]) -> String {
@@ -734,6 +825,84 @@ pub fn use_build_cache(run: &str, cache: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pinned_shellcheck_is_found_however_its_written() {
+        let d = tempfile::tempdir().unwrap();
+        let none: Vec<(String, String)> = Vec::new();
+        let pin = |run: &str, env: &[(String, String)], name: &str| {
+            shellcheck_pin(run, env, name, d.path())
+        };
+        // In the download's address.
+        let run = "curl -fsSL https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz | tar -xJ\nsudo cp shellcheck-v0.11.0/shellcheck /usr/local/bin/";
+        assert_eq!(pin(run, &none, "Install").as_deref(), Some("0.11.0"));
+        // In the workflow's env.
+        let env = vec![("SHELLCHECK_VERSION".to_string(), "v0.11.0".to_string())];
+        let run = "curl -fsSL \"https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.xz\" | tar -xJ";
+        assert_eq!(pin(run, &env, "Install").as_deref(), Some("0.11.0"));
+        // In a file the step sources.
+        std::fs::create_dir_all(d.path().join("scripts")).unwrap();
+        std::fs::write(
+            d.path().join("scripts/tool-versions"),
+            "RUFF=0.9.1\nSHELLCHECK_VERSION=0.11.0\n",
+        )
+        .unwrap();
+        let run = ". scripts/tool-versions\ncurl -fsSL \"$URL/v$SHELLCHECK_VERSION/shellcheck.tar.xz\" | tar -xJ\ncargo install --locked cargo-audit cargo-deny";
+        assert_eq!(
+            pin(run, &none, "Install check tools").as_deref(),
+            Some("0.11.0")
+        );
+        // Only in the name.
+        let run = "sh scripts/install-shellcheck.sh\ncargo install cargo-audit";
+        assert_eq!(
+            pin(
+                run,
+                &none,
+                "Install check tools (shellcheck 0.11.0, cargo-audit, cargo-deny)"
+            )
+            .as_deref(),
+            Some("0.11.0")
+        );
+        // Not pinned, not installed, or pip (handled already): nothing.
+        assert_eq!(
+            pin(
+                "sudo apt-get install -y shellcheck",
+                &none,
+                "Install shellcheck"
+            ),
+            None
+        );
+        assert_eq!(pin("shellcheck scripts/*.sh", &none, "Lint 0.11.0"), None);
+        assert_eq!(
+            pin("pip install shellcheck-py==0.11.0.1", &none, "Install"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_downloaded_shellcheck_is_installed_here_at_its_version() {
+        let d = tempfile::tempdir().unwrap();
+        let wf = d.path().join(".github/workflows");
+        std::fs::create_dir_all(&wf).unwrap();
+        std::fs::write(
+            wf.join("ci.yml"),
+            "on: [push]\njobs:\n  test:\n    name: Tests (Ubuntu)\n    runs-on: ubuntu-latest\n    steps:\n      - name: Install check tools (shellcheck 0.11.0, cargo-audit)\n        run: |\n          curl -fsSL https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz | tar -xJ\n          sudo cp shellcheck-v0.11.0/shellcheck /usr/local/bin/\n          cargo install --locked cargo-audit\n      - run: sh scripts/check.sh\n",
+        )
+        .unwrap();
+        let p = plan(d.path()).expect("a plan");
+        let sc = p
+            .steps
+            .iter()
+            .find(|s| s.run.contains("shellcheck-py"))
+            .expect("shellcheck installed here");
+        assert_eq!(sc.run, "pip install \"shellcheck-py~=0.11.0.0\"");
+        assert!(sc.python_deps);
+        let at = |f: &dyn Fn(&PlanStep) -> bool| p.steps.iter().position(f).unwrap();
+        assert!(
+            at(&|s| s.run.contains("shellcheck-py")) < at(&|s| s.run.contains("check.sh")),
+            "before the checks"
+        );
+    }
 
     fn write(dir: &Path, name: &str, text: &str) {
         let wf = dir.join(".github/workflows");

@@ -4,6 +4,11 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.6.0-beta.9] - 2026-12-12
+
+### Fixed
+- **A pinned shellcheck was replaced by this computer's.** When a workflow step downloads a set version of shellcheck (from its releases, say) alongside `cargo install` tools, StowLock built the cargo tools in its own tools folder but dropped the shellcheck download, so the checks found the system's shellcheck instead. Arch moved to 0.12.0, and a project that insists on its pinned 0.11.0 failed here though it passes on GitHub. Now StowLock installs that same version in its own Python environment, from shellcheck-py (which carries the real shellcheck), ahead of the system's for that job. The version is read from the step itself, a variable it uses (in the workflow or a file it sources, like scripts/tool-versions), or the step's name.
+
 ## [0.6.0-beta.8] - 2026-12-09
 
 Less outside the app, tidier inside it.
