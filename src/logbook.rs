@@ -53,6 +53,10 @@ pub struct Step {
     pub status: StepStatus,
     pub millis: u128,
     pub detail: String,
+    /// When it began (seconds since 1970), so a report made while it's
+    /// running can say how long so far.
+    #[serde(default)]
+    pub began: Option<i64>,
 }
 
 /// One run of the pipeline (stage + push, or an Archive Only), for reports.
@@ -537,7 +541,11 @@ impl Logger {
             }
         };
         let run = &mut g.runs[i];
+        let now = chrono::Utc::now().timestamp();
         if let Some(s) = run.steps.iter_mut().find(|s| s.name == name) {
+            if status == StepStatus::Running && s.status != StepStatus::Running {
+                s.began = Some(now);
+            }
             s.status = status;
             s.millis = millis;
             s.detail = redact_secrets(detail);
@@ -547,6 +555,7 @@ impl Logger {
                 status,
                 millis,
                 detail: redact_secrets(detail),
+                began: (status == StepStatus::Running).then_some(now),
             });
         }
     }

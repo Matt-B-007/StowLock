@@ -94,7 +94,7 @@ jobs:
           useradd -m builder
           VER="$(grep -m1 '^version' Cargo.toml | sed -E 's/version = "(.*)"/\1/')"
           OUT=/tmp/aurtest
-          PKG="$(./packaging/aur/make-pkgbuild.sh "v$VER" target/release/stowlock "$OUT")"
+          PKG="$(cargo xtask pkgbuild "v$VER" target/release/stowlock "$OUT")"
           cp target/release/stowlock "$OUT/stowlock-$VER"
           cp assets/stowlock.svg "$OUT/stowlock-$VER.svg"
           cp LICENSE "$OUT/LICENSE-$VER"

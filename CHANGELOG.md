@@ -4,6 +4,31 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.6.0-beta.8] - 2026-12-09
+
+Less outside the app, tidier inside it.
+
+### Added
+- **Automatic, for how many projects are checked at once** (Settings › Checks › Advanced): one to four, from the computer's cores and free memory (a check can keep four cores busy and take 3 GB). One and Two are still there.
+
+### Changed
+- **Fewer outside programs.**
+  - Desktop notifications go straight to the desktop's notification service over D-Bus, instead of through the notify-send program (using the D-Bus library the window already had: nothing new to install).
+  - File pickers are the desktop's own, through the desktop portal, without trying KDE's and GNOME's dialog programs first.
+  - Downloaded tools (actionlint) are unpacked in Rust, without the tar program.
+- **The project's scripts are Rust.** The checks, release signing and the AUR files are `cargo xtask check`, `cargo xtask sign` and `cargo xtask pkgbuild` (xtask/). `scripts/check.sh` and `scripts/sign.sh` stay, as one-line wrappers, so the workflows and `sh scripts/check.sh` work as before. The signing key is still only read from the environment, kept in a private file while signing and deleted, and never printed. The release workflow checks the key secret just after installing Rust, before anything is built.
+- The AUR package lists xdg-desktop-portal for file pickers; kdialog and zenity are now only for the questions asked when the window can't open.
+- Full link-time optimisation for the release build: a smaller app, for a slower build.
+
+### Fixed
+- **A bug report made while checks ran said "Running, 0 ms".** It now says how long so far ("1 min 30 s so far") and which step is running.
+
+### For developers
+- `src/preflight.rs` (3,500 lines) is a folder, by job: the check environment, GitHub's fonts, reading results, missing tools, the workflow runner and the language checks. `src/app/stage.rs` (2,400 lines) is a folder with a file per kind of card. Nothing behaves differently.
+- GitHub build states have `finished()` and `worth_following()`, in place of the same list of states in several places.
+- The window tests share one setup helper instead of the same lines eleven times.
+- serde_yaml (archived) is replaced with yaml_serde, the YAML organization's maintained fork, with the same API.
+
 ## [0.6.0-beta.7] - 2026-12-08
 
 Countdowns you can trust more, and a tidy push pop-up.

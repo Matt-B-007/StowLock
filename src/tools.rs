@@ -523,21 +523,10 @@ pub fn fetch_actionlint_with(
             .find(|l| l.split_whitespace().nth(1) == Some(tarball.as_str()))
             .ok_or("actionlint's checksums don't list this download, so it wasn't used.")?;
         crate::updater::verify_checksum(&tmp.join(&tarball), line)?;
-        let o = proc::run(
-            "tar",
-            &[
-                "-xzf",
-                &tmp.join(&tarball).display().to_string(),
-                "-C",
-                &tmp.display().to_string(),
-                "actionlint",
-            ],
-            &Opts::default_timeout().with_timeout(60),
-        );
-        if !o.ok() {
+        if let Err(e) = untar_one(&tmp.join(&tarball), "actionlint", &tmp) {
             return Err(format!(
                 "couldn't unpack actionlint: {}",
-                o.combined().lines().last().unwrap_or("").trim()
+                e.lines().last().unwrap_or("").trim()
             ));
         }
         let bin = tools.join("bin");
@@ -597,6 +586,29 @@ pub fn install(packages: &[String], log: &Logger) -> Res<String> {
     }
 }
 
+/// Take one file (`name`, at the top) out of a .tar.gz into `dest`: no tar
+/// program needed. Nothing else in the archive is written.
+fn untar_one(archive: &std::path::Path, name: &str, dest: &std::path::Path) -> Result<(), String> {
+    use std::path::Path;
+    let f = std::fs::File::open(archive).map_err(|e| format!("couldn't open the download: {e}"))?;
+    let mut a = tar::Archive::new(flate2::read::GzDecoder::new(f));
+    for entry in a.entries().map_err(|e| format!("not a .tar.gz: {e}"))? {
+        let mut entry = entry.map_err(|e| format!("a broken entry: {e}"))?;
+        let path = entry
+            .path()
+            .map_err(|e| format!("a bad name: {e}"))?
+            .into_owned();
+        if path == Path::new(name) || path == Path::new(".").join(name) {
+            let out = dest.join(name);
+            entry
+                .unpack(&out)
+                .map_err(|e| format!("couldn't write {}: {e}", out.display()))?;
+            return Ok(());
+        }
+    }
+    Err(format!("{name} isn't in the download"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -614,17 +626,16 @@ mod tests {
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(src.join("actionlint"), "#!/bin/sh\necho 1.7.12\n").unwrap();
         let tarball = dir.join(format!("actionlint_{v}_linux_{arch}.tar.gz"));
-        assert!(std::process::Command::new("tar")
-            .args([
-                "-czf",
-                &tarball.display().to_string(),
-                "-C",
-                &src.display().to_string(),
-                "actionlint"
-            ])
-            .status()
-            .unwrap()
-            .success());
+        {
+            let gz = flate2::write::GzEncoder::new(
+                std::fs::File::create(&tarball).unwrap(),
+                flate2::Compression::default(),
+            );
+            let mut b = tar::Builder::new(gz);
+            b.append_path_with_name(src.join("actionlint"), "actionlint")
+                .unwrap();
+            b.into_inner().unwrap().finish().unwrap();
+        }
         let sum = if bad {
             "0".repeat(64)
         } else {

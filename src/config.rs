@@ -144,7 +144,8 @@ pub struct Config {
     pub attempt_days: u32,
     /// The newest saved attempt you've seen on Projects (its time stamp).
     pub attempts_seen: String,
-    /// How many projects are checked at the same time (1 or 2).
+    /// How many projects are checked at the same time: 1 or 2, or 0 for
+    /// Automatic (from the computer's cores and free memory, up to 4).
     pub checks_at_once: u32,
     /// Unpack and check a zip as soon as it's added (no Stage & check click).
     /// Off by default: you may want to change something first.

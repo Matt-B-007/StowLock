@@ -296,10 +296,26 @@ impl App {
             let c = &mut self.config;
             d.card(|d| {
                 d.heading("Advanced");
-                let mut sel = usize::from(c.checks_at_once >= 2);
-                d.setting("Projects checked at once", "Others wait their turn. Two suits a fast computer.", |r| {
-                    if r.segmented("Projects checked at once", &["One", "Two"], &mut sel) {
-                        c.checks_at_once = if sel == 1 { 2 } else { 1 };
+                let mut sel = match c.checks_at_once {
+                    0 => 2,
+                    1 => 0,
+                    _ => 1,
+                };
+                let auto = super::slots::auto_checks_at_once();
+                let help = if c.checks_at_once == 0 {
+                    format!(
+                        "Others wait their turn. Automatic: {auto} on this computer, from its cores and free memory (up to four)."
+                    )
+                } else {
+                    "Others wait their turn. Two suits a fast computer; Automatic picks from its cores and free memory.".to_string()
+                };
+                d.setting("Projects checked at once", &help, |r| {
+                    if r.segmented("Projects checked at once", &["One", "Two", "Automatic"], &mut sel) {
+                        c.checks_at_once = match sel {
+                            0 => 1,
+                            1 => 2,
+                            _ => 0,
+                        };
                     }
                 });
                 d.setting("Test time limit", "A check that runs longer is stopped (seconds).", |r| {

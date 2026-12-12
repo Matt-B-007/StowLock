@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# StowLock's project tasks, in Rust: the checks, release signing and the AUR
+# files. `cargo xtask check`, `cargo xtask sign ...`, `cargo xtask pkgbuild ...`
+# (see .cargo/config.toml). scripts/check.sh and scripts/sign.sh call it.
+[package]
+name = "xtask"
+version = "0.0.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+sha2 = "0.10"

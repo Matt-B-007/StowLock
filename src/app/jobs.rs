@@ -935,15 +935,11 @@ impl App {
             loop {
                 let r = gh.build_status(&owner, &slug, &commit);
                 let done = match &r {
-                    Ok(Build::Passed { .. })
-                    | Ok(Build::Failed { .. })
-                    | Ok(Build::Cancelled { .. })
-                    | Ok(Build::Lost { .. }) => true,
+                    Ok(b) if b.finished() => true,
                     Ok(Build::None) => start.elapsed().as_secs() > 90,
-                    Ok(Build::Running { .. }) => false,
-                    // A hiccup at GitHub (a 502, no network for a while)
-                    // isn't the end: keep asking, less often.
-                    Err(_) => false,
+                    // Running; or a hiccup at GitHub (a 502, no network for
+                    // a while) isn't the end: keep asking, less often.
+                    _ => false,
                 };
                 match &r {
                     Ok(b) => {

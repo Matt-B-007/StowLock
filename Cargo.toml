@@ -1,6 +1,10 @@
+[workspace]
+# The app, and its project tasks (xtask: checks, signing, AUR files).
+members = [".", "xtask"]
+
 [package]
 name = "stowlock"
-version = "0.6.0-beta.7"
+version = "0.6.0-beta.8"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Drop in a project zip, get a clean, tested GitHub repo, with old versions neatly archived."
@@ -23,13 +27,21 @@ dirs = "6"
 tempfile = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serde_yaml = "0.9"
+# Reading workflow files: the YAML organization's maintained fork of serde_yaml
+# (archived), with the same API.
+yaml_serde = "0.10"
 toml = "0.8"
 semver = "1"
 regex = "1"
 sha2 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 minisign-verify = "0.3.0"
+# Desktop notifications over D-Bus, instead of the notify-send program:
+# the zbus the window already uses (for accessibility), so nothing new.
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+# Unpacking downloaded tools (.tar.gz) without the tar program.
+tar = { version = "0.4", default-features = false }
+flate2 = "1"
 ureq = { version = "2", default-features = false, features = ["tls", "native-certs"] }
 # Hearing the system's "please quit" (restart, shutdown, logout).
 libc = "0.2"
@@ -45,6 +57,8 @@ minisign = "0.10.0"
 
 [profile.release]
 opt-level = 3
-lto = "thin"
+# Full link-time optimisation: a smaller, slightly faster app, for a slower
+# release build.
+lto = "fat"
 strip = true
 codegen-units = 1

@@ -372,40 +372,77 @@ impl Opts {
 /// PATH for GitHub steps on GitHub's terms: the system's folders first, and
 /// your own installed programs (~/.local/bin, ~/.cargo/bin) only at the end,
 /// so an installed copy of an app never stands in for the one being checked.
-/// A desktop notification (notify-send, which KDE, GNOME and the rest
-/// show). Nothing happens if notify-send isn't installed.
+/// A desktop notification, through the desktop's notification service
+/// (org.freedesktop.Notifications: KDE, GNOME and the rest have one).
+/// Nothing happens without one. Doesn't wait.
 pub fn notify(title: &str, body: &str) {
-    if which("notify-send").is_none() {
-        return;
-    }
-    let _ = spawn_detached(
-        "notify-send",
-        &["--app-name=StowLock", "--icon=stowlock", title, body],
-        &Opts::default(),
-    );
+    let (title, body) = (title.to_string(), body.to_string());
+    std::thread::spawn(move || {
+        let _ = notification(&title, &body, None);
+    });
 }
 
 /// A notification with one button; waits (up to 10 minutes) and says
 /// whether the button was pressed. Desktops without buttons just show it.
 pub fn notify_and_wait(title: &str, body: &str, button: &str) -> bool {
-    if which("notify-send").is_none() {
-        return false;
+    let (title, body, button) = (title.to_string(), body.to_string(), button.to_string());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(notification(&title, &body, Some(&button)).unwrap_or(false));
+    });
+    rx.recv_timeout(Duration::from_secs(600)).unwrap_or(false)
+}
+
+/// Show a notification over D-Bus; with a button, wait for it to be pressed
+/// (true) or the notification to close (false).
+fn notification(title: &str, body: &str, button: Option<&str>) -> zbus::Result<bool> {
+    use std::collections::HashMap;
+    use zbus::zvariant::Value;
+    let conn = zbus::blocking::Connection::session()?;
+    let proxy = zbus::blocking::Proxy::new(
+        &conn,
+        "org.freedesktop.Notifications",
+        "/org/freedesktop/Notifications",
+        "org.freedesktop.Notifications",
+    )?;
+    // Listening before it's shown, so a quick press isn't missed.
+    let signals = match button {
+        Some(_) => Some(proxy.receive_all_signals()?),
+        None => None,
+    };
+    let actions: Vec<&str> = button.map(|b| vec!["open", b]).unwrap_or_default();
+    let mut hints: HashMap<&str, Value> = HashMap::new();
+    hints.insert("desktop-entry", Value::from("stowlock"));
+    let id: u32 = proxy.call(
+        "Notify",
+        &(
+            "StowLock", 0u32, "stowlock", title, body, actions, hints, -1i32,
+        ),
+    )?;
+    let Some(signals) = signals else {
+        return Ok(false);
+    };
+    for msg in signals {
+        let header = msg.header();
+        match header.member().map(|m| m.as_str()) {
+            Some("ActionInvoked") => {
+                if let Ok((n, action)) = msg.body().deserialize::<(u32, String)>() {
+                    if n == id {
+                        return Ok(action == "open");
+                    }
+                }
+            }
+            Some("NotificationClosed") => {
+                if let Ok((n, _why)) = msg.body().deserialize::<(u32, u32)>() {
+                    if n == id {
+                        return Ok(false);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
-    let action = format!("open={button}");
-    let o = run(
-        "notify-send",
-        &[
-            "--app-name=StowLock",
-            "--icon=stowlock",
-            "--action",
-            &action,
-            "--wait",
-            title,
-            body,
-        ],
-        &Opts::default_timeout().with_timeout(600),
-    );
-    o.stdout.trim() == "open"
+    Ok(false)
 }
 
 /// Show a count and a progress bar on StowLock's taskbar icon (KDE and
@@ -719,6 +756,116 @@ pub fn xdg_open(target: &str) -> Result<(), String> {
     spawn_detached("xdg-open", &[target], &Opts::default())
         .map(|_| ())
         .map_err(|e| format!("couldn't open {target}: {e}"))
+}
+
+/// Notifications against a stand-in notification service on a private
+/// D-Bus (no desktop needed): it records what it was asked to show and
+/// presses the button, as a person would.
+#[cfg(test)]
+mod notification_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// What was shown: each notification's title and buttons.
+    type Shown = Arc<Mutex<Vec<(String, Vec<String>)>>>;
+
+    struct Service {
+        shown: Shown,
+        press: bool,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.Notifications")]
+    impl Service {
+        #[allow(clippy::too_many_arguments)]
+        async fn notify(
+            &self,
+            #[zbus(signal_emitter)] emitter: zbus::object_server::SignalEmitter<'_>,
+            _app: String,
+            _replaces: u32,
+            _icon: String,
+            summary: String,
+            _body: String,
+            actions: Vec<String>,
+            _hints: std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
+            _timeout: i32,
+        ) -> u32 {
+            self.shown.lock().unwrap().push((summary, actions.clone()));
+            if !actions.is_empty() {
+                if self.press {
+                    let _ = Self::action_invoked(&emitter, 7, "open".into()).await;
+                } else {
+                    let _ = Self::notification_closed(&emitter, 7, 2).await;
+                }
+            }
+            7
+        }
+
+        #[zbus(signal)]
+        async fn action_invoked(
+            e: &zbus::object_server::SignalEmitter<'_>,
+            id: u32,
+            action: String,
+        ) -> zbus::Result<()>;
+
+        #[zbus(signal)]
+        async fn notification_closed(
+            e: &zbus::object_server::SignalEmitter<'_>,
+            id: u32,
+            reason: u32,
+        ) -> zbus::Result<()>;
+    }
+
+    #[test]
+    fn a_notification_is_shown_and_its_button_heard() {
+        if which("dbus-daemon").is_none() {
+            eprintln!("skipped: no dbus-daemon here");
+            return;
+        }
+        let mut daemon = std::process::Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--print-address"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut addr = String::new();
+        {
+            use std::io::BufRead;
+            let out = daemon.stdout.take().unwrap();
+            std::io::BufReader::new(out).read_line(&mut addr).unwrap();
+        }
+        let addr = addr.trim().to_string();
+        // Only this test talks to a session bus in this process.
+        std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &addr);
+        for press in [true, false] {
+            let shown = Arc::new(Mutex::new(Vec::new()));
+            let _server = zbus::blocking::connection::Builder::address(addr.as_str())
+                .unwrap()
+                .name("org.freedesktop.Notifications")
+                .unwrap()
+                .serve_at(
+                    "/org/freedesktop/Notifications",
+                    Service {
+                        shown: shown.clone(),
+                        press,
+                    },
+                )
+                .unwrap()
+                .build()
+                .unwrap();
+            let pressed = notify_and_wait("Ready to push", "demo-app v0.2.0", "Push");
+            assert_eq!(pressed, press, "the button press (or not) was heard");
+            assert_eq!(
+                shown.lock().unwrap()[0],
+                (
+                    "Ready to push".to_string(),
+                    vec!["open".to_string(), "Push".to_string()]
+                )
+            );
+            notification("Plain", "no button", None).unwrap();
+            assert_eq!(shown.lock().unwrap().len(), 2);
+        }
+        let _ = daemon.kill();
+        let _ = daemon.wait();
+    }
 }
 
 #[cfg(test)]

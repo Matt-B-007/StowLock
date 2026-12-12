@@ -455,7 +455,10 @@ impl App {
 
     /// Is there room to check one more project now?
     pub(super) fn room_for_checks(&self) -> bool {
-        let limit = self.config.checks_at_once.clamp(1, 2) as usize;
+        let limit = match self.config.checks_at_once {
+            0 => auto_checks_at_once(),
+            n => n.clamp(1, 2) as usize,
+        };
         self.heavy_running() < limit && !self.selftest_running
     }
 
@@ -636,14 +639,10 @@ impl App {
     pub(super) fn save_watches(&self) {
         let mut list: Vec<SavedWatch> = Vec::new();
         let mut add = |b: &Option<BuildWatch>| {
-            if let Some(w) = b.as_ref().filter(|w| {
-                !w.dismissed
-                    && matches!(
-                        w.status,
-                        None | Some(crate::github::Build::Running { .. })
-                            | Some(crate::github::Build::Lost { .. })
-                    )
-            }) {
+            if let Some(w) = b
+                .as_ref()
+                .filter(|w| !w.dismissed && w.status.as_ref().is_none_or(|b| b.worth_following()))
+            {
                 list.push(SavedWatch {
                     owner: w.owner.clone(),
                     slug: w.slug.clone(),
@@ -706,4 +705,46 @@ pub(super) struct SavedWatch {
     pub commit: String,
     pub local_passed: bool,
     pub saved_at: i64,
+}
+
+/// "Automatic": how many projects to check at once on this computer. A
+/// check (a Rust build, say) keeps about four cores busy and can take 3 GB
+/// of memory, so: one per four cores and per 3 GB free, at least 1, at most 4.
+pub(super) fn auto_checks_at_once() -> usize {
+    let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+    let free_gb = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|m| mem_available_kb(&m))
+        .map_or(4, |kb| (kb / 1024 / 1024) as usize);
+    checks_for(cores, free_gb)
+}
+
+fn checks_for(cores: usize, free_gb: usize) -> usize {
+    (cores / 4).min(free_gb / 3).clamp(1, 4)
+}
+
+fn mem_available_kb(meminfo: &str) -> Option<u64> {
+    meminfo
+        .lines()
+        .find_map(|l| l.strip_prefix("MemAvailable:"))
+        .and_then(|v| v.split_whitespace().next()?.parse().ok())
+}
+
+#[cfg(test)]
+mod auto_tests {
+    use super::*;
+
+    #[test]
+    fn automatic_follows_cores_and_memory() {
+        assert_eq!(checks_for(2, 8), 1, "a small laptop: one");
+        assert_eq!(checks_for(8, 16), 2);
+        assert_eq!(checks_for(16, 64), 4);
+        assert_eq!(checks_for(32, 128), 4, "never more than four");
+        assert_eq!(checks_for(16, 5), 1, "short of memory: one");
+        assert_eq!(
+            mem_available_kb("MemTotal: 32000000 kB\nMemAvailable:   12582912 kB\n"),
+            Some(12_582_912)
+        );
+        assert!((1..=4).contains(&auto_checks_at_once()));
+    }
 }

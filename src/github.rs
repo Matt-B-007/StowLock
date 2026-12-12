@@ -219,6 +219,26 @@ pub enum Build {
     },
 }
 
+impl Build {
+    /// GitHub has said how it ended (passed, failed, cancelled), or StowLock
+    /// stopped following it: nothing more will come of asking again.
+    pub fn finished(&self) -> bool {
+        matches!(
+            self,
+            Build::Passed { .. }
+                | Build::Failed { .. }
+                | Build::Cancelled { .. }
+                | Build::Lost { .. }
+        )
+    }
+
+    /// Still worth following after StowLock restarts: it may be running, or
+    /// StowLock lost track of it before it ended.
+    pub fn worth_following(&self) -> bool {
+        matches!(self, Build::Running { .. } | Build::Lost { .. })
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub enum RunsState {
     None,
@@ -1006,6 +1026,19 @@ impl GitHubApi for FakeGh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn which_builds_are_over() {
+        let u = || "u".to_string();
+        assert!(Build::Passed { url: u() }.finished());
+        assert!(Build::Cancelled { url: u() }.finished());
+        assert!(Build::Lost { url: u(), why: u() }.finished());
+        assert!(!Build::Running { url: u() }.finished());
+        assert!(!Build::None.finished());
+        assert!(Build::Running { url: u() }.worth_following());
+        assert!(Build::Lost { url: u(), why: u() }.worth_following());
+        assert!(!Build::Passed { url: u() }.worth_following());
+    }
 
     #[test]
     fn a_cancelled_build_is_not_a_passed_one() {

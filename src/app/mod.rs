@@ -762,8 +762,6 @@ impl App {
     }
 }
 
-/// Save dialog: KDE's dialog, then zenity, then the desktop portal. Each asks
-/// before replacing an existing file. None = cancelled.
 /// Light theme? "light"/"dark" in Settings, otherwise follow the desktop.
 fn wants_light(choice: &str, system_dark: bool) -> bool {
     match choice {
@@ -804,44 +802,9 @@ const REPORT_SECTIONS: [&str; 7] = [
     "Latest log lines",
 ];
 
+/// The desktop's own save dialog (through the desktop portal: KDE's on
+/// KDE, GNOME's on GNOME). It asks before replacing a file. None = cancelled.
 fn save_file_dialog(start: &Path, default_name: &str) -> Option<PathBuf> {
-    let suggested = start.join(default_name).display().to_string();
-    if proc::which("kdialog").is_some() {
-        let o = proc::run(
-            "kdialog",
-            &[
-                "--title",
-                "Save bug report",
-                "--getsavefilename",
-                &suggested,
-                "*.txt|Text files",
-            ],
-            &proc::Opts::default().with_timeout(3600),
-        );
-        return if o.ok() && !o.stdout_trim().is_empty() {
-            Some(PathBuf::from(o.stdout_trim()))
-        } else {
-            None
-        };
-    }
-    if proc::which("zenity").is_some() {
-        let o = proc::run(
-            "zenity",
-            &[
-                "--file-selection",
-                "--save",
-                "--confirm-overwrite",
-                "--title=Save bug report",
-                &format!("--filename={suggested}"),
-            ],
-            &proc::Opts::default().with_timeout(3600),
-        );
-        return if o.ok() && !o.stdout_trim().is_empty() {
-            Some(PathBuf::from(o.stdout_trim()))
-        } else {
-            None
-        };
-    }
     rfd::FileDialog::new()
         .set_title("Save bug report")
         .add_filter("Text files", &["txt"])
@@ -850,52 +813,9 @@ fn save_file_dialog(start: &Path, default_name: &str) -> Option<PathBuf> {
         .save_file()
 }
 
-/// File picker: KDE's dialog, then zenity, then the desktop portal.
+/// The desktop's own file picker (through the desktop portal).
 /// Choose one or more zips (each becomes a row in the list).
 fn pick_file_dialog(start: &Path) -> Vec<PathBuf> {
-    let s = start.display().to_string();
-    let lines = |o: &Output| -> Vec<PathBuf> {
-        if !o.ok() {
-            return Vec::new();
-        }
-        o.stdout
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(PathBuf::from)
-            .collect()
-    };
-    if proc::which("kdialog").is_some() {
-        let o = proc::run(
-            "kdialog",
-            &[
-                "--title",
-                "Choose project zips",
-                "--multiple",
-                "--separate-output",
-                "--getopenfilename",
-                &s,
-                "*.zip|Zip archives",
-            ],
-            &proc::Opts::default().with_timeout(3600),
-        );
-        return lines(&o);
-    }
-    if proc::which("zenity").is_some() {
-        let o = proc::run(
-            "zenity",
-            &[
-                "--file-selection",
-                "--multiple",
-                "--separator=\n",
-                "--title=Choose project zips",
-                "--file-filter=Zip archives | *.zip",
-                &format!("--filename={s}/"),
-            ],
-            &proc::Opts::default().with_timeout(3600),
-        );
-        return lines(&o);
-    }
     rfd::FileDialog::new()
         .set_title("Choose project zips")
         .add_filter("Zip archives", &["zip"])

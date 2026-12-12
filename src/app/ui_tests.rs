@@ -19,6 +19,31 @@ fn one_window() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|e| e.into_inner())
 }
 
+/// A test's own settings and workspace (in `d`), with what every window test
+/// wants (no update checks, no tour, a name for commits); `tweak` for the rest.
+fn test_paths(d: &std::path::Path, tweak: impl FnOnce(&mut Config)) -> AppPaths {
+    let paths = AppPaths::under(&d.join("app"));
+    paths.ensure().unwrap();
+    let mut cfg = Config::load(&paths);
+    cfg.workspace_dir = d.join("ws").display().to_string();
+    cfg.check_for_updates = false;
+    cfg.tour_seen = true;
+    cfg.fallback_git_name = "StowLock Test".into();
+    cfg.fallback_git_email = "test@example.invalid".into();
+    tweak(&mut cfg);
+    cfg.save(&paths).unwrap();
+    paths
+}
+
+/// Signed in to a stand-in GitHub (git and gh "installed").
+fn sign_in(h: &mut Harness, d: &std::path::Path, login: &str) {
+    let mut a = h.state_mut();
+    a.env.git = true;
+    a.env.gh = true;
+    a.env.login = Some(login.into());
+    a.gh = Arc::new(crate::github::FakeGh::new(&d.join("gh")));
+}
+
 /// Something the window sent back, waiting for the next frame.
 enum Sent {
     Act(String),
@@ -278,18 +303,11 @@ fn click_nav(h: &mut Harness, label: &str) {
 fn click_through_the_app() {
     let _window = one_window();
     let d = tempfile::tempdir().unwrap();
-    let paths = AppPaths::under(&d.path().join("app"));
-    paths.ensure().unwrap();
-    let mut cfg = Config::load(&paths);
-    cfg.workspace_dir = d.path().join("ws").display().to_string();
-    cfg.check_for_updates = false;
-    cfg.theme = "dark".into();
-    cfg.tour_seen = true;
-    // The Stage & check button is what's tested (the automatic start has its own test).
-    cfg.auto_check = false;
-    cfg.fallback_git_name = "StowLock Test".into();
-    cfg.fallback_git_email = "test@example.invalid".into();
-    cfg.save(&paths).unwrap();
+    let paths = test_paths(d.path(), |cfg| {
+        cfg.theme = "dark".into();
+        // The Stage & check button is what's tested (the automatic start has its own test).
+        cfg.auto_check = false;
+    });
     let zip = crate::fixtures::Sandbox::new(&d.path().join("sb"))
         .unwrap()
         .zip(
@@ -305,12 +323,9 @@ fn click_through_the_app() {
     );
     // Let the start-up checks finish, then sign in to the stand-in GitHub.
     wait_until(&mut h, "start-up checks", |a| a.env.checked);
+    sign_in(&mut h, d.path(), "selftest-user");
     {
         let mut a = h.state_mut();
-        a.env.git = true;
-        a.env.gh = true;
-        a.env.login = Some("selftest-user".into());
-        a.gh = Arc::new(crate::github::FakeGh::new(&d.path().join("gh")));
         a.build_poll = (0, 1);
     }
     steps(&mut h, 2);
@@ -821,18 +836,11 @@ fn hints_and_hidden_counts_read_right() {
 fn several_projects_at_once() {
     let _window = one_window();
     let d = tempfile::tempdir().unwrap();
-    let paths = AppPaths::under(&d.path().join("app"));
-    paths.ensure().unwrap();
-    let mut cfg = Config::load(&paths);
-    cfg.workspace_dir = d.path().join("ws").display().to_string();
-    cfg.check_for_updates = false;
-    cfg.theme = "dark".into();
-    cfg.tour_seen = true;
-    // The Stage & check button is what's tested (the automatic start has its own test).
-    cfg.auto_check = false;
-    cfg.fallback_git_name = "StowLock Test".into();
-    cfg.fallback_git_email = "test@example.invalid".into();
-    cfg.save(&paths).unwrap();
+    let paths = test_paths(d.path(), |cfg| {
+        cfg.theme = "dark".into();
+        // The Stage & check button is what's tested (the automatic start has its own test).
+        cfg.auto_check = false;
+    });
     let sb = crate::fixtures::Sandbox::new(&d.path().join("sb")).unwrap();
     // The first one's check takes a moment, so the second must wait its turn.
     let slow = sb.zip(
@@ -858,12 +866,9 @@ fn several_projects_at_once() {
         860.0,
     );
     wait_until(&mut h, "start-up checks", |a| a.env.checked);
+    sign_in(&mut h, d.path(), "selftest-user");
     {
         let mut a = h.state_mut();
-        a.env.git = true;
-        a.env.gh = true;
-        a.env.login = Some("selftest-user".into());
-        a.gh = Arc::new(crate::github::FakeGh::new(&d.path().join("gh")));
         a.build_poll = (0, 1);
     }
     steps(&mut h, 2);
@@ -1115,14 +1120,10 @@ fn several_projects_at_once() {
 fn builds_are_followed_again_after_a_restart() {
     let _window = one_window();
     let d = tempfile::tempdir().unwrap();
-    let paths = AppPaths::under(&d.path().join("app"));
-    paths.ensure().unwrap();
-    let mut cfg = Config::load(&paths);
-    cfg.check_for_updates = false;
-    cfg.tour_seen = true;
-    // The Stage & check button is what's tested (the automatic start has its own test).
-    cfg.auto_check = false;
-    cfg.save(&paths).unwrap();
+    let paths = test_paths(d.path(), |cfg| {
+        // The Stage & check button is what's tested (the automatic start has its own test).
+        cfg.auto_check = false;
+    });
     let saved = vec![slots::SavedWatch {
         owner: "selftest-user".into(),
         slug: "sluice".into(),
@@ -1152,15 +1153,10 @@ fn builds_are_followed_again_after_a_restart() {
 fn every_settings_section_can_be_reached_from_the_list() {
     let _window = one_window();
     let d = tempfile::tempdir().unwrap();
-    let paths = AppPaths::under(&d.path().join("app"));
-    paths.ensure().unwrap();
-    let mut cfg = Config::load(&paths);
-    cfg.workspace_dir = d.path().join("ws").display().to_string();
-    cfg.check_for_updates = false;
-    cfg.tour_seen = true;
-    // The Stage & check button is what's tested (the automatic start has its own test).
-    cfg.auto_check = false;
-    cfg.save(&paths).unwrap();
+    let paths = test_paths(d.path(), |cfg| {
+        // The Stage & check button is what's tested (the automatic start has its own test).
+        cfg.auto_check = false;
+    });
     let p2 = paths.clone();
     // The window size people have: the last sections used to be out of reach.
     let mut h = Harness::new(
@@ -1218,17 +1214,10 @@ fn every_settings_section_can_be_reached_from_the_list() {
 fn a_website_project_is_checked_before_its_push() {
     let _window = one_window();
     let d = tempfile::tempdir().unwrap();
-    let paths = AppPaths::under(&d.path().join("app"));
-    paths.ensure().unwrap();
-    let mut cfg = Config::load(&paths);
-    cfg.workspace_dir = d.path().join("ws").display().to_string();
-    cfg.check_for_updates = false;
-    cfg.tour_seen = true;
-    // The Stage & check button is what's tested (the automatic start has its own test).
-    cfg.auto_check = false;
-    cfg.fallback_git_name = "StowLock Test".into();
-    cfg.fallback_git_email = "test@example.invalid".into();
-    cfg.save(&paths).unwrap();
+    let paths = test_paths(d.path(), |cfg| {
+        // The Stage & check button is what's tested (the automatic start has its own test).
+        cfg.auto_check = false;
+    });
     let sb = crate::fixtures::Sandbox::new(&d.path().join("sb")).unwrap();
     let good = sb.zip(
         "my-site-v1.0.0.zip",
@@ -1256,13 +1245,7 @@ fn a_website_project_is_checked_before_its_push() {
         860.0,
     );
     wait_until(&mut h, "start-up checks", |a| a.env.checked);
-    {
-        let mut a = h.state_mut();
-        a.env.git = true;
-        a.env.gh = true;
-        a.env.login = Some("selftest-user".into());
-        a.gh = Arc::new(crate::github::FakeGh::new(&d.path().join("gh")));
-    }
+    sign_in(&mut h, d.path(), "selftest-user");
     steps(&mut h, 2);
 
     // A site whose links all lead somewhere: ready to push, and the checks
@@ -1334,20 +1317,13 @@ fn screens() {
         })
         .unwrap_or((1180u32, 820u32));
     let d = tempfile::tempdir().unwrap();
-    let paths = AppPaths::under(&d.path().join("app"));
-    paths.ensure().unwrap();
-    let mut cfg = Config::load(&paths);
-    cfg.workspace_dir = d.path().join("ws").display().to_string();
-    cfg.check_for_updates = false;
-    cfg.rust_update_check = false;
-    cfg.tour_seen = true;
-    // The Stage & check button is what's tested (the automatic start has its own test).
-    cfg.auto_check = false;
-    cfg.install_notice_dismissed = true;
-    cfg.theme = std::env::var("STOWLOCK_SHOT_THEME").unwrap_or_else(|_| "dark".into());
-    cfg.fallback_git_name = "StowLock Test".into();
-    cfg.fallback_git_email = "test@example.invalid".into();
-    cfg.save(&paths).unwrap();
+    let paths = test_paths(d.path(), |cfg| {
+        cfg.rust_update_check = false;
+        // The Stage & check button is what's tested (the automatic start has its own test).
+        cfg.auto_check = false;
+        cfg.install_notice_dismissed = true;
+        cfg.theme = std::env::var("STOWLOCK_SHOT_THEME").unwrap_or_else(|_| "dark".into());
+    });
     let zip = crate::fixtures::Sandbox::new(&d.path().join("sb"))
         .unwrap()
         .zip(
@@ -1469,19 +1445,12 @@ fn screens() {
 fn layout_while_checking() {
     let _one = one_window();
     let d = tempfile::tempdir().unwrap();
-    let paths = AppPaths::under(&d.path().join("app"));
-    paths.ensure().unwrap();
-    let mut cfg = Config::load(&paths);
-    cfg.workspace_dir = d.path().join("ws").display().to_string();
-    cfg.check_for_updates = false;
-    cfg.rust_update_check = false;
-    cfg.tour_seen = true;
-    // The Stage & check button is what's tested (the automatic start has its own test).
-    cfg.auto_check = false;
-    cfg.install_notice_dismissed = true;
-    cfg.fallback_git_name = "StowLock Test".into();
-    cfg.fallback_git_email = "test@example.invalid".into();
-    cfg.save(&paths).unwrap();
+    let paths = test_paths(d.path(), |cfg| {
+        cfg.rust_update_check = false;
+        // The Stage & check button is what's tested (the automatic start has its own test).
+        cfg.auto_check = false;
+        cfg.install_notice_dismissed = true;
+    });
     let wf = b"name: CI\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - name: First step\n        run: sleep 2; echo one\n      - name: Second step with a much longer name than the first one has\n        run: sleep 2; echo two\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Check shell scripts (bash -n + shellcheck), Python (pyflakes, ruff format --check) and the version files (scripts/check.sh shell python)\n        run: sleep 2; echo lint\n      - name: Short\n        run: sleep 2; echo s\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Build it\n        run: sleep 2; echo build\n";
     let zip = crate::fixtures::Sandbox::new(&d.path().join("sb"))
         .unwrap()
@@ -1506,13 +1475,7 @@ fn layout_while_checking() {
     );
     let mut h = Harness::new(app, 1000.0, 760.0);
     wait_until(&mut h, "start-up", |a| a.env.checked);
-    {
-        let mut a = h.state_mut();
-        a.env.git = true;
-        a.env.gh = true;
-        a.env.login = Some("selftest-user".into());
-        a.gh = Arc::new(crate::github::FakeGh::new(&d.path().join("gh")));
-    }
+    sign_in(&mut h, d.path(), "selftest-user");
     h.step();
     h.state_mut().load_zip(zip);
     for _ in 0..3 {
@@ -1668,18 +1631,11 @@ fn added_zip(auto: bool) {
     {
         let _window = one_window();
         let d = tempfile::tempdir().unwrap();
-        let paths = AppPaths::under(&d.path().join("app"));
-        paths.ensure().unwrap();
-        let mut cfg = Config::load(&paths);
-        assert!(!cfg.auto_check, "off by default");
-        cfg.workspace_dir = d.path().join("ws").display().to_string();
-        cfg.check_for_updates = false;
-        cfg.rust_update_check = false;
-        cfg.tour_seen = true;
-        cfg.auto_check = auto;
-        cfg.fallback_git_name = "StowLock Test".into();
-        cfg.fallback_git_email = "test@example.invalid".into();
-        cfg.save(&paths).unwrap();
+        let paths = test_paths(d.path(), |cfg| {
+            assert!(!cfg.auto_check, "off by default");
+            cfg.rust_update_check = false;
+            cfg.auto_check = auto;
+        });
         let zip = crate::fixtures::Sandbox::new(&d.path().join("sb"))
             .unwrap()
             .zip(
@@ -1692,13 +1648,7 @@ fn added_zip(auto: bool) {
             820.0,
         );
         wait_until(&mut h, "start-up", |a| a.env.checked);
-        {
-            let mut a = h.state_mut();
-            a.env.git = true;
-            a.env.gh = true;
-            a.env.login = Some("selftest-user".into());
-            a.gh = Arc::new(crate::github::FakeGh::new(&d.path().join("gh")));
-        }
+        sign_in(&mut h, d.path(), "selftest-user");
         h.step();
         h.state_mut().load_zip(zip);
         if auto {
@@ -1728,17 +1678,10 @@ fn added_zip(auto: bool) {
 fn a_container_job_offers_to_run_here() {
     let _window = one_window();
     let d = tempfile::tempdir().unwrap();
-    let paths = AppPaths::under(&d.path().join("app"));
-    paths.ensure().unwrap();
-    let mut cfg = Config::load(&paths);
-    cfg.workspace_dir = d.path().join("ws").display().to_string();
-    cfg.check_for_updates = false;
-    cfg.rust_update_check = false;
-    cfg.tour_seen = true;
-    cfg.auto_check = false;
-    cfg.fallback_git_name = "StowLock Test".into();
-    cfg.fallback_git_email = "test@example.invalid".into();
-    cfg.save(&paths).unwrap();
+    let paths = test_paths(d.path(), |cfg| {
+        cfg.rust_update_check = false;
+        cfg.auto_check = false;
+    });
     let wf = b"on: [push]\njobs:\n  ubuntu:\n    name: Tests (Ubuntu)\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n  arch:\n    name: Tests (Arch)\n    runs-on: ubuntu-latest\n    container: archlinux:latest\n    steps:\n      - run: true\n";
     let zip = crate::fixtures::Sandbox::new(&d.path().join("sb"))
         .unwrap()
@@ -1755,13 +1698,7 @@ fn a_container_job_offers_to_run_here() {
         820.0,
     );
     wait_until(&mut h, "start-up", |a| a.env.checked);
-    {
-        let mut a = h.state_mut();
-        a.env.git = true;
-        a.env.gh = true;
-        a.env.login = Some("selftest-user".into());
-        a.gh = Arc::new(crate::github::FakeGh::new(&d.path().join("gh")));
-    }
+    sign_in(&mut h, d.path(), "selftest-user");
     h.step();
     h.state_mut().load_zip(zip);
     h.step();
@@ -1787,17 +1724,10 @@ fn everything_fits_at_every_window_size() {
     use crate::gui::Fit;
     let _window = one_window();
     let d = tempfile::tempdir().unwrap();
-    let paths = AppPaths::under(&d.path().join("app"));
-    paths.ensure().unwrap();
-    let mut cfg = Config::load(&paths);
-    cfg.workspace_dir = d.path().join("ws").display().to_string();
-    cfg.check_for_updates = false;
-    cfg.rust_update_check = false;
-    cfg.tour_seen = true;
-    cfg.install_notice_dismissed = true;
-    cfg.fallback_git_name = "StowLock Test".into();
-    cfg.fallback_git_email = "test@example.invalid".into();
-    cfg.save(&paths).unwrap();
+    let paths = test_paths(d.path(), |cfg| {
+        cfg.rust_update_check = false;
+        cfg.install_notice_dismissed = true;
+    });
     let sb = crate::fixtures::Sandbox::new(&d.path().join("sb")).unwrap();
     let wf = b"on: [push]\njobs:\n  test:\n    name: Tests (Ubuntu)\n    runs-on: ubuntu-latest\n    steps:\n      - name: Run the tests with a long name that says a lot about what it does (scripts/check.sh tests)\n        run: python3 -m pytest -q || python3 test_main.py\n  arch:\n    name: Tests (Arch)\n    runs-on: ubuntu-latest\n    container: archlinux:latest\n    steps:\n      - run: true\n";
     let good = sb.zip(
@@ -1830,12 +1760,9 @@ fn everything_fits_at_every_window_size() {
     );
     h.w.global::<Fit>().set_check(true);
     wait_until(&mut h, "start-up", |a| a.env.checked);
+    sign_in(&mut h, d.path(), "selftest-user-with-a-long-name");
     {
         let mut a = h.state_mut();
-        a.env.git = true;
-        a.env.gh = true;
-        a.env.login = Some("selftest-user-with-a-long-name".into());
-        a.gh = Arc::new(crate::github::FakeGh::new(&d.path().join("gh")));
         a.build_poll = (3600, 3600);
     }
     const SIZES: [(f32, f32); 4] = [
@@ -2088,4 +2015,55 @@ fn everything_fits_at_every_window_size() {
         problems.len(),
         list.join("\n")
     );
+}
+
+/// Diagnostic: how long one redraw of the app takes (build the screen, bring
+/// the window in step), on the Stage page after checks and on Settings.
+/// `cargo test --release --bin stowlock frame_cost -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn frame_cost() {
+    let _one = one_window();
+    let d = tempfile::tempdir().unwrap();
+    let paths = test_paths(d.path(), |cfg| {
+        cfg.rust_update_check = false;
+    });
+    let zip = crate::fixtures::Sandbox::new(&d.path().join("sb"))
+        .unwrap()
+        .zip(
+            "demo-app-v0.2.0.zip",
+            &[
+                ("main.py", b"print('hi')\n", 0o644),
+                ("test_main.py", b"def test_ok():\n    assert True\n", 0o644),
+            ],
+        );
+    let mut h = Harness::new(
+        App::new(Waker::none(), paths.clone(), Logger::new(None), None, None),
+        1180.0,
+        820.0,
+    );
+    wait_until(&mut h, "start-up", |a| a.env.checked);
+    h.state_mut().tab = Tab::Stage;
+    h.state_mut().load_zip(zip);
+    h.step();
+    h.state_mut().stage();
+    wait_until(&mut h, "checks", |a| {
+        a.session.checks.is_some() && a.busy.is_none()
+    });
+    for (tab, name) in [
+        (Tab::Stage, "Stage"),
+        (Tab::Settings, "Settings"),
+        (Tab::History, "History"),
+    ] {
+        h.state_mut().tab = tab;
+        h.step();
+        let t = std::time::Instant::now();
+        for _ in 0..100 {
+            h.step();
+        }
+        println!(
+            "{name}: {:.2} ms a redraw",
+            t.elapsed().as_secs_f64() * 10.0
+        );
+    }
 }

@@ -94,18 +94,18 @@ const PROVIDED: &[&str] = &[
     "actions/setup-java",
 ];
 
-fn s(v: &serde_yaml::Value) -> Option<&str> {
+fn s(v: &yaml_serde::Value) -> Option<&str> {
     v.as_str()
 }
 
 /// Does this workflow run as a check on ordinary pushes or pull requests?
 /// (A `push` limited to tags is a release workflow, not a check.)
-fn triggers_on_push(on: &serde_yaml::Value) -> bool {
+fn triggers_on_push(on: &yaml_serde::Value) -> bool {
     let wanted = |k: &str| k == "push" || k == "pull_request";
     match on {
-        serde_yaml::Value::String(t) => wanted(t),
-        serde_yaml::Value::Sequence(v) => v.iter().filter_map(s).any(wanted),
-        serde_yaml::Value::Mapping(m) => m.iter().any(|(k, v)| {
+        yaml_serde::Value::String(t) => wanted(t),
+        yaml_serde::Value::Sequence(v) => v.iter().filter_map(s).any(wanted),
+        yaml_serde::Value::Mapping(m) => m.iter().any(|(k, v)| {
             let Some(k) = s(k) else { return false };
             if k == "pull_request" {
                 return true;
@@ -128,16 +128,16 @@ fn triggers_on_push(on: &serde_yaml::Value) -> bool {
     }
 }
 
-fn env_of(v: &serde_yaml::Value) -> Vec<(String, String)> {
+fn env_of(v: &yaml_serde::Value) -> Vec<(String, String)> {
     let mut out = Vec::new();
     if let Some(m) = v.get("env").and_then(|e| e.as_mapping()) {
         for (k, val) in m {
             let (Some(k), Some(val)) = (
                 s(k),
                 match val {
-                    serde_yaml::Value::String(t) => Some(t.clone()),
-                    serde_yaml::Value::Number(n) => Some(n.to_string()),
-                    serde_yaml::Value::Bool(b) => Some(b.to_string()),
+                    yaml_serde::Value::String(t) => Some(t.clone()),
+                    yaml_serde::Value::Number(n) => Some(n.to_string()),
+                    yaml_serde::Value::Bool(b) => Some(b.to_string()),
                     _ => None,
                 },
             ) else {
@@ -278,12 +278,12 @@ pub fn publishes_releases(dir: &Path) -> bool {
         let Ok(text) = std::fs::read_to_string(&p) else {
             return false;
         };
-        let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(&text) else {
+        let Ok(doc) = yaml_serde::from_str::<yaml_serde::Value>(&text) else {
             return false;
         };
         let on = doc
             .get("on")
-            .or_else(|| doc.get(serde_yaml::Value::Bool(true)));
+            .or_else(|| doc.get(yaml_serde::Value::Bool(true)));
         let on_tags = on
             .and_then(|o| o.get("push"))
             .and_then(|p| p.as_mapping())
@@ -327,7 +327,7 @@ pub fn plan_with(dir: &Path, containers: bool) -> Option<Plan> {
         let Ok(text) = std::fs::read_to_string(&f) else {
             continue;
         };
-        let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(&text) else {
+        let Ok(doc) = yaml_serde::from_str::<yaml_serde::Value>(&text) else {
             plan.skipped.push(Skipped {
                 job: name.clone(),
                 name: "whole file".into(),
@@ -341,7 +341,7 @@ pub fn plan_with(dir: &Path, containers: bool) -> Option<Plan> {
         // YAML reads a bare `on:` key as true.
         let on = doc
             .get("on")
-            .or_else(|| doc.get(serde_yaml::Value::Bool(true)));
+            .or_else(|| doc.get(yaml_serde::Value::Bool(true)));
         if !on.map(triggers_on_push).unwrap_or(false) {
             continue; // releases, schedules and manual runs aren't checks
         }
@@ -571,7 +571,7 @@ pub fn plan_with(dir: &Path, containers: bool) -> Option<Plan> {
 /// each GitHub step gets its own shell) and marked, so a failure names its
 /// step. GitHub Actions other than the ones this computer covers are left
 /// out with a note.
-pub fn container_script(steps: &[serde_yaml::Value], provided: &mut usize) -> String {
+pub fn container_script(steps: &[yaml_serde::Value], provided: &mut usize) -> String {
     let mut out = String::from("set -e\nexport GITHUB_ENV=/tmp/stowlock-github-env GITHUB_PATH=/tmp/stowlock-github-path GITHUB_OUTPUT=/tmp/stowlock-github-output GITHUB_STEP_SUMMARY=/tmp/stowlock-github-summary\n");
     for st in steps {
         if let Some(uses) = st.get("uses").and_then(s) {

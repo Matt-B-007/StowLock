@@ -19,12 +19,6 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Check the signing key secret (present, 2 lines, no password)
-        # Seconds, before any building: says exactly what's wrong with the
-        # secret (never printing it).
-        env:
-          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
-        run: sh scripts/sign.sh check-secret
       - name: Check the tag, Cargo.toml and CHANGELOG agree
         run: |
           WANT="${GITHUB_REF_NAME#v}"
@@ -40,6 +34,12 @@ jobs:
         run: |
           TC="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
           rustup toolchain install "$TC" --profile minimal -c clippy -c rustfmt
+      - name: Check the signing key secret (present, 2 lines, no password)
+        # Seconds, before the app is built (it needs Rust: the check is in
+        # xtask): says exactly what's wrong with the secret, never printing it.
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: sh scripts/sign.sh check-secret
       - name: Install the pinned shellcheck
         run: |
           python3 -m venv /tmp/tools
@@ -69,7 +69,7 @@ jobs:
         run: |
           cp target/release/stowlock stowlock-linux-x86_64
           sha256sum stowlock-linux-x86_64 > stowlock-linux-x86_64.sha256
-          ./packaging/aur/make-pkgbuild.sh "$GITHUB_REF_NAME" stowlock-linux-x86_64 aur > aur-package-name
+          cargo xtask pkgbuild "$GITHUB_REF_NAME" stowlock-linux-x86_64 aur > aur-package-name
           cp aur/PKGBUILD aur-PKGBUILD
           cp aur/.SRCINFO aur-SRCINFO
           # The House Standard checksum list. The old per-file .sha256 above

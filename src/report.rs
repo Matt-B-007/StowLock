@@ -737,12 +737,27 @@ pub fn build_report(input: &ReportInput, rc: &RedactContext) -> String {
             s.push_str(&format!("\n### {}{when}\n\n", r.label));
             s.push_str("| Step | Result | Time | Detail |\n| --- | --- | --- | --- |\n");
             for st in &r.steps {
-                let detail = st.detail.lines().next().unwrap_or("").replace('|', "/");
+                let mut detail = st.detail.lines().next().unwrap_or("").replace('|', "/");
+                // Still running: how long so far, and what it's doing now.
+                let time = match (st.status, st.began) {
+                    (StepStatus::Running, Some(b)) => {
+                        let secs = (chrono::Utc::now().timestamp() - b).max(0) as u128;
+                        format!("{} so far", crate::clock::took(secs * 1000))
+                    }
+                    (StepStatus::Running, None) => "-".to_string(),
+                    _ => crate::clock::took(st.millis),
+                };
+                if st.status == StepStatus::Running && detail.is_empty() && !r.project.is_empty() {
+                    let now = crate::proc::live_label_of(&r.project);
+                    if !now.is_empty() {
+                        detail = format!("Now: {}", now.replace('|', "/"));
+                    }
+                }
                 s.push_str(&format!(
                     "| {} | {} | {} | {} |\n",
                     st.name,
                     status_word(st.status),
-                    crate::clock::took(st.millis),
+                    time,
                     detail
                 ));
             }
@@ -1208,6 +1223,29 @@ mod tests {
     }
 
     #[test]
+    fn a_running_step_says_how_long_so_far() {
+        let mut i = input_with(Vec::new(), "");
+        i.runs = vec![crate::logbook::Run {
+            project: String::new(),
+            label: "Stage sluice".into(),
+            started: "21:19".into(),
+            steps: vec![Step {
+                name: "Pre-flight tests".into(),
+                status: StepStatus::Running,
+                millis: 0,
+                detail: String::new(),
+                began: Some(chrono::Utc::now().timestamp() - 90),
+            }],
+        }];
+        let text = build_report(&i, &rc());
+        assert!(
+            text.contains("| Pre-flight tests | Running | 1 min 30 s so far |"),
+            "{text}"
+        );
+        assert!(!text.contains("| Running | 0 ms |"), "{text}");
+    }
+
+    #[test]
     fn project_test_failure_report_is_short_and_useful() {
         let lines = failing_project_log();
         let mut i = input_with(lines.clone(), "");
@@ -1221,6 +1259,7 @@ mod tests {
                 status: StepStatus::Failed,
                 millis: 5742,
                 detail: "cargo test --no-fail-fast failed · 74 passed, 1 failed: obs_capture_starts_the_game_through_obs_gamecapture".into(),
+                began: None,
             }],
         }];
         i.steps = i.runs[0].steps.clone();
@@ -1279,6 +1318,7 @@ mod tests {
                     status: StepStatus::Passed,
                     millis: 5,
                     detail: String::new(),
+                    began: None,
                 }],
             },
         ];
@@ -1380,6 +1420,7 @@ mod tests {
                 status: StepStatus::Failed,
                 millis: 10,
                 detail: "rejected by matt".into(),
+                began: None,
             }],
             log_lines: vec!["line from /home/matt/GitHub_Projects/sluice".into()],
             ..Default::default()
