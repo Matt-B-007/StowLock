@@ -319,8 +319,6 @@ fn valid_package(p: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "@._+-".contains(c))
 }
 
-/// Install `packages` with pacman, asking for your password through the
-/// desktop's prompt (pkexec). Nothing is installed without that approval.
 /// A Python tool's pip package, for the tools StowLock can install for checks.
 pub fn python_tool(command: &str) -> Option<&'static str> {
     const PY: [(&str, &str); 14] = [
@@ -551,6 +549,10 @@ pub fn fetch_actionlint_with(
     result
 }
 
+/// Install `packages` with pacman, asking for your password through the
+/// desktop's prompt (pkexec). Nothing is installed without that approval.
+/// Each name is checked first, and they go to pacman as separate arguments
+/// (no shell), so a name can't run anything else.
 pub fn install(packages: &[String], log: &Logger) -> Res<String> {
     if packages.is_empty() {
         return Ok("Nothing to install".into());

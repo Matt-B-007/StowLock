@@ -4,6 +4,20 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.6.0-beta.10] - 2026-12-12
+
+From a review of the code; most of what it raised was already handled (see below).
+
+### Fixed
+- **A link or folder that couldn't be opened did nothing.** If xdg-open is missing, a notification now says StowLock couldn't open it and how to fix that, instead of the click doing nothing.
+
+### Changed
+- The README's install section says how the installer checks what it downloads (the release's SHA256SUMS, and its minisign signature when minisign is installed), and how to read the installer before running it.
+
+### For developers
+- The widths that decide when Settings shows its list of sections are named (SIDEBAR_WIDTH, SETTINGS_LIST_ROOM), with why.
+- `tools::install`'s comment was above the wrong function; it's back with it, and says why a package name can't run anything (checked, and passed to pacman as separate arguments, with no shell).
+
 ## [0.6.0-beta.9] - 2026-12-12
 
 ### Fixed

@@ -10,6 +10,13 @@
 curl -fsSL https://raw.githubusercontent.com/Matt-B-007/StowLock/main/install.sh | sh
 ```
 
+The installer checks the download against the release's `SHA256SUMS`, and that file's minisign signature when minisign is installed (`sudo pacman -S minisign`). To read the installer before running it:
+
+```bash
+curl -fsSL -o install.sh https://raw.githubusercontent.com/Matt-B-007/StowLock/main/install.sh
+less install.sh && sh install.sh
+```
+
 <!-- AUR: once stowlock-beta-bin is published, add: or `paru -S stowlock-beta-bin` -->
 
 StowLock is a small native Linux app (all Rust, drawn with Slint) for people who build projects with AI tools and get them back as zip files. Instead of a Downloads folder full of `project-final-v2 (3).zip` and git commands typed by hand, StowLock puts each project in its own folder, checks it, lets you try it, pushes it to the right GitHub repo (new or existing) and files the zip away.

@@ -752,10 +752,20 @@ pub fn spawn_detached(
 }
 
 /// Open a URL or folder with the desktop's default app.
+/// Open a link, file or folder in its usual app. If that can't even start
+/// (no xdg-open), a notification says so: a click that does nothing at all
+/// would leave you guessing. (Callers may ignore the result for that reason.)
 pub fn xdg_open(target: &str) -> Result<(), String> {
-    spawn_detached("xdg-open", &[target], &Opts::default())
+    let r = spawn_detached("xdg-open", &[target], &Opts::default())
         .map(|_| ())
-        .map_err(|e| format!("couldn't open {target}: {e}"))
+        .map_err(|e| format!("couldn't open {target}: {e}"));
+    if let Err(e) = &r {
+        notify(
+            "StowLock couldn't open that",
+            &format!("{e}. Opening links and folders needs xdg-open (sudo pacman -S xdg-utils)."),
+        );
+    }
+    r
 }
 
 /// Notifications against a stand-in notification service on a private

@@ -361,6 +361,13 @@ struct UninstallUi {
     result: Option<Result<uninstall::Outcome, String>>,
 }
 
+/// The sidebar's width (ui/app.slint).
+const SIDEBAR_WIDTH: f32 = 236.0;
+/// Settings shows its sections as a list down the left only with this much
+/// room beside the sidebar: the list (190 + 24 px) and a page of at least
+/// about 600 px, so the settings' switches and fields aren't squeezed.
+const SETTINGS_LIST_ROOM: f32 = 820.0;
+
 pub struct App {
     paths: AppPaths,
     config: Config,
@@ -981,8 +988,8 @@ impl Frames for App {
         // (Measured on the window: the list itself takes room from the page.)
         // Only the window counts: the page can be pushed wider by what's in
         // it, which used to bring the list in where there's no room for it.
-        let room = self.input.window_width - 236.0;
-        self.settings_side = self.tab == Tab::Settings && room >= 820.0;
+        let room = self.input.window_width - SIDEBAR_WIDTH;
+        self.settings_side = self.tab == Tab::Settings && room >= SETTINGS_LIST_ROOM;
         if self.settings_side {
             let mut d = Doc::new("subnav", ev, 190.0);
             self.settings_nav(&mut d);
