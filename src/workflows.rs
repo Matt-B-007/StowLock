@@ -350,7 +350,13 @@ pub fn plan_with(dir: &Path, containers: bool) -> Option<Plan> {
         let Some(jobs) = doc.get("jobs").and_then(|j| j.as_mapping()) else {
             continue;
         };
-        for (job_id, job) in jobs {
+        // A matrix job is one job per matrix entry on GitHub, each with its
+        // own name (and often its own container image).
+        let jobs: Vec<(yaml_serde::Value, yaml_serde::Value, Option<String>)> = jobs
+            .iter()
+            .flat_map(|(id, job)| expand_matrix(id, job))
+            .collect();
+        for (job_id, job, again) in &jobs {
             let job_name = job
                 .get("name")
                 .and_then(s)
@@ -410,6 +416,15 @@ pub fn plan_with(dir: &Path, containers: bool) -> Option<Plan> {
                 }
                 skip_job(
                     "runs in a container on GitHub (Run it here, or Settings › Checks › Container jobs)",
+                    &mut plan,
+                );
+                continue;
+            }
+            // The same steps with another matrix entry, on this same computer:
+            // checked once here (the first entry), the rest on GitHub.
+            if let Some(first) = again {
+                skip_job(
+                    &format!("the same steps as \"{first}\" with other matrix values (checked once here)"),
                     &mut plan,
                 );
                 continue;
@@ -590,6 +605,168 @@ pub fn plan_with(dir: &Path, containers: bool) -> Option<Plan> {
 /// environment: "/tmp/tools/bin/pip install shellcheck-py==0.11.0.1" becomes
 /// "pip install shellcheck-py==0.11.0.1". None when there are none, or when
 /// they depend on GitHub's own values.
+/// A job as GitHub runs it: once per matrix entry, with `${{ matrix.KEY }}`
+/// filled in everywhere. Entries after the first that would run on this
+/// same computer (no container image of their own) come with the first
+/// one's name, to be listed instead of run again. A job without a matrix (or
+/// with one made by an expression) comes back as it is.
+fn expand_matrix(
+    id: &yaml_serde::Value,
+    job: &yaml_serde::Value,
+) -> Vec<(yaml_serde::Value, yaml_serde::Value, Option<String>)> {
+    use yaml_serde::Value;
+    let combos = job
+        .get("strategy")
+        .and_then(|st| st.get("matrix"))
+        .and_then(|m| m.as_mapping())
+        .map(matrix_entries)
+        .unwrap_or_default();
+    if combos.is_empty() {
+        return vec![(id.clone(), job.clone(), None)];
+    }
+    let mut out = Vec::new();
+    let mut first_here: Option<String> = None;
+    for combo in &combos {
+        let j = fill_matrix(job, combo);
+        let name = j
+            .get("name")
+            .and_then(Value::as_str)
+            .map(String::from)
+            .unwrap_or_else(|| {
+                // GitHub names an unnamed matrix job "id (values, ...)".
+                let vals: Vec<String> = combo.iter().map(|(_, v)| v.clone()).collect();
+                format!("{} ({})", id.as_str().unwrap_or("job"), vals.join(", "))
+            });
+        let mut j = j;
+        if let Some(m) = j.as_mapping_mut() {
+            m.insert(Value::String("name".into()), Value::String(name.clone()));
+        }
+        let own_box = j.get("container").is_some()
+            || format!("{:?}", j.get("runs-on").cloned().unwrap_or_default())
+                .to_ascii_lowercase()
+                .contains("windows")
+            || format!("{:?}", j.get("runs-on").cloned().unwrap_or_default())
+                .to_ascii_lowercase()
+                .contains("macos");
+        let again = if own_box {
+            None
+        } else if let Some(f) = &first_here {
+            Some(f.clone())
+        } else {
+            first_here = Some(name.clone());
+            None
+        };
+        out.push((id.clone(), j, again));
+    }
+    out
+}
+
+/// The matrix's entries: every combination of its lists, with `include`
+/// adding to matching entries (or adding entries of its own) and `exclude`
+/// taking some away, as GitHub does. Values as text.
+fn matrix_entries(m: &yaml_serde::Mapping) -> Vec<Vec<(String, String)>> {
+    use yaml_serde::Value;
+    let text = |v: &Value| match v {
+        Value::String(t) => Some(t.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    };
+    let entry = |v: &Value| -> Vec<(String, String)> {
+        v.as_mapping()
+            .map(|e| {
+                e.iter()
+                    .filter_map(|(k, v)| Some((k.as_str()?.to_string(), text(v)?)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut combos: Vec<Vec<(String, String)>> = vec![Vec::new()];
+    let mut axes = false;
+    for (k, v) in m {
+        let Some(k) = k.as_str() else { continue };
+        if k == "include" || k == "exclude" {
+            continue;
+        }
+        let Some(list) = v.as_sequence() else {
+            return Vec::new(); // made by an expression: can't be known here
+        };
+        let vals: Vec<String> = list.iter().filter_map(text).collect();
+        axes = true;
+        combos = combos
+            .iter()
+            .flat_map(|c| {
+                vals.iter().map(move |v| {
+                    let mut c = c.clone();
+                    c.push((k.to_string(), v.clone()));
+                    c
+                })
+            })
+            .collect();
+    }
+    if !axes {
+        combos.clear();
+    }
+    let has = |c: &[(String, String)], k: &str, v: &str| c.iter().any(|(a, b)| a == k && b == v);
+    if let Some(ex) = m.get("exclude").and_then(Value::as_sequence) {
+        for e in ex.iter().map(entry) {
+            combos.retain(|c| !e.iter().all(|(k, v)| has(c, k, v)));
+        }
+    }
+    if let Some(inc) = m.get("include").and_then(Value::as_sequence) {
+        for e in inc.iter().map(entry) {
+            // Adds to every entry it agrees with on the lists' keys.
+            let mut matched = false;
+            for c in combos.iter_mut() {
+                let agrees = e
+                    .iter()
+                    .all(|(k, v)| !c.iter().any(|(a, _)| a == k) || has(c, k, v));
+                let extends = e.iter().any(|(k, _)| !c.iter().any(|(a, _)| a == k));
+                if axes && agrees && extends {
+                    for (k, v) in &e {
+                        if !c.iter().any(|(a, _)| a == k) {
+                            c.push((k.clone(), v.clone()));
+                        }
+                    }
+                    matched = true;
+                }
+            }
+            if !matched {
+                combos.push(e);
+            }
+        }
+    }
+    combos.retain(|c| !c.is_empty());
+    combos
+}
+
+/// `${{ matrix.KEY }}` filled in throughout a job.
+fn fill_matrix(v: &yaml_serde::Value, combo: &[(String, String)]) -> yaml_serde::Value {
+    use yaml_serde::Value;
+    let re = crate::re!(r"\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}");
+    match v {
+        Value::String(t) if t.contains("matrix.") => Value::String(
+            re.replace_all(t, |c: &regex::Captures| {
+                combo
+                    .iter()
+                    .find(|(k, _)| *k == c[1])
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_else(|| c[0].to_string())
+            })
+            .into_owned(),
+        ),
+        Value::Sequence(items) => {
+            Value::Sequence(items.iter().map(|i| fill_matrix(i, combo)).collect())
+        }
+        Value::Mapping(m) => Value::Mapping(
+            m.iter()
+                .map(|(k, val)| (k.clone(), fill_matrix(val, combo)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
 /// A container job's steps as one script, each in its own subshell (as
 /// each GitHub step gets its own shell) and marked, so a failure names its
 /// step. GitHub Actions other than the ones this computer covers are left
@@ -825,6 +1002,92 @@ pub fn use_build_cache(run: &str, cache: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn matrix_jobs_get_their_real_names() {
+        let d = tempfile::tempdir().unwrap();
+        let wf = d.path().join(".github/workflows");
+        std::fs::create_dir_all(&wf).unwrap();
+        std::fs::write(
+            wf.join("ci.yml"),
+            r#"on: [push]
+jobs:
+  distros:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      matrix:
+        include:
+          - name: Debian 13
+            image: debian:13
+          - name: Fedora
+            image: fedora:latest
+    steps:
+      - run: sh scripts/check.sh pipewire
+  rust:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        toolchain: [stable, beta]
+        exclude:
+          - toolchain: nightly
+    steps:
+      - run: cargo +${{ matrix.toolchain }} test
+"#,
+        )
+        .unwrap();
+        let p = plan(d.path()).expect("a plan");
+        let only = p.github_only_jobs();
+        assert!(
+            only.contains(&"Debian 13".to_string()) && only.contains(&"Fedora".to_string()),
+            "{only:?}"
+        );
+        assert!(!only.iter().any(|j| j.contains("${{")), "{only:?}");
+        // Run here once (the first entry), with its value filled in.
+        assert!(
+            p.steps
+                .iter()
+                .any(|s| s.job == "rust (stable)" && s.run == "cargo +stable test"),
+            "{:?}",
+            p.steps
+        );
+        assert!(!p.steps.iter().any(|s| s.job == "rust (beta)"));
+        assert!(only.contains(&"rust (beta)".to_string()));
+        // With container jobs on: each image its own job.
+        let p = plan_with(d.path(), true).unwrap();
+        let imgs: Vec<_> = p.steps.iter().filter_map(|s| s.container.clone()).collect();
+        assert_eq!(imgs, vec!["debian:13", "fedora:latest"]);
+    }
+
+    #[test]
+    fn matrix_entries_like_github() {
+        let m: yaml_serde::Mapping = yaml_serde::from_str(
+            "os: [a, b]\nv: [1, 2]\nexclude:\n  - os: b\n    v: 2\ninclude:\n  - os: a\n    extra: x\n  - os: c\n    v: 9\n",
+        )
+        .unwrap();
+        let e = matrix_entries(&m);
+        let show: Vec<String> = e
+            .iter()
+            .map(|c| {
+                c.iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .collect();
+        assert_eq!(
+            show,
+            vec![
+                "os=a,v=1,extra=x",
+                "os=a,v=2,extra=x",
+                "os=b,v=1",
+                "os=c,v=9"
+            ]
+        );
+        let expr: yaml_serde::Mapping = yaml_serde::from_str("os: ${{ fromJSON(x) }}\n").unwrap();
+        assert!(matrix_entries(&expr).is_empty());
+    }
 
     #[test]
     fn a_pinned_shellcheck_is_found_however_its_written() {

@@ -4,6 +4,17 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.6.0-beta.11] - 2026-12-13
+
+### Fixed
+- **Matrix jobs showed as "${{ matrix.name }}".** A job with a matrix is one job per matrix entry on GitHub, each with its own name (and often its own container image). StowLock now reads the matrix (its lists, `include` and `exclude`) and fills the values in: "Debian 13", "Fedora" and so on. Container matrix jobs become one job per image, so Run it here runs each in its own image. A matrix job that runs on this computer is checked once here (its first entry), with the others listed as running only on GitHub: the same steps twice on the same computer would only double the wait.
+- **A GitHub build where several jobs failed was shown under the first one's name**, with lines from all of them run together (the same block could show twice). Every failed job is now named ("Debian 13 (…), and 1 other job"), and each one's last lines are under its own heading, here and in the fix prompt.
+- **Health's tiles were uneven**: one wide, the next squeezed and cut off. They're equal now.
+- **Find anything**: the chosen command is highlighted across its whole row, and the shortcuts line up in a column.
+
+### Added
+- **GitHub's vulnerability notice on a push** ("GitHub found 6 vulnerabilities … (2 critical, 2 high, 2 moderate)") was only in the log. It now shows on the pushed card, with See the alerts, and in a bug report's warnings.
+
 ## [0.6.0-beta.10] - 2026-12-12
 
 From a review of the code; most of what it raised was already handled (see below).

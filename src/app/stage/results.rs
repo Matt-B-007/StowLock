@@ -655,6 +655,7 @@ impl App {
             doc::SUCCESS
         };
         let mut open = false;
+        let mut alerts = false;
         let (owner, slug) = (self.session.owner.clone(), self.session.slug.clone());
         d.banner(tone, |d| {
             if out.nothing_to_push {
@@ -677,10 +678,26 @@ impl App {
             for w in &out.warnings {
                 d.text(t(w).tone(doc::WARNING));
             }
+            // GitHub's Dependabot, on the push: easy to miss in the log.
+            if let Some((said, url)) = &out.security {
+                d.row(|r| {
+                    r.icon(ui::icon::TRIANGLE_ALERT, doc::WARNING);
+                    r.text(t(said.as_str()).tone(doc::WARNING));
+                    if !url.is_empty() {
+                        r.fill();
+                        alerts = r.link("See the alerts");
+                    }
+                });
+            }
             // GitHub and the next zip are in the bottom bar; only the folder
             // is here.
             d.row(|r| open = r.button_icon(ui::icon::FOLDER_OPEN, "Open folder"));
         });
+        if alerts {
+            if let Some((_, url)) = &out.security {
+                let _ = proc::xdg_open(url);
+            }
+        }
         if open {
             let _ = proc::xdg_open(
                 &self

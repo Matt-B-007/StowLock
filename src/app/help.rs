@@ -334,18 +334,15 @@ impl App {
         }
         for (i, (name, keys, cmd)) in found.iter().enumerate() {
             let on = i == p.selected;
-            d.row(|r| {
-                if r.add(B::link(name).name(name.clone()).glow(on)) {
-                    run = Some(*cmd);
-                }
-                if on {
-                    r.icon(ui::icon::CHEVRON, doc::ACCENT);
-                }
-                r.fill();
-                if !keys.is_empty() {
-                    r.text(t(keys).mono().small().muted());
-                }
-            });
+            // A whole row to click, highlighted across when chosen (as in
+            // Settings' list), with its shortcut at the end.
+            let icon = if on { ui::icon::CHEVRON } else { "" };
+            if d.nav(icon, name, on, |r| {
+                // Its own column, so the shortcuts line up.
+                r.text(t(keys).mono().small().muted().width(64));
+            }) {
+                run = Some(*cmd);
+            }
         }
         if let Some(c) = run {
             self.run_cmd(c);

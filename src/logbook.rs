@@ -97,6 +97,10 @@ pub(crate) fn is_important(line: &str) -> bool {
     if l.ends_with("... ok") || l.ends_with(" ok") && l.starts_with("test ") {
         return false;
     }
+    // A failed GitHub job's heading ("== Debian 13"), where several failed.
+    if line.starts_with("== ") && !line.contains('\t') {
+        return true;
+    }
     l.contains("test result")
         || l.contains("error")
         || l.contains("warning:")

@@ -352,6 +352,8 @@ export component RowView inherits Rectangle {
                 horizontal-stretch: 1;
                 min-height: tl.preferred-height + 20px;
                 min-width: 0px;
+                // Equal widths: each starts from nothing, not from its text.
+                preferred-width: 0px;
                 property <bool> real: it.kind == "tile";
                 if real && !Theme.plain: Frame9 { width: 100%; height: 100%; margin: 16px; edge: 32px; src-edge: 64; source: Theme.card-image("normal"); }
                 if real && Theme.plain: Rectangle { border-radius: 12px; background: Theme.card; border-width: 1px; border-color: Theme.border; }

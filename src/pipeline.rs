@@ -794,6 +794,36 @@ pub struct PushOutcome {
     /// The project's own release workflow builds and publishes the release
     /// (StowLock pushed the tag only).
     pub release_by_workflow: bool,
+    /// GitHub said on the push that the repo's dependencies have known
+    /// vulnerabilities (Dependabot): what it said, and where to see them.
+    pub security: Option<(String, String)>,
+}
+
+/// GitHub's "found N vulnerabilities" message on a push, in plain words,
+/// with the address of the alerts.
+pub fn github_security_notice(push_output: &str) -> Option<(String, String)> {
+    let found = crate::re!(
+        r"GitHub found (\d+) vulnerabilit(?:y|ies) on [^']+'s default branch(?: \(([^)]*)\))?"
+    );
+    let c = found.captures(push_output)?;
+    let n: u32 = c[1].parse().ok()?;
+    let what = if n == 1 {
+        "1 known vulnerability".to_string()
+    } else {
+        format!("{n} known vulnerabilities")
+    };
+    let kinds = c
+        .get(2)
+        .map(|k| format!(" ({})", k.as_str()))
+        .unwrap_or_default();
+    let url = crate::re!(r"https://github\.com/\S+/security/dependabot\S*")
+        .find(push_output)
+        .map(|m| m.as_str().to_string())
+        .unwrap_or_default();
+    Some((
+        format!("GitHub found {what}{kinds} in this repo's dependencies."),
+        url,
+    ))
 }
 
 /// Create the GitHub release for `tag`, with the CHANGELOG notes if any.
@@ -910,7 +940,8 @@ pub fn push(ctx: &Ctx, req: &PushRequest) -> Res<PushOutcome> {
                 )?;
             } else {
                 let branch = git::current_branch(&dir).unwrap_or_else(|| "main".into());
-                git::git_ok(&dir, &["push", "-u", "origin", &branch], log, "push")?;
+                let o = git::git_ok(&dir, &["push", "-u", "origin", &branch], log, "push")?;
+                outcome.security = github_security_notice(&o.combined());
             }
             if !req.topics.is_empty() {
                 if let Err(e) = ctx.gh.add_topics(&req.owner, &req.slug, &req.topics, log) {
@@ -940,7 +971,8 @@ pub fn push(ctx: &Ctx, req: &PushRequest) -> Res<PushOutcome> {
             if dirty {
                 git::commit(&dir, &req.commit_message, fb, log, "push")?;
             }
-            git::git_ok(&dir, &["push", "origin", &branch], log, "push")?;
+            let o = git::git_ok(&dir, &["push", "origin", &branch], log, "push")?;
+            outcome.security = github_security_notice(&o.combined());
             Ok(())
         })?,
     }
@@ -1264,6 +1296,23 @@ pub fn open_in_editor(dir: &Path) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn githubs_vulnerability_notice_is_read() {
+        let out = "remote: \nremote: GitHub found 6 vulnerabilities on someone/sluice's default branch (2 critical, 2 high, 2 moderate). To find out more, visit:        \nremote:      https://github.com/someone/sluice/security/dependabot        \nremote: \nTo https://github.com/someone/sluice.git";
+        let (said, url) = github_security_notice(out).unwrap();
+        assert_eq!(said, "GitHub found 6 known vulnerabilities (2 critical, 2 high, 2 moderate) in this repo's dependencies.");
+        assert_eq!(url, "https://github.com/someone/sluice/security/dependabot");
+        let one = "remote: GitHub found 1 vulnerability on a/b's default branch (1 low). To find out more, visit:\nremote:      https://github.com/a/b/security/dependabot/3";
+        assert!(github_security_notice(one)
+            .unwrap()
+            .0
+            .starts_with("GitHub found 1 known vulnerability (1 low)"));
+        assert_eq!(
+            github_security_notice("To https://github.com/a/b.git\n   1..2  main -> main"),
+            None
+        );
+    }
     use crate::fixtures::{fake_token, Sandbox};
     use std::os::unix::fs::PermissionsExt;
 

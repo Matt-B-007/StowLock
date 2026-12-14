@@ -279,9 +279,25 @@ pub fn summarize_runs(runs: &[serde_json::Value]) -> (RunsState, Option<u64>) {
 }
 
 /// "job (step)" for the first failed step in `gh run view --json jobs`.
+/// Where a build failed: "job (step)", and how many other jobs failed too
+/// ("Debian 13 (Run the tests), and 1 other job").
 pub fn failed_step(jobs_json: &str) -> Option<String> {
-    let v: serde_json::Value = serde_json::from_str(jobs_json).ok()?;
-    for job in v["jobs"].as_array()? {
+    let all = failed_steps(jobs_json);
+    let first = all.first()?.1.clone();
+    Some(match all.len() {
+        1 => first,
+        2 => format!("{first}, and 1 other job"),
+        n => format!("{first}, and {} other jobs", n - 1),
+    })
+}
+
+/// Every failed job: its name, and "job (step)".
+pub fn failed_steps(jobs_json: &str) -> Vec<(String, String)> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(jobs_json) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for job in v["jobs"].as_array().into_iter().flatten() {
         if job["conclusion"].as_str() != Some("failure") {
             continue;
         }
@@ -293,12 +309,56 @@ pub fn failed_step(jobs_json: &str) -> Option<String> {
                     .find(|x| x["conclusion"].as_str() == Some("failure"))
             })
             .and_then(|x| x["name"].as_str());
-        return Some(match step {
-            Some(st) => format!("{name} ({st})"),
-            None => name.to_string(),
-        });
+        out.push((
+            name.to_string(),
+            match step {
+                Some(st) => format!("{name} ({st})"),
+                None => name.to_string(),
+            },
+        ));
     }
-    None
+    out
+}
+
+/// The end of each failed job's log (`gh run view --log-failed`: lines of
+/// "job, step, time and text" split by tabs), each under its job's name, so
+/// one job's lines aren't shown as another's. Up to three jobs, 60 lines in
+/// all.
+pub fn failed_log_tails(log: &str, jobs: &[String]) -> String {
+    let lines: Vec<&str> = log.lines().collect();
+    let of = |job: &str| -> Vec<&str> {
+        lines
+            .iter()
+            .copied()
+            .filter(|l| l.split('\t').next() == Some(job))
+            .collect()
+    };
+    let shown: Vec<(&String, Vec<&str>)> = jobs
+        .iter()
+        .map(|j| (j, of(j)))
+        .filter(|(_, l)| !l.is_empty())
+        .take(3)
+        .collect();
+    if shown.is_empty() {
+        // Not split by job: just its end.
+        let start = lines.len().saturating_sub(60);
+        return lines[start..].join("\n");
+    }
+    if shown.len() == 1 {
+        let l = &shown[0].1;
+        return l[l.len().saturating_sub(60)..].join("\n");
+    }
+    let each = 60 / shown.len();
+    let mut out = Vec::new();
+    for (job, l) in shown {
+        out.push(format!("== {job}"));
+        out.extend(
+            l[l.len().saturating_sub(each)..]
+                .iter()
+                .map(|s| s.to_string()),
+        );
+    }
+    out.join("\n")
 }
 
 /// The run number in a GitHub Actions run address
@@ -802,11 +862,13 @@ impl GitHubApi for RealGh {
                         let id = id.to_string();
                         let jobs = gh(&["run", "view", &id, "-R", &repo, "--json", "jobs"]);
                         let log = gh(&["run", "view", &id, "-R", &repo, "--log-failed"]);
-                        let mut tail: Vec<&str> = log.stdout.lines().rev().take(60).collect();
-                        tail.reverse();
+                        let names: Vec<String> = failed_steps(&jobs.stdout)
+                            .into_iter()
+                            .map(|(j, _)| j)
+                            .collect();
                         (
                             failed_step(&jobs.stdout).unwrap_or_else(|| "a step".into()),
-                            tail.join("\n"),
+                            failed_log_tails(&log.stdout, &names),
                         )
                     }
                     None => ("a step".into(), String::new()),
@@ -1166,6 +1228,34 @@ mod build_tests {
             r#"[{"status":"completed","conclusion":"success","url":"u2"},{"status":"completed","conclusion":"skipped","url":"u4"}]"#,
         );
         assert_eq!(summarize_runs(&ok).0, RunsState::Passed("u2".into()));
+    }
+
+    #[test]
+    fn several_failed_jobs_are_each_named_with_their_own_lines() {
+        let jobs = r#"{"jobs":[
+            {"name":"Debian 13","conclusion":"failure","steps":[{"name":"PipeWire","conclusion":"failure"}]},
+            {"name":"Ubuntu 24.04","conclusion":"success","steps":[]},
+            {"name":"Fedora","conclusion":"failure","steps":[{"name":"PipeWire","conclusion":"failure"}]}]}"#;
+        assert_eq!(
+            failed_step(jobs).as_deref(),
+            Some("Debian 13 (PipeWire), and 1 other job")
+        );
+        let log = "Debian 13\tPipeWire\t2026-12-13T09:30:00Z FAILED: the old WirePlumber did not stop\nFedora\tPipeWire\t2026-12-13T09:30:01Z FAILED: something else";
+        let names: Vec<String> = failed_steps(jobs).into_iter().map(|(j, _)| j).collect();
+        let t = failed_log_tails(log, &names);
+        let debian = t.find("== Debian 13").unwrap();
+        let fedora = t.find("== Fedora").unwrap();
+        assert!(
+            debian < t.find("did not stop").unwrap() && t.find("did not stop").unwrap() < fedora,
+            "{t}"
+        );
+        assert!(t.find("something else").unwrap() > fedora, "{t}");
+        // One job: as before, no heading.
+        let one = failed_log_tails(
+            "Debian 13\tx\tt a\nDebian 13\tx\tt b",
+            &["Debian 13".to_string()],
+        );
+        assert_eq!(one, "Debian 13\tx\tt a\nDebian 13\tx\tt b");
     }
 
     #[test]

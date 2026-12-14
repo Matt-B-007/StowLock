@@ -322,6 +322,9 @@ impl App {
                         for w in &out.warnings {
                             self.log.warn("push", w);
                         }
+                        if let Some((said, url)) = &out.security {
+                            self.log.warn("push", &format!("{said} {url}"));
+                        }
                         if !out.nothing_to_push {
                             HealthState::record(&self.paths, "History", true, "");
                         }
