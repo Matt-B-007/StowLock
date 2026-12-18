@@ -176,7 +176,9 @@ impl Default for Config {
             archive_after_push: true,
             archive_mode: "move".into(),
             run_tests_before_push: true,
-            test_timeout_secs: 300,
+            // Half an hour: a real project's step (a build, then every test)
+            // can take more than a few minutes; GitHub allows six hours.
+            test_timeout_secs: 1800,
             block_on_secrets: true,
             default_license: "none".into(),
             license_holder: String::new(),
@@ -216,7 +218,7 @@ impl Default for Config {
 
 /// The settings layout this build writes. Raise it (and add a step to
 /// `migrate`) whenever a setting is renamed or its meaning changes.
-pub const SETTINGS_VERSION: u32 = 3;
+pub const SETTINGS_VERSION: u32 = 4;
 /// Keep a backup of the settings at most this often, and this many of them.
 const BACKUP_EVERY_SECS: u64 = 15 * 60;
 const BACKUPS_KEPT: usize = 5;
@@ -241,6 +243,11 @@ fn migrate(mut t: toml::Table) -> toml::Table {
             // something first. Everyone upgrading gets the new default once.
             2 => {
                 t.insert("auto_check".into(), toml::Value::Boolean(false));
+            }
+            // 3 → 4: the time limit for a step went from 5 minutes to 30.
+            // Still on the old default: the new one (a limit you chose stays).
+            3 if t.get("test_timeout_secs").and_then(|v| v.as_integer()) == Some(300) => {
+                t.insert("test_timeout_secs".into(), toml::Value::Integer(1800));
             }
             _ => {}
         }
@@ -358,7 +365,7 @@ mod tests {
         let c = Config::default();
         assert!(c.default_private);
         assert_eq!(c.archive_mode, "move");
-        assert_eq!(c.test_timeout_secs, 300);
+        assert_eq!(c.test_timeout_secs, 1800);
         assert_eq!(c.update_repo, "Matt-B-007/StowLock");
     }
 
@@ -378,6 +385,14 @@ mod tests {
         let partial = Config::load(&paths);
         assert!(!partial.default_private);
         assert_eq!(partial.archive_mode, "move");
+    }
+
+    #[test]
+    fn the_old_five_minute_limit_becomes_thirty() {
+        let c = parse("settings_version = 3\ntest_timeout_secs = 300\n").expect("parses");
+        assert_eq!(c.test_timeout_secs, 1800);
+        let c = parse("settings_version = 3\ntest_timeout_secs = 600\n").expect("parses");
+        assert_eq!(c.test_timeout_secs, 600, "one you chose stays");
     }
 
     #[test]

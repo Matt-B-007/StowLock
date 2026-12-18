@@ -318,8 +318,8 @@ impl App {
                         };
                     }
                 });
-                d.setting("Test time limit", "A check that runs longer is stopped (seconds).", |r| {
-                    r.number("Test time limit", &mut c.test_timeout_secs, 30, 3600);
+                d.setting("Test time limit", "A step that runs longer is stopped (seconds), unless its workflow sets its own (timeout-minutes). GitHub allows six hours.", |r| {
+                    r.number("Test time limit", &mut c.test_timeout_secs, 30, 6 * 3600);
                     r.muted("seconds");
                 });
                 d.setting_switch(

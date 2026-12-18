@@ -22,6 +22,9 @@ pub struct PlanStep {
     /// Installs Cargo tools (cargo-audit, say): run here into StowLock's own
     /// tools folder, skipping any tool this computer already has.
     pub cargo_tools: bool,
+    /// The workflow's own time limit for it (`timeout-minutes`, on the step
+    /// or its job), in minutes: used here instead of StowLock's setting.
+    pub timeout_mins: Option<u64>,
     /// A whole job that runs in this container image on GitHub: `run` is the
     /// job's steps as one script, run here with podman.
     pub container: Option<String>,
@@ -363,6 +366,7 @@ pub fn plan_with(dir: &Path, containers: bool) -> Option<Plan> {
                 .or_else(|| s(job_id))
                 .unwrap_or("job")
                 .to_string();
+            let job_timeout = minutes(job.get("timeout-minutes"));
             let runs_on = format!("{:?}", job.get("runs-on").cloned().unwrap_or_default())
                 .to_ascii_lowercase();
             let steps = job
@@ -411,6 +415,7 @@ pub fn plan_with(dir: &Path, containers: bool) -> Option<Plan> {
                         python_deps: false,
                         cargo_tools: false,
                         container: Some(image),
+                        timeout_mins: job_timeout,
                     });
                     continue;
                 }
@@ -462,6 +467,7 @@ pub fn plan_with(dir: &Path, containers: bool) -> Option<Plan> {
                     .and_then(s)
                     .map(|t| t.to_string())
                     .unwrap_or_else(|| first_line(run));
+                let step_timeout = minutes(st.get("timeout-minutes")).or(job_timeout);
                 let cond = st.get("if").map(|c| format!("{c:?}")).unwrap_or_default();
                 let why = if cond.contains("github.") || cond.contains("secrets") {
                     Some("only runs on GitHub in certain cases")
@@ -502,6 +508,7 @@ pub fn plan_with(dir: &Path, containers: bool) -> Option<Plan> {
                             env: step_env.clone(),
                             workdir: None,
                             container: None,
+                            timeout_mins: step_timeout,
                         });
                     }
                 }
@@ -516,6 +523,7 @@ pub fn plan_with(dir: &Path, containers: bool) -> Option<Plan> {
                             env: step_env.clone(),
                             workdir: None,
                             container: None,
+                            timeout_mins: step_timeout,
                         });
                     }
                     if pip_lines(run, &step_env).is_none() {
@@ -555,6 +563,7 @@ pub fn plan_with(dir: &Path, containers: bool) -> Option<Plan> {
                             env,
                             workdir: None,
                             container: None,
+                            timeout_mins: step_timeout,
                         });
                     }
                     continue;
@@ -589,6 +598,7 @@ pub fn plan_with(dir: &Path, containers: bool) -> Option<Plan> {
                     python_deps: is_python_install(run),
                     cargo_tools: false,
                     container: None,
+                    timeout_mins: step_timeout,
                     env,
                     workdir,
                 });
@@ -605,6 +615,15 @@ pub fn plan_with(dir: &Path, containers: bool) -> Option<Plan> {
 /// environment: "/tmp/tools/bin/pip install shellcheck-py==0.11.0.1" becomes
 /// "pip install shellcheck-py==0.11.0.1". None when there are none, or when
 /// they depend on GitHub's own values.
+/// A `timeout-minutes` value: a number (or a number written as text).
+fn minutes(v: Option<&yaml_serde::Value>) -> Option<u64> {
+    let v = v?;
+    v.as_u64()
+        .or_else(|| v.as_f64().map(|f| f.ceil() as u64))
+        .or_else(|| v.as_str()?.trim().parse().ok())
+        .filter(|m| *m > 0)
+}
+
 /// A job as GitHub runs it: once per matrix entry, with `${{ matrix.KEY }}`
 /// filled in everywhere. Entries after the first that would run on this
 /// same computer (no container image of their own) come with the first
@@ -1002,6 +1021,29 @@ pub fn use_build_cache(run: &str, cache: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_workflows_own_time_limit_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let wf = d.path().join(".github/workflows");
+        std::fs::create_dir_all(&wf).unwrap();
+        std::fs::write(
+            wf.join("ci.yml"),
+            "on: [push]\njobs:\n  rust:\n    runs-on: ubuntu-latest\n    timeout-minutes: 40\n    steps:\n      - run: sh scripts/check.sh rust\n      - run: sh scripts/check.sh quick\n        timeout-minutes: 5\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: sh scripts/check.sh shell\n",
+        )
+        .unwrap();
+        let p = plan(d.path()).unwrap();
+        let t = |run: &str| {
+            p.steps
+                .iter()
+                .find(|s| s.run.contains(run))
+                .unwrap()
+                .timeout_mins
+        };
+        assert_eq!(t("check.sh rust"), Some(40), "the job's");
+        assert_eq!(t("check.sh quick"), Some(5), "the step's own");
+        assert_eq!(t("check.sh shell"), None, "none set: StowLock's setting");
+    }
 
     #[test]
     fn matrix_jobs_get_their_real_names() {

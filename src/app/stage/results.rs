@@ -485,6 +485,9 @@ impl App {
                 (false, false, false, false, false);
             let mut only: Option<String> = None;
             let machine = c.tests.summary.contains(crate::preflight::MACHINE_SPECIFIC);
+            let time_limit = c.tests.summary.contains(crate::preflight::TIME_LIMIT);
+            let mut more_time = false;
+            let limit = self.config.test_timeout_secs;
             let jobs = crate::preflight::failed_jobs(&c.tests.tail);
             let several = c.tests.summary.contains(" · jobs: ") || c.partial;
             let idle = self.busy.is_none();
@@ -500,6 +503,26 @@ impl App {
                     });
                     d.row(|r| {
                         r.tick(ov, "Push without the checks: I know it's safe");
+                    });
+                    return;
+                }
+                // Stopped at StowLock's time limit: nothing failed, so there's
+                // nothing for an AI to fix; more time is the answer.
+                if time_limit {
+                    d.text(crate::preflight::time_limit_hint(limit));
+                    d.row_wrap(|r| {
+                        more_time = r.add(
+                            B::primary(&format!(
+                                "Allow {} and re-check",
+                                crate::clock::took(u128::from((limit * 2).min(6 * 3600)) * 1000)
+                            ))
+                            .icon(ui::icon::REFRESH)
+                            .tip("Doubles Settings › Checks › Test time limit (up to 6 hours, as on GitHub) and runs the checks again"),
+                        );
+                        open |= r.button_icon(ui::icon::FOLDER_OPEN, "Open folder");
+                    });
+                    d.row(|r| {
+                        r.tick(ov, "Push anyway: it only ran out of time here");
                     });
                     return;
                 }
@@ -547,6 +570,11 @@ impl App {
             }
             if let Some(job) = only {
                 self.recheck_jobs(vec![job]);
+            }
+            if more_time {
+                self.config.test_timeout_secs = (limit * 2).min(6 * 3600);
+                self.save_config();
+                self.recheck();
             }
             if pick {
                 self.pick_zip();

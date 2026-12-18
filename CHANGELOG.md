@@ -4,6 +4,15 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.6.0-beta.12] - 2026-12-18
+
+### Fixed
+- **A check stopped at StowLock's time limit was reported as the project failing.** A step that took more than 5 minutes was stopped and shown as "timed out", with a fix prompt asking your AI to fix the project and listing lines that had passed. Now:
+  - The default time limit for a step is 30 minutes (GitHub allows six hours). Upgrading moves the old 5-minute default to 30 once; a limit you chose stays.
+  - A workflow's own `timeout-minutes` (on the step, or its job) is kept here, as on GitHub, instead of StowLock's setting.
+  - A step stopped at the limit says so ("ran past StowLock's 30 min limit", nothing had failed), with **Allow twice as long and re-check** (up to six hours) and Push anyway; there's no fix prompt, here or in a bug report, since there's nothing to fix.
+  - The limit can be set up to six hours (Settings › Checks › Advanced › Test time limit).
+
 ## [0.6.0-beta.11] - 2026-12-13
 
 ### Fixed

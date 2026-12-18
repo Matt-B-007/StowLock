@@ -96,6 +96,24 @@ pub fn containers_available() -> bool {
 
 /// Added to a test summary when the failures look specific to this computer.
 pub const MACHINE_SPECIFIC: &str = "looks specific to this computer";
+/// In a summary: StowLock stopped a step at its time limit (nothing failed).
+pub const TIME_LIMIT: &str = "stopped at StowLock's time limit, nothing had failed";
+
+/// How a step that ran past its time limit is described.
+pub fn ran_out_of_time(secs: u64) -> String {
+    format!(
+        "ran past StowLock's {} limit",
+        crate::clock::took(u128::from(secs) * 1000)
+    )
+}
+
+/// What to do about a step stopped at its time limit.
+pub fn time_limit_hint(secs: u64) -> String {
+    format!(
+        "StowLock stopped this step after {}, its time limit for a step (Settings › Checks › Test time limit), and nothing in it had failed. GitHub gives a step up to 6 hours, so it will most likely pass there. Allow more time and Re-check, or push anyway.",
+        crate::clock::took(u128::from(secs) * 1000)
+    )
+}
 /// Added to a test summary when the failures look like a font difference.
 pub const FONT_SPECIFIC: &str = "looks like a font difference";
 /// Added when StowLock's sandbox, not the project, stopped a step.
@@ -224,6 +242,7 @@ fn run_tests_inner(dir: &Path, stack: Stack, env: &TestEnv) -> TestResult {
                 env: Vec::new(),
                 workdir: None,
                 container: None,
+                timeout_mins: None,
             });
             return run_plan(dir, &p, env);
         }
@@ -371,7 +390,11 @@ fn run_tests_inner(dir: &Path, stack: Stack, env: &TestEnv) -> TestResult {
             return r;
         }
         if !o.ok() {
-            let what = if o.timed_out { "timed out" } else { "failed" };
+            let what = if o.timed_out {
+                format!("{} · {TIME_LIMIT}", ran_out_of_time(env.timeout_secs))
+            } else {
+                "failed".to_string()
+            };
             let counts = result_summary(&transcript)
                 .map(|c| format!(" · {}", with_failed_names(c, &transcript)))
                 .unwrap_or_default();

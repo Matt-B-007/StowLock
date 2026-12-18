@@ -220,7 +220,9 @@ pub(super) fn run_plan(dir: &Path, plan: &crate::workflows::Plan, env: &TestEnv)
             _ => dir.to_path_buf(),
         };
         let label = format!("[{}] {}", step.job, step.name);
-        let mut timeout = env.timeout_secs;
+        // The workflow's own limit when it sets one (as GitHub keeps to it);
+        // otherwise StowLock's (Settings › Checks › Test time limit).
+        let mut timeout = step.timeout_mins.map_or(env.timeout_secs, |m| m * 60);
         if step.python_deps {
             // pip installs go into StowLock's own environment, never system-wide.
             if py_env.is_empty() {
@@ -430,7 +432,11 @@ pub(super) fn run_plan(dir: &Path, plan: &crate::workflows::Plan, env: &TestEnv)
             cant_run.push((what, hint));
             continue;
         }
-        let what = if o.timed_out { "timed out" } else { "failed" };
+        let what = if o.timed_out {
+            ran_out_of_time(timeout)
+        } else {
+            "failed".to_string()
+        };
         let counts = result_summary(&block)
             .map(|c| format!(" · {}", with_failed_names(c, &block)))
             .unwrap_or_default();
@@ -446,7 +452,9 @@ pub(super) fn run_plan(dir: &Path, plan: &crate::workflows::Plan, env: &TestEnv)
         let ran_tests =
             result_summary(&block).is_some_and(|c| some_passed(&c)) || real_failure(&block);
         let blocked = env.sandbox && env.clean_home && crate::sandbox::blocked(&block);
-        let hint = if blocked {
+        let hint = if o.timed_out {
+            Some(time_limit_hint(timeout))
+        } else if blocked {
             Some("StowLock's sandbox stopped this step, not your project: it tried to write somewhere the sandbox keeps read-only. GitHub's machine allows it, so it will most likely pass there. Re-check without the sandbox to be sure, or push anyway.".to_string())
         } else if fonts {
             Some("This looks like a font difference. StowLock ran it with only the fonts GitHub's machine has (DejaVu, Liberation and emoji), so it would fail on GitHub too. The project should bundle its fonts and load them at startup, and let text that might not fit shorten with a tooltip. Copy for AI asks for that.".to_string())
@@ -460,7 +468,9 @@ pub(super) fn run_plan(dir: &Path, plan: &crate::workflows::Plan, env: &TestEnv)
                 )
             })
         };
-        let note = if blocked {
+        let note = if o.timed_out {
+            format!(" · {TIME_LIMIT}")
+        } else if blocked {
             format!(" · {SANDBOX_BLOCKED}")
         } else if fonts {
             format!(" · {FONT_SPECIFIC}")
@@ -474,7 +484,7 @@ pub(super) fn run_plan(dir: &Path, plan: &crate::workflows::Plan, env: &TestEnv)
         failed_jobs.push(step.job.clone());
         failures.push(StepFailure {
             step: step.name.clone(),
-            what: what.to_string(),
+            what,
             counts,
             note,
             block,

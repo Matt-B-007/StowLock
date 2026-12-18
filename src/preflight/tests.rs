@@ -1208,3 +1208,36 @@ fn a_container_job_runs_with_podman() {
         "hello from the box"
     );
 }
+
+/// A step stopped at StowLock's time limit: said as such (nothing failed),
+/// with what to do, not as a project failure.
+#[test]
+fn a_step_past_the_time_limit_is_said_as_such() {
+    let d = tempfile::tempdir().unwrap();
+    let wf = d.path().join(".github/workflows");
+    std::fs::create_dir_all(&wf).unwrap();
+    std::fs::write(
+        wf.join("ci.yml"),
+        "on: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Slow tests\n        run: echo 'test_a PASSED'; sleep 5\n",
+    )
+    .unwrap();
+    std::fs::write(d.path().join("main.py"), "print(1)\n").unwrap();
+    let log = Logger::new(None);
+    let mut e = env(&log);
+    e.timeout_secs = 2;
+    let r = run_tests(d.path(), Stack::Python, &e);
+    assert_eq!(r.status, TestStatus::Failed);
+    assert!(
+        r.summary.contains("ran past StowLock's 2.0 s limit"),
+        "{}",
+        r.summary
+    );
+    assert!(r.summary.contains(TIME_LIMIT), "{}", r.summary);
+    assert!(
+        r.hint
+            .as_deref()
+            .is_some_and(|h| h.contains("Test time limit")),
+        "{:?}",
+        r.hint
+    );
+}

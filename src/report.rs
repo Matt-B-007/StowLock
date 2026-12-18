@@ -848,8 +848,14 @@ pub fn build_report(input: &ReportInput, rc: &RedactContext) -> String {
         .iter()
         .any(|f| f.detail.contains(crate::preflight::SANDBOX_BLOCKED))
         || last.iter().any(|l| crate::sandbox::blocked(l));
+    // Stopped at StowLock's time limit: nothing failed, so nothing to fix.
+    let time_limit = project_tests
+        .last()
+        .is_some_and(|f| f.detail.contains(crate::preflight::TIME_LIMIT));
     if sandbox && latest_check_failed {
         s.push_str("\n## Note\n\nStowLock's sandbox stopped a step, not the project: there's nothing to fix in the project. Re-check without the sandbox, or push anyway.\n");
+    } else if time_limit && latest_check_failed {
+        s.push_str("\n## Note\n\nStowLock stopped a step at its time limit (Settings › Checks › Test time limit) before it finished, and nothing in it had failed: there's nothing to fix in the project. Allow more time and Re-check, or push anyway.\n");
     } else if !project_tests.is_empty() && latest_check_failed && has_output {
         s.push_str("\n## AI fix prompt (for your project)\n\n```text\n");
         let summary = project_tests
@@ -1243,6 +1249,32 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("| Running | 0 ms |"), "{text}");
+    }
+
+    #[test]
+    fn a_step_stopped_at_the_time_limit_gets_no_fix_prompt() {
+        let lines = failing_project_log();
+        let mut i = input_with(lines.clone(), "");
+        i.problem_lines = lines.clone();
+        i.runs = vec![crate::logbook::Run {
+            project: String::new(),
+            label: "Stage sluice".into(),
+            started: "12:26".into(),
+            steps: vec![Step {
+                name: "Pre-flight tests".into(),
+                status: StepStatus::Failed,
+                millis: 305_000,
+                detail: format!(
+                    "GitHub step \"Check the Rust code\" ran past StowLock's 5 min limit · Ran 4 of 7 GitHub steps here · 198 tests passed · {}",
+                    crate::preflight::TIME_LIMIT
+                ),
+                began: None,
+            }],
+        }];
+        i.steps = i.runs[0].steps.clone();
+        let text = build_report(&i, &rc());
+        assert!(!text.contains("AI fix prompt (for your project)"), "{text}");
+        assert!(text.contains("nothing in it had failed"), "{text}");
     }
 
     #[test]

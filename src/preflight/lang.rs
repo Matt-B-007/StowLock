@@ -97,7 +97,11 @@ pub(super) fn run_lang(dir: &Path, stack: Stack, env: &TestEnv) -> TestResult {
             return finish(TestStatus::Cancelled, "Cancelled".into(), &transcript);
         }
         if !o.ok() {
-            let what = if o.timed_out { "timed out" } else { "failed" };
+            let what = if o.timed_out {
+                format!("{} · {TIME_LIMIT}", ran_out_of_time(env.timeout_secs))
+            } else {
+                "failed".to_string()
+            };
             let counts = result_summary(&transcript)
                 .or_else(|| junit_line(&work, &plan.junit))
                 .map(|c| format!(" · {}", with_failed_names(c, &transcript)))
