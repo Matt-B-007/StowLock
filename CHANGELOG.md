@@ -4,6 +4,11 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.6.0-beta.14] - 2026-12-23
+
+### Security
+- **zip 2.6.1 → 9.10.1**, which clears GitHub's three Dependabot alerts for StowLock (zip cloaking, unbounded symlink targets, AES HMAC on early end of file). StowLock was unlikely to be affected: it unpacks zips itself rather than with zip's `extract()`, skips symlinks, never uses encryption, and refuses any path outside the folder. An entry whose name can't be read is now skipped as unsafe too.
+
 ## [0.6.0-beta.13] - 2026-12-23
 
 ### Fixed

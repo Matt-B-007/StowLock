@@ -4,7 +4,7 @@ members = [".", "xtask"]
 
 [package]
 name = "stowlock"
-version = "0.6.0-beta.13"
+version = "0.6.0-beta.14"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Drop in a project zip, get a clean, tested GitHub repo, with old versions neatly archived."
@@ -21,7 +21,7 @@ slint = { version = "1.19", default-features = false, features = ["std", "compat
 # (Ctrl+V a zip).
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 walkdir = "2"
 dirs = "6"
 tempfile = "3"

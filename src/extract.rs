@@ -69,7 +69,12 @@ pub fn extract_zip_with(zip_path: &Path, dest: &Path, limits: &Limits) -> Res<Ex
     let mut written: u64 = 0;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).ctx("reading the zip")?;
-        let raw_name = entry.name().to_string();
+        // A name that can't be read (or whose two copies in the zip
+        // disagree) is never written out.
+        let Ok(raw_name) = entry.name().map(|n| n.to_string()) else {
+            report.skipped_unsafe.push(format!("entry {}", i + 1));
+            continue;
+        };
         let rel = match entry.enclosed_name() {
             Some(p) => p,
             None => {
