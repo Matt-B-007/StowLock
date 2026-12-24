@@ -4,6 +4,14 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.6.0-beta.13] - 2026-12-23
+
+### Fixed
+- **A step stopped at its workflow's own `timeout-minutes` was called StowLock's limit.** It said nothing had failed and it would most likely pass on GitHub, and Allow more time changed a setting that didn't apply, so re-checking stopped at the same place. GitHub stops the step at that limit too, so it's now shown as a failure ("ran past its workflow's N min limit"), with what to do: raise `timeout-minutes` or make the step quicker.
+- **Container jobs ignored the workflow's time limit** and always got at least an hour, while a time-out was reported with the wrong limit. They now keep the job's `timeout-minutes`, or an hour at least without one, and report the limit they had.
+- Time-out messages pointed to Settings › Checks › Test time limit; it's under Settings › Checks › Advanced.
+- The window tests ran the real `rustup check`, so on a computer whose Rust was behind, the "Update Rust" notice's Later button was clicked instead of the ready pop-up's and a test failed. The tests no longer depend on this computer's Rust or the network.
+
 ## [0.6.0-beta.12] - 2026-12-18
 
 ### Fixed

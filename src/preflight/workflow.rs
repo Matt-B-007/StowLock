@@ -27,6 +27,7 @@ pub(super) fn run_in_container(
     job_env: &[(String, String)],
     env: &TestEnv,
     label: &str,
+    secs: u64,
 ) -> proc::Output {
     let opts = |secs: u64| {
         let mut o = proc::Opts::in_dir(dir).with_timeout(secs);
@@ -107,7 +108,7 @@ pub(super) fn run_in_container(
         "mkdir -p /github/home; if command -v bash >/dev/null 2>&1; then exec bash -e /stowlock/job.sh; else exec sh -e /stowlock/job.sh; fi".into(),
     ]);
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
-    let o = proc::run("podman", &a, &opts(env.timeout_secs.max(3600)));
+    let o = proc::run("podman", &a, &opts(secs));
     env.log.command_as("tests", label, &o);
     o
 }
@@ -221,8 +222,14 @@ pub(super) fn run_plan(dir: &Path, plan: &crate::workflows::Plan, env: &TestEnv)
         };
         let label = format!("[{}] {}", step.job, step.name);
         // The workflow's own limit when it sets one (as GitHub keeps to it);
-        // otherwise StowLock's (Settings › Checks › Test time limit).
-        let mut timeout = step.timeout_mins.map_or(env.timeout_secs, |m| m * 60);
+        // otherwise StowLock's (Settings › Checks › Advanced › Test time limit).
+        // A container job runs whole, in one go: an hour at least, unless
+        // its workflow says otherwise.
+        let mut timeout = match (step.timeout_mins, &step.container) {
+            (Some(m), _) => m * 60,
+            (None, Some(_)) => env.timeout_secs.max(3600),
+            (None, None) => env.timeout_secs,
+        };
         if step.python_deps {
             // pip installs go into StowLock's own environment, never system-wide.
             if py_env.is_empty() {
@@ -284,7 +291,7 @@ pub(super) fn run_plan(dir: &Path, plan: &crate::workflows::Plan, env: &TestEnv)
             .join(":");
         step_env.push(("PATH".into(), path));
         let o = match &step.container {
-            Some(image) => run_in_container(dir, image, &step.run, &step.env, env, &label),
+            Some(image) => run_in_container(dir, image, &step.run, &step.env, env, &label, timeout),
             None => run_step_labelled(
                 &wd,
                 "bash",
@@ -432,7 +439,12 @@ pub(super) fn run_plan(dir: &Path, plan: &crate::workflows::Plan, env: &TestEnv)
             cant_run.push((what, hint));
             continue;
         }
-        let what = if o.timed_out {
+        // Stopped at the workflow's own limit (not raised for installs):
+        // GitHub would stop it there too, so that's a real failure.
+        let own_limit = step.timeout_mins.filter(|m| m * 60 == timeout);
+        let what = if let (true, Some(m)) = (o.timed_out, own_limit) {
+            ran_past_workflow_limit(m)
+        } else if o.timed_out {
             ran_out_of_time(timeout)
         } else {
             "failed".to_string()
@@ -452,7 +464,9 @@ pub(super) fn run_plan(dir: &Path, plan: &crate::workflows::Plan, env: &TestEnv)
         let ran_tests =
             result_summary(&block).is_some_and(|c| some_passed(&c)) || real_failure(&block);
         let blocked = env.sandbox && env.clean_home && crate::sandbox::blocked(&block);
-        let hint = if o.timed_out {
+        let hint = if let (true, Some(m)) = (o.timed_out, own_limit) {
+            Some(workflow_limit_hint(m))
+        } else if o.timed_out {
             Some(time_limit_hint(timeout))
         } else if blocked {
             Some("StowLock's sandbox stopped this step, not your project: it tried to write somewhere the sandbox keeps read-only. GitHub's machine allows it, so it will most likely pass there. Re-check without the sandbox to be sure, or push anyway.".to_string())
@@ -468,7 +482,7 @@ pub(super) fn run_plan(dir: &Path, plan: &crate::workflows::Plan, env: &TestEnv)
                 )
             })
         };
-        let note = if o.timed_out {
+        let note = if o.timed_out && own_limit.is_none() {
             format!(" · {TIME_LIMIT}")
         } else if blocked {
             format!(" · {SANDBOX_BLOCKED}")

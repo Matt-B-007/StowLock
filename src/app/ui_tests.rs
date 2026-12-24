@@ -27,6 +27,9 @@ fn test_paths(d: &std::path::Path, tweak: impl FnOnce(&mut Config)) -> AppPaths 
     let mut cfg = Config::load(&paths);
     cfg.workspace_dir = d.join("ws").display().to_string();
     cfg.check_for_updates = false;
+    // Nor `rustup check`: what this computer's Rust is (and the network)
+    // mustn't change what's on screen.
+    cfg.rust_update_check = false;
     cfg.tour_seen = true;
     cfg.fallback_git_name = "StowLock Test".into();
     cfg.fallback_git_email = "test@example.invalid".into();

@@ -517,7 +517,7 @@ impl App {
                                 crate::clock::took(u128::from((limit * 2).min(6 * 3600)) * 1000)
                             ))
                             .icon(ui::icon::REFRESH)
-                            .tip("Doubles Settings › Checks › Test time limit (up to 6 hours, as on GitHub) and runs the checks again"),
+                            .tip("Doubles Settings › Checks › Advanced › Test time limit (up to 6 hours, as on GitHub) and runs the checks again"),
                         );
                         open |= r.button_icon(ui::icon::FOLDER_OPEN, "Open folder");
                     });

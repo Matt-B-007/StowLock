@@ -1241,3 +1241,36 @@ fn a_step_past_the_time_limit_is_said_as_such() {
         r.hint
     );
 }
+
+/// A step stopped at its workflow's own `timeout-minutes`: GitHub stops it
+/// there too, so it's a failure to fix, not StowLock's limit.
+#[test]
+fn a_step_past_its_workflows_own_limit_is_the_projects_to_fix() {
+    let d = tempfile::tempdir().unwrap();
+    let wf = d.path().join(".github/workflows");
+    std::fs::create_dir_all(&wf).unwrap();
+    std::fs::write(
+        wf.join("ci.yml"),
+        "on: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Slow tests\n        timeout-minutes: 1\n        run: sleep 75\n",
+    )
+    .unwrap();
+    std::fs::write(d.path().join("main.py"), "print(1)\n").unwrap();
+    let log = Logger::new(None);
+    let mut e = env(&log);
+    e.timeout_secs = 600;
+    let r = run_tests(d.path(), Stack::Python, &e);
+    assert_eq!(r.status, TestStatus::Failed);
+    assert!(
+        r.summary.contains("ran past its workflow's 1 min limit"),
+        "{}",
+        r.summary
+    );
+    assert!(!r.summary.contains(TIME_LIMIT), "{}", r.summary);
+    assert!(
+        r.hint
+            .as_deref()
+            .is_some_and(|h| h.contains("Raise timeout-minutes")),
+        "{:?}",
+        r.hint
+    );
+}

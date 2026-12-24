@@ -855,7 +855,7 @@ pub fn build_report(input: &ReportInput, rc: &RedactContext) -> String {
     if sandbox && latest_check_failed {
         s.push_str("\n## Note\n\nStowLock's sandbox stopped a step, not the project: there's nothing to fix in the project. Re-check without the sandbox, or push anyway.\n");
     } else if time_limit && latest_check_failed {
-        s.push_str("\n## Note\n\nStowLock stopped a step at its time limit (Settings › Checks › Test time limit) before it finished, and nothing in it had failed: there's nothing to fix in the project. Allow more time and Re-check, or push anyway.\n");
+        s.push_str("\n## Note\n\nStowLock stopped a step at its time limit (Settings › Checks › Advanced › Test time limit) before it finished, and nothing in it had failed: there's nothing to fix in the project. Allow more time and Re-check, or push anyway.\n");
     } else if !project_tests.is_empty() && latest_check_failed && has_output {
         s.push_str("\n## AI fix prompt (for your project)\n\n```text\n");
         let summary = project_tests

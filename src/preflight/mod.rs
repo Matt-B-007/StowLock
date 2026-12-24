@@ -110,10 +110,23 @@ pub fn ran_out_of_time(secs: u64) -> String {
 /// What to do about a step stopped at its time limit.
 pub fn time_limit_hint(secs: u64) -> String {
     format!(
-        "StowLock stopped this step after {}, its time limit for a step (Settings › Checks › Test time limit), and nothing in it had failed. GitHub gives a step up to 6 hours, so it will most likely pass there. Allow more time and Re-check, or push anyway.",
+        "StowLock stopped this step after {}, its time limit for a step (Settings › Checks › Advanced › Test time limit), and nothing in it had failed. GitHub gives a step up to 6 hours, so it will most likely pass there. Allow more time and Re-check, or push anyway.",
         crate::clock::took(u128::from(secs) * 1000)
     )
 }
+/// How a step that ran past its workflow's own `timeout-minutes` is described.
+pub fn ran_past_workflow_limit(mins: u64) -> String {
+    format!("ran past its workflow's {mins} min limit (timeout-minutes)")
+}
+
+/// What to do about a step stopped at its workflow's own limit: GitHub
+/// stops it there too, so this one is the project's to fix.
+pub fn workflow_limit_hint(mins: u64) -> String {
+    format!(
+        "The workflow gives this step {mins} min (timeout-minutes), and GitHub stops it there too, so it will most likely fail on GitHub as well. Raise timeout-minutes in the workflow, or make the step quicker."
+    )
+}
+
 /// Added to a test summary when the failures look like a font difference.
 pub const FONT_SPECIFIC: &str = "looks like a font difference";
 /// Added when StowLock's sandbox, not the project, stopped a step.
