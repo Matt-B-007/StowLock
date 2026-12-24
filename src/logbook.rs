@@ -306,7 +306,10 @@ struct Inner {
     version: u64,
     file: Option<PathBuf>,
     runs: VecDeque<Run>,
-    failing_command: Option<(String, Option<i32>)>,
+    /// The latest failing command of each project (project, command, exit
+    /// code), newest last: one project's failure never shows in another's
+    /// bug report.
+    failing: Vec<(String, String, Option<i32>)>,
 }
 
 #[derive(Clone, Default)]
@@ -444,7 +447,10 @@ impl Logger {
             }
         }
         if !out.ok() {
-            self.inner.lock().unwrap().failing_command = Some((out.command_line(), out.code));
+            let me = self.project();
+            let mut g = self.inner.lock().unwrap();
+            g.failing.retain(|(p, _, _)| *p != me);
+            g.failing.push((me, out.command_line(), out.code));
         }
     }
 
@@ -506,12 +512,12 @@ impl Logger {
             if last.steps.is_empty() {
                 last.label = label.to_string();
                 last.started = chrono::Local::now().format("%H:%M").to_string();
-                g.failing_command = None;
+                g.failing.retain(|(p, _, _)| *p != me);
                 return;
             }
         }
+        g.failing.retain(|(p, _, _)| *p != me);
         push_run(&mut g.runs, me, label);
-        g.failing_command = None;
     }
 
     /// Rename the current run (e.g. once a push adds a version).
@@ -624,13 +630,66 @@ impl Logger {
             .collect()
     }
 
+    /// The latest failing command of any project.
     pub fn failing_command(&self) -> Option<(String, Option<i32>)> {
-        self.inner.lock().unwrap().failing_command.clone()
+        self.failing_command_for(None)
+    }
+
+    /// The latest failing command of one project (as `runs_for` picks runs).
+    pub fn failing_command_for(&self, only: Option<&str>) -> Option<(String, Option<i32>)> {
+        self.inner
+            .lock()
+            .unwrap()
+            .failing
+            .iter()
+            .rev()
+            .find(|(p, _, _)| only.is_none_or(|o| p.is_empty() || p == o))
+            .map(|(_, c, code)| (c.clone(), *code))
     }
 }
 
 #[cfg(test)]
 mod tests {
+
+    /// One project's failing command never shows in another's bug report
+    /// (two zips checked side by side).
+    #[test]
+    fn a_failing_command_belongs_to_its_project() {
+        let log = Logger::new(None);
+        let (one, two) = (log.for_project("one"), log.for_project("two"));
+        let failed = |cmd: &str| crate::proc::Output {
+            program: cmd.into(),
+            args: vec![],
+            code: Some(1),
+            stdout: String::new(),
+            stderr: String::new(),
+            timed_out: false,
+            cancelled: false,
+            duration: std::time::Duration::ZERO,
+        };
+        one.begin_run("Stage one");
+        two.begin_run("Stage two");
+        two.command("tests", &failed("two-tests"));
+        assert_eq!(log.failing_command_for(Some("one")), None);
+        assert_eq!(
+            log.failing_command_for(Some("two")).map(|c| c.0).as_deref(),
+            Some("two-tests")
+        );
+        one.command("tests", &failed("one-tests"));
+        assert_eq!(
+            log.failing_command_for(Some("one")).map(|c| c.0).as_deref(),
+            Some("one-tests")
+        );
+        assert_eq!(
+            log.failing_command_for(Some("two")).map(|c| c.0).as_deref(),
+            Some("two-tests")
+        );
+        // A new run of one clears only its own.
+        one.begin_run("Stage one again");
+        assert_eq!(log.failing_command_for(Some("one")), None);
+        assert!(log.failing_command_for(Some("two")).is_some());
+    }
+
     use super::*;
 
     #[test]

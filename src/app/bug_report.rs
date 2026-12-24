@@ -234,7 +234,7 @@ impl App {
             } else {
                 self.log.runs_for(only)
             },
-            failing_command: self.log.failing_command(),
+            failing_command: self.log.failing_command_for(only),
             health: if self.excluded("Health") {
                 vec![]
             } else {

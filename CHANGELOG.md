@@ -4,6 +4,11 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.6.0-beta.15] - 2026-12-24
+
+### Fixed
+- **A bug report could name another project's failing command.** The logbook kept one "failing command" for every project, so with two zips loaded, a check failing in one showed as the Failing command (and in the AI prompt) of the other, even when its own checks had passed. Each project now keeps its own, and a new run clears only its own.
+
 ## [0.6.0-beta.14] - 2026-12-23
 
 ### Security
