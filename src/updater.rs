@@ -50,11 +50,11 @@ pub struct Release {
 }
 
 impl Release {
-    /// "Beta 0.1.0-beta.3" or "0.2.0".
+    /// "Beta 0.1.0-beta.3", "Release candidate 1.0.0-rc.1" or "0.2.0".
     pub fn label(&self) -> String {
         let v = self.tag.trim_start_matches('v');
         if self.prerelease {
-            format!("Beta {v}")
+            format!("{} {v}", crate::version::pre_name(v).unwrap_or("Beta"))
         } else {
             v.to_string()
         }

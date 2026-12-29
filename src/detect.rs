@@ -836,7 +836,10 @@ pub fn file_tree(dir: &Path) -> String {
 pub fn generate_readme(dir: &Path, slug: &str, description: &str, stack: Stack) -> String {
     let title = title_from_slug(slug);
     let run = default_run_command(dir, stack);
-    let mut s = format!("# {title}\n\n{description}\n\n");
+    let mut s = format!("# {title}\n\n");
+    if !description.trim().is_empty() {
+        s.push_str(&format!("{}\n\n", description.trim()));
+    }
     if stack != Stack::Other {
         s.push_str(&format!("**Stack:** {}\n\n", stack.name()));
     }
@@ -867,6 +870,15 @@ pub fn generate_readme(dir: &Path, slug: &str, description: &str, stack: Stack) 
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_readme_without_a_description_has_no_gap() {
+        let d = tempfile::tempdir().unwrap();
+        let r = |about: &str| generate_readme(d.path(), "demo-app", about, Stack::Other);
+        assert!(r("").starts_with("# Demo App\n\n## Getting started"));
+        assert!(r("Does things").starts_with("# Demo App\n\nDoes things\n\n## Getting"));
+    }
+
     use super::*;
 
     #[test]

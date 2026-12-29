@@ -4,6 +4,7 @@
 //! screen reader would. GitHub is the local stand-in, so nothing ever
 //! reaches the real GitHub.
 use super::*;
+use crate::app::slots::SlotState;
 use crate::gui::{KeyPress, MainWindow, Shell};
 use i_slint_backend_testing::{ElementHandle, ElementRoot};
 use slint::ComponentHandle;
@@ -335,7 +336,7 @@ fn click_through_the_app() {
 
     // Every screen opens from the sidebar.
     for (nav, marker) in [
-        ("Projects", "projects in"),
+        ("Projects", "and on GitHub."),
         ("History", "Nothing pushed yet"),
         ("Health", "Run self-test"),
         ("Settings", "Update channel"),
@@ -479,7 +480,8 @@ fn click_through_the_app() {
     click_button(&mut h, "Review files first");
     assert!(h.state().session.confirm, "the review page didn't open");
     assert!(
-        h.query_by_label_contains("Everyone using an older version")
+        // A new public repo: nobody has an older version of it.
+        h.query_by_label_contains("Anyone who finds the repo")
             .is_some(),
         "Who gets this"
     );
@@ -524,7 +526,7 @@ fn click_through_the_app() {
     });
     steps(&mut h, 2);
     assert!(h
-        .query_by_label_contains("Step 2 of 2 · cargo test")
+        .query_by_label_contains("Running · step 2 of 2 · cargo test")
         .is_some());
     let left = h
         .state()
@@ -1291,6 +1293,196 @@ fn a_website_project_is_checked_before_its_push() {
     assert!(h.get_all_by_label_contains("1 broken link").count() > 0);
 }
 
+fn a_secret() -> crate::secrets::Hit {
+    crate::secrets::Hit {
+        file: "main.py".into(),
+        line: 12,
+        kind: "GitHub token".into(),
+        masked: "ghp_****".into(),
+        id: "x".into(),
+    }
+}
+
+/// What needs you never looks like it went well: a secret found is said as
+/// one, with its file and what to do in sight; a failed GitHub build comes
+/// first, and stays failed after its card is closed.
+#[test]
+fn trouble_is_said_plainly() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = test_paths(d.path(), |_| {});
+    let mut a = App::new(Waker::none(), paths, Logger::new(None), None, None);
+    a.env.git = true;
+    a.env.gh = true;
+    a.env.login = Some("me".into());
+    a.session.owner = "me".into();
+    a.session.slug = "app".into();
+    a.session.private = true;
+    a.session.zip = Some(d.path().join("app.zip"));
+    let dir = d.path().join("ws/app");
+    std::fs::create_dir_all(&dir).unwrap();
+    a.session.stage = Some(Arc::new(StageResult {
+        dir,
+        ..Default::default()
+    }));
+    let checks = |secrets| {
+        Some(Arc::new(Checks {
+            tests: crate::preflight::TestResult {
+                status: TestStatus::Passed,
+                summary: "Passed: 1 test passed".into(),
+                tail: String::new(),
+                duration: Duration::from_secs(1),
+                hint: None,
+            },
+            partial: false,
+            secrets,
+            ignored_secrets: 0,
+        }))
+    };
+    let state = |a: &App| a.slot_views()[0].state.clone();
+    let step = |a: &App, name: &str| a.flow().iter().find(|(n, _)| *n == name).unwrap().1;
+    let stage = |a: &mut App, click: Option<&str>| {
+        let mut ev = doc::Events::default();
+        if let Some(c) = click {
+            ev.click(c);
+        }
+        let mut d = Doc::new("main", &mut ev, 900.0);
+        a.stage_tab(&mut d, false);
+        d.into_rows()
+    };
+    let words = |rows: &[doc::RowSpec]| -> Vec<String> {
+        rows.iter()
+            .flat_map(|r| {
+                r.items
+                    .iter()
+                    .map(|i| i.text.clone())
+                    .chain([r.text.clone()])
+            })
+            .filter(|t| !t.is_empty())
+            .collect()
+    };
+
+    a.session.checks = checks(vec![a_secret()]);
+    assert_eq!(state(&a).words(), "Possible secret found");
+    assert_eq!(state(&a).tone(), doc::ERROR);
+    assert_eq!(step(&a, "Check"), crate::ui::Flow::Failed);
+    let rows = stage(&mut a, None);
+    let said = words(&rows);
+    for want in [
+        "1 possible secret in the files to push",
+        "main.py:12",
+        "Not a secret",
+    ] {
+        assert_eq!(
+            said.iter().filter(|w| *w == want).count(),
+            1,
+            "{want}: {said:#?}"
+        );
+    }
+    // "Not a secret" is right there, and clears the way.
+    let id = rows
+        .iter()
+        .flat_map(|r| &r.items)
+        .find(|i| i.text == "Not a secret")
+        .unwrap()
+        .id
+        .clone();
+    stage(&mut a, Some(&id));
+    assert_eq!(state(&a), SlotState::Ready);
+
+    // Pushed, and GitHub's build failed.
+    a.session.outcome = Some(PushOutcome {
+        tag: Some("v1.0.0".into()),
+        ..Default::default()
+    });
+    a.build = Some(BuildWatch {
+        id: 1,
+        owner: "me".into(),
+        slug: "app".into(),
+        tag: Some("v1.0.0".into()),
+        commit: String::new(),
+        status: Some(crate::github::Build::Failed {
+            url: String::new(),
+            step: "test".into(),
+            log: "error: x".into(),
+        }),
+        local_passed: true,
+        dismissed: false,
+        progress: None,
+    });
+    let said = words(&stage(&mut a, None));
+    let at = |w: &str| said.iter().position(|s| s.starts_with(w)).expect(w);
+    assert!(
+        at("GitHub's build failed") < at("Pushed me/app"),
+        "{said:#?}"
+    );
+    a.build.as_mut().unwrap().dismissed = true;
+    assert_eq!(step(&a, "GitHub build"), crate::ui::Flow::Failed);
+
+    // Running, ready and done each have their own light.
+    let working = SlotState::Working {
+        label: "Checking".into(),
+        secs: 1,
+        left: None,
+    };
+    let lights = [working, SlotState::Ready, SlotState::Done].map(|s| s.light());
+    assert_eq!(lights, ["work", "ok", "done"]);
+}
+
+/// Deleting a release from History changes only that release's own cards, not
+/// the ones of whatever project is on Stage.
+#[test]
+fn deleting_an_old_release_leaves_the_new_one_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = test_paths(d.path(), |_| {});
+    let mut a = App::new(Waker::none(), paths, Logger::new(None), None, None);
+    a.session.owner = "me".into();
+    a.session.slug = "app".into();
+    a.session.outcome = Some(PushOutcome {
+        tag: Some("v2.0.0".into()),
+        release_failed: Some("HTTP 500".into()),
+        ..Default::default()
+    });
+    a.build = Some(BuildWatch {
+        id: 1,
+        owner: "me".into(),
+        slug: "app".into(),
+        tag: Some("v2.0.0".into()),
+        commit: String::new(),
+        status: None,
+        local_passed: true,
+        dismissed: false,
+        progress: None,
+    });
+    let deleted = |slug: &str, tag: &str| {
+        let fixed = FixedRelease {
+            owner: "me".into(),
+            slug: slug.into(),
+            tag: tag.into(),
+            finished: false,
+        };
+        Msg::ReleaseFixed(fixed, Ok(()))
+    };
+    // An older one of this project, and another project's.
+    for m in [deleted("app", "v1.0.0"), deleted("other", "v2.0.0")] {
+        a.handle(m);
+        let o = a.session.outcome.as_ref().unwrap();
+        assert_eq!(o.tag.as_deref(), Some("v2.0.0"));
+        assert!(o.release_failed.is_some(), "Finish the release is gone");
+        assert!(a.build.as_ref().unwrap().tag.is_some());
+    }
+    // The build ends, but the release still isn't finished: not "Done" (a
+    // done project leaves the list after a minute, Finish button and all).
+    let state = |a: &App| slots::state_of(&a.session, &a.busy, &a.error, &a.build);
+    a.build.as_mut().unwrap().status = Some(crate::github::Build::None);
+    assert!(state(&a).needs_you(), "{}", state(&a).words());
+    // This one: nothing left to finish or delete.
+    a.handle(deleted("app", "v2.0.0"));
+    assert!(matches!(state(&a), slots::SlotState::Done));
+    let o = a.session.outcome.as_ref().unwrap();
+    assert!(o.tag.is_none() && o.release_failed.is_none());
+    assert!(a.build.as_ref().unwrap().tag.is_none());
+}
+
 /// Pictures of each screen, drawn in memory (not a check: run by hand with
 /// `cargo test screens -- --ignored`, then look at /tmp/stowlock-screens).
 #[test]
@@ -1333,6 +1525,20 @@ fn screens() {
             "demo-app-v0.2.0.zip",
             &[
                 ("main.py", b"print('hi')\n", 0o644),
+                (
+                    "test_main.py",
+                    b"def test_ok():\n    assert 1 + 1 == 2\n",
+                    0o644,
+                ),
+            ],
+        );
+    let zip2 = crate::fixtures::Sandbox::new(&d.path().join("sb2"))
+        .unwrap()
+        .zip(
+            "demo-app-next.zip",
+            &[
+                ("main.py", b"print('hello')\n", 0o644),
+                ("extra.py", b"x = 1\n", 0o644),
                 (
                     "test_main.py",
                     b"def test_ok():\n    assert 1 + 1 == 2\n",
@@ -1392,6 +1598,8 @@ fn screens() {
         a.env.login = Some("selftest-user".into());
         a.gh = Arc::new(crate::github::FakeGh::new(&d.path().join("gh")));
         a.build_poll = (0, 1);
+        // Nobody signed in at the start sends you to Settings first.
+        a.tab = Tab::Stage;
     }
     frame(3);
     shot("01-stage-empty");
@@ -1406,6 +1614,28 @@ fn screens() {
     });
     frame(3);
     shot("04-ready");
+    // The same project when something's wrong.
+    {
+        let good = shell.borrow().app.session.checks.clone().unwrap();
+        let with = |change: &dyn Fn(&mut Checks)| {
+            let mut c = (*good).clone();
+            change(&mut c);
+            Arc::new(c)
+        };
+        let failed = with(&|c| {
+            c.tests.status = TestStatus::Failed;
+            c.tests.summary = "GitHub step \"Run the tests\" failed · Ran 4 of 7 GitHub steps here · 2 failed, 41 passed · jobs: test failed, lint passed".into();
+            c.tests.tail = "Passed: [lint] Lint\nFailed: [test] Run the tests\n$ [test] Run the tests\nFAILED test_main.py::test_ok - assert 2 == 3\n2 failed, 41 passed in 1.20s\n".into();
+        });
+        let secret = with(&|c| c.secrets = vec![a_secret()]);
+        for (name, c) in [("04b-checks-failed", failed), ("04c-secret-found", secret)] {
+            shell.borrow_mut().app.session.checks = Some(c);
+            frame(5);
+            shot(name);
+        }
+        shell.borrow_mut().app.session.checks = Some(good);
+        frame(3);
+    }
     shell.borrow_mut().app.open_review();
     frame(3);
     shot("05-review");
@@ -1438,6 +1668,99 @@ fn screens() {
     }
     frame(4);
     shot("12-ready-popup");
+    // Pushed, then the same project again as a release candidate.
+    shell.borrow_mut().app.ready.clear();
+    shell.borrow_mut().app.push();
+    wait("push", &|a| a.session.outcome.is_some() && a.busy.is_none());
+    frame(4);
+    shot("13-pushed");
+    for (tab, name) in [
+        (Tab::Projects, "14-projects-pushed"),
+        (Tab::History, "15-history-pushed"),
+    ] {
+        shell.borrow_mut().app.tab = tab;
+        frame(4);
+        shot(name);
+    }
+    // GitHub's build, as it goes and however it ends.
+    {
+        use crate::github::{Build, BuildProgress, JobProgress};
+        shell.borrow_mut().app.tab = Tab::Stage;
+        let job = |name: &str, status: &str, conclusion: &str, done, steps| JobProgress {
+            name: name.into(),
+            status: status.into(),
+            conclusion: conclusion.into(),
+            done,
+            steps,
+            current: "cargo test".into(),
+        };
+        let url = || "https://github.com/me/app/actions/runs/1".to_string();
+        let progress = BuildProgress {
+            started: Some(chrono::Local::now().timestamp() - 130),
+            typical_secs: Some(600),
+            jobs: vec![
+                job("lint", "completed", "success", 1, 1),
+                job("test", "in_progress", "", 3, 9),
+                job("arch", "queued", "", 0, 0),
+            ],
+            typicals: vec![],
+        };
+        let failed = Build::Failed {
+            url: url(),
+            step: "test (cargo test)".into(),
+            log: "test a ... FAILED\nerror: test failed\nthread 'a' panicked at src/a.rs:1".into(),
+        };
+        let lost = Build::Lost {
+            url: url(),
+            why: "GitHub didn't answer".into(),
+        };
+        for (name, status) in [
+            ("13b-building", Build::Running { url: url() }),
+            ("13c-build-failed", failed),
+            ("13d-build-passed", Build::Passed { url: url() }),
+            ("13e-build-cancelled", Build::Cancelled { url: url() }),
+            ("13f-build-lost", lost),
+        ] {
+            {
+                let app = &mut shell.borrow_mut().app;
+                let w = app.build.as_mut().expect("the build");
+                w.id = u64::MAX;
+                w.status = Some(status);
+                w.progress = Some(progress.clone());
+                if let Some(o) = app.session.outcome.as_mut() {
+                    o.release_failed = name.contains("cancelled").then(|| "HTTP 500".into());
+                }
+            }
+            frame(4);
+            shot(name);
+        }
+    }
+    let rc = d.path().join("demo-app-v1.0.0-rc.1.zip");
+    std::fs::copy(&zip2, &rc).unwrap();
+    shell.borrow_mut().app.tab = Tab::Stage;
+    {
+        let app = &mut shell.borrow_mut().app;
+        app.load_zip(rc);
+        if let Some((id, s)) = app.replace_ask.take() {
+            app.replace_slot(id, *s);
+            app.zip_placed();
+        }
+    }
+    frame(8);
+    shot("16-update-rc");
+    shell.borrow_mut().app.session.tag = "v0.3.0-beta.1".into();
+    frame(8);
+    shot("17-update-beta");
+    shell.borrow_mut().app.stage();
+    wait("second checks", &|a| {
+        a.session.checks.is_some() && a.busy.is_none()
+    });
+    shell.borrow_mut().app.ready.clear();
+    frame(4);
+    shot("18-update-ready");
+    shell.borrow_mut().app.open_review();
+    frame(4);
+    shot("19-update-review");
 }
 
 /// Diagnostic: a real check of a three-job project, noting every time

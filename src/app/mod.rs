@@ -96,8 +96,9 @@ enum Msg {
     BuildProgress(u64, crate::github::BuildProgress),
     /// GitHub started (or refused) a re-run of the failed jobs.
     Rerun(Result<(), String>),
-    /// Finish the release / Remove the tag / Delete release finished.
-    ReleaseFixed(Result<String, String>),
+    /// Finish the release / Remove the tag / Delete release is done, or why
+    /// not.
+    ReleaseFixed(FixedRelease, Result<(), String>),
     Archived(Result<PathBuf, String>),
     Projects(Vec<ProjectInfo>),
     SelfTest(Box<SelfTestReport>, Option<PathBuf>),
@@ -124,6 +125,14 @@ enum Msg {
     For(u64, Box<Msg>),
     /// A desktop notification's Open button: show this project.
     Show(u64),
+}
+
+/// Which release was finished, or taken down.
+struct FixedRelease {
+    owner: String,
+    slug: String,
+    tag: String,
+    finished: bool,
 }
 
 #[derive(PartialEq, Clone, Copy, Debug)]

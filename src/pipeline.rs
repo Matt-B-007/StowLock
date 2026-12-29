@@ -263,9 +263,9 @@ pub fn stage(ctx: &Ctx, req: &StageRequest) -> Res<StageResult> {
     ctx.log.info(
         "stage",
         &format!(
-            "Staged {} ({} files, {})",
+            "Staged {} ({}, {})",
             req.slug,
-            result.files,
+            util::count(result.files, "file"),
             util::human_size(result.size)
         ),
     );
@@ -356,13 +356,8 @@ fn log_extract(ctx: &Ctx, ex: &ExtractReport, result: &mut StageResult) {
     }
     if !ex.skipped_unsafe.is_empty() {
         result.notes.push(format!(
-            "Skipped {} unsafe path{}",
-            ex.skipped_unsafe.len(),
-            if ex.skipped_unsafe.len() == 1 {
-                ""
-            } else {
-                "s"
-            }
+            "Skipped {}",
+            util::count(ex.skipped_unsafe.len(), "unsafe path")
         ));
         for p in &ex.skipped_unsafe {
             ctx.log
@@ -371,13 +366,8 @@ fn log_extract(ctx: &Ctx, ex: &ExtractReport, result: &mut StageResult) {
     }
     if !ex.skipped_symlinks.is_empty() {
         result.notes.push(format!(
-            "Skipped {} symlink{}",
-            ex.skipped_symlinks.len(),
-            if ex.skipped_symlinks.len() == 1 {
-                ""
-            } else {
-                "s"
-            }
+            "Skipped {}",
+            util::count(ex.skipped_symlinks.len(), "symlink")
         ));
     }
 }
@@ -722,6 +712,13 @@ pub fn run_checks_of(
 }
 
 /// Why Push is blocked, if it is. `override_tests` = "Push anyway".
+const SECRET_BLOCKER: &str = " found";
+
+/// Is this reason not to push the secret scan's ("1 possible secret found")?
+pub fn is_secret_blocker(why: &str) -> bool {
+    why.contains("possible secret") && why.ends_with(SECRET_BLOCKER)
+}
+
 pub fn push_blockers(
     config: &Config,
     stage: &StageResult,
@@ -752,10 +749,10 @@ pub fn push_blockers(
                 v.push("Only some jobs were re-checked: run the full check before pushing".into());
             }
             if !c.secrets.is_empty() && (config.block_on_secrets || public) {
-                v.push(match c.secrets.len() {
-                    1 => "1 possible secret found".to_string(),
-                    n => format!("{n} possible secrets found"),
-                });
+                v.push(format!(
+                    "{}{SECRET_BLOCKER}",
+                    util::count(c.secrets.len(), "possible secret")
+                ));
             }
         }
     }
@@ -1178,10 +1175,9 @@ pub fn scan_projects(paths: &AppPaths, config: &Config) -> Vec<ProjectInfo> {
         } else {
             match st.status {
                 Status::Staged => "Staged".into(),
-                Status::Pushed => match (&st.last_tag, st.last_channel.as_deref()) {
-                    (Some(t), Some("beta")) => format!("Beta {t}"),
-                    (Some(t), _) => format!("Pushed {t}"),
-                    _ => "Pushed".into(),
+                Status::Pushed => match &st.last_tag {
+                    Some(t) => format!("{} {t}", crate::version::pre_name(t).unwrap_or("Pushed")),
+                    None => "Pushed".into(),
                 },
                 _ => {
                     if is_repo && git::remote_url(&dir).is_some() {
@@ -1323,7 +1319,7 @@ mod tests {
             owner: sb.owner.clone(),
             mode,
             replace_local: false,
-            description: "Demo app, a vibe-coded project".into(),
+            description: "Demo app".into(),
             license: "GPL-3.0".into(),
             license_holder: String::new(),
         }

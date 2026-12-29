@@ -15,25 +15,16 @@ pub(super) fn ready_headline(summary: &str, jobs: usize, no_secrets: bool, ms: u
     let mut parts: Vec<String> = Vec::new();
     match jobs {
         0 => {}
-        1 => parts.push("1 job passed".into()),
-        n => parts.push(format!("{n} jobs passed")),
+        n => parts.push(format!("{} passed", util::count(n, "job"))),
     }
     // The last "N passed" (or "N tests passed") in the summary.
     let re = crate::re!(r"(\d+) (?:tests? )?passed");
     if let Some(n) = re
         .captures_iter(summary)
         .last()
-        .and_then(|c| c[1].parse::<u64>().ok())
+        .and_then(|c| c[1].parse().ok())
     {
-        let digits = n.to_string();
-        let mut grouped = String::new();
-        for (i, ch) in digits.chars().enumerate() {
-            if i > 0 && (digits.len() - i) % 3 == 0 {
-                grouped.push(',');
-            }
-            grouped.push(ch);
-        }
-        parts.push(format!("{grouped} test{}", if n == 1 { "" } else { "s" }));
+        parts.push(util::count(n, "test"));
     }
     if no_secrets {
         parts.push("no secrets".into());
@@ -344,7 +335,7 @@ impl App {
                     Some(Action::SwitchToUpdate) => switch = r.button("Switch to Update"),
                     Some(Action::Retry) | Some(Action::BugReport) | None => {}
                 }
-                bug = r.button("Bug Report");
+                bug = r.button("Bug report");
                 dismiss = r.button("Dismiss");
             });
             toggle = d.fold("Details", "", details_open);
@@ -434,7 +425,7 @@ impl App {
             .is_some_and(|o| !o.nothing_to_push);
         let archive_only = self.session.archive_only;
         let new_repo = self.session.mode == Mode::New;
-        let beta = self.session.channel == Channel::Beta;
+        let channel = self.session.channel;
         d.row(|r| {
             if !tag.is_empty() {
                 r.text(t(&tag).mono());
@@ -457,13 +448,11 @@ impl App {
                 r.pill(
                     if tag.is_empty() {
                         "NO RELEASE"
-                    } else if beta {
-                        "BETA"
                     } else {
-                        "STABLE"
+                        version::badge(&tag, channel)
                     },
                     doc::MUTED,
-                    true,
+                    false,
                 );
             }
             r.fill();
@@ -491,9 +480,9 @@ impl App {
         let mut line = zip_line;
         if let Some(st) = &self.session.stage {
             line.push_str(&format!(
-                " · {} · {} files · {}",
+                " · {} · {} · {}",
                 st.stack().name(),
-                st.files,
+                util::count(st.files, "file"),
                 util::human_size(st.size)
             ));
         }
@@ -605,6 +594,8 @@ impl App {
             (Some(TestStatus::Cancelled), _, _) => Stopped,
             (Some(TestStatus::Skipped), _, _) => Skipped,
             (Some(TestStatus::Passed), _, _) if partial => Active,
+            // Something secret-looking stops it here.
+            (Some(TestStatus::Passed), _, _) if self.secret_stops_push() => Failed,
             (Some(TestStatus::Passed), _, _) => Done,
         };
         // After the checks, reviewing is what's next.
@@ -619,8 +610,11 @@ impl App {
         let builds = s
             .stage
             .as_ref()
-            .is_none_or(|st| crate::workflows::has_workflows(&st.dir));
+            .is_none_or(|st| crate::workflows::has_workflows(&st.dir))
+            || self.build_failed();
         let build = match self.build.as_ref().filter(|w| !w.dismissed && pushed) {
+            // Closing its card doesn't make it pass.
+            None if self.build_failed() => Failed,
             Some(w) => match &w.status {
                 Some(crate::github::Build::Passed { .. }) => Done,
                 Some(crate::github::Build::Failed { .. }) => Failed,
@@ -770,9 +764,16 @@ impl App {
         // Pushed: what GitHub is doing with it comes first.
         let pushed = self.session.outcome.is_some();
         if let Some(out) = self.session.outcome.clone() {
-            self.completion_card(d, &out);
-            d.space(8.0);
-            self.after_push_cards(d);
+            // (What needs you is above what went well.)
+            if self.build_failed() || out.release_failed.is_some() {
+                self.after_push_cards(d);
+                self.completion_card(d, &out);
+                d.space(8.0);
+            } else {
+                self.completion_card(d, &out);
+                d.space(8.0);
+                self.after_push_cards(d);
+            }
         }
         // Once staged, the route is done: a one-line summary you can reopen.
         let staged = self.session.stage.is_some();

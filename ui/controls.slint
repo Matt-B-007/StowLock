@@ -15,7 +15,8 @@ export component Btn inherits Rectangle {
     // What a screen reader calls it, when the words alone don't say.
     in property <string> name;
     in property <bool> enabled: true;
-    // A soft glow: this is the next thing to do.
+    // A soft glow: this is the next thing to do. (Still, not pulsing: a
+    // moving one redraws the window for as long as it's on screen.)
     in property <bool> glow;
     out property <bool> hovered: ta.has-hover;
     callback clicked();
@@ -25,14 +26,14 @@ export component Btn inherits Rectangle {
     accessible-label: name != "" ? name : text;
     accessible-enabled: enabled;
     accessible-action-default => { if enabled { clicked(); } }
-    min-width: row.preferred-width + (compact ? 20px : 28px);
+    min-width: root.text == "" ? 34px : row.preferred-width + (compact ? 20px : 28px);
     height: compact ? 28px : 34px;
     forward-focus: fs;
 
     if glow && enabled: Rectangle {
         x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px;
         border-radius: 12px;
-        background: Theme.accent.with-alpha(0.16 + 0.06 * sin(animation-tick() / 900ms * 1turn));
+        background: Theme.accent.with-alpha(0.19);
     }
     if kind != "ghost" && !Theme.plain: Frame9 {
         width: 100%; height: 100%;
@@ -60,7 +61,8 @@ export component Btn inherits Rectangle {
             color: primary ? Theme.on-accent : kind == "danger" ? Theme.error : Theme.text;
             opacity: enabled ? 1 : 0.5;
         }
-        Text {
+        // A button that's only an icon has it in the middle.
+        if root.text != "": Text {
             text: root.text; vertical-alignment: center;
             font-family: Theme.strong-font; font-size: compact ? 13px : 14px;
             color: primary ? Theme.on-accent : kind == "danger" ? Theme.error : kind == "ghost" ? Theme.accent : Theme.text;
@@ -234,11 +236,21 @@ export component Badge inherits Rectangle {
 }
 
 // A status light (a rendered glass bead).
-export component Orb inherits Image {
+export component Orb inherits Rectangle {
     in property <string> tone;
     width: 12px; height: 12px;
-    source: Theme.orb(tone);
-    image-fit: contain;
+    if tone != "done": Image {
+        width: 100%; height: 100%;
+        source: Theme.orb(tone);
+        image-fit: contain;
+    }
+    // Finished: a tick, so it doesn't look like "ready".
+    if tone == "done": Text {
+        width: 100%; height: 100%;
+        text: "\u{e06c}"; font-family: Theme.icon-font; font-size: 13px;
+        color: Theme.success;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
 }
 
 // Something's happening: three dots, each brightening in turn.
@@ -303,7 +315,7 @@ export component Lane inherits Rectangle {
     accessible-label: name + ", " + detail + (right != "" ? ", " + right : "");
     HorizontalLayout {
         padding: 10px; padding-left: 14px; spacing: 12px;
-        Orb { tone: t == "accent" ? "ok" : t == "success" ? "ok" : t == "muted" ? "idle" : t; y: (parent.height - 12px) / 2; }
+        Orb { tone: state == "running" ? "work" : state == "passed" ? "done" : t == "muted" ? "idle" : t; y: (parent.height - 12px) / 2; }
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 1;
@@ -315,7 +327,7 @@ export component Lane inherits Rectangle {
             border-radius: 3px; background: Theme.border;
             Rectangle {
                 x: 0; width: parent.width * clamp(fraction, 0.04, 1); height: 100%;
-                border-radius: 3px; background: Theme.accent;
+                border-radius: 3px; background: Theme.info;
                 animate width { duration: 400ms; }
             }
         }

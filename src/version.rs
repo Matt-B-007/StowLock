@@ -31,51 +31,96 @@ pub fn parse_tag(tag: &str, prefix: &str) -> Option<Version> {
     Version::parse(t).ok()
 }
 
-fn beta_number(v: &Version) -> Option<u64> {
-    let p = v.pre.as_str();
-    let rest = p.strip_prefix("beta")?;
-    let rest = rest.trim_start_matches(['.', '-']);
-    if rest.is_empty() {
-        Some(0)
-    } else {
-        rest.parse().ok()
+/// A version read from any tag, whatever comes before its first digit
+/// ("v1.2.0", "app-v1.2.0"), for putting tags in order.
+fn loose(tag: &str) -> Option<Version> {
+    let t = tag.trim();
+    Version::parse(&t[t.find(|c: char| c.is_ascii_digit())?..]).ok()
+}
+
+/// Newest version first; tags that aren't versions last, as they came.
+/// (git's own version sort puts v0.2.0-beta.3 above the finished v0.2.0.)
+pub fn newest_first(mut tags: Vec<String>) -> Vec<String> {
+    tags.sort_by_cached_key(|t| std::cmp::Reverse(loose(t)));
+    tags
+}
+
+/// What a tag's label makes it: "Release candidate", "Alpha", "Beta" for
+/// any other label, or None for a finished version.
+pub fn pre_name(tag: &str) -> Option<&'static str> {
+    let v = loose(tag)?;
+    let word: String = v
+        .pre
+        .as_str()
+        .chars()
+        .take_while(|c| c.is_ascii_alphabetic())
+        .collect();
+    match word.to_ascii_lowercase().as_str() {
+        _ if v.pre.is_empty() => None,
+        "rc" => Some("Release candidate"),
+        "alpha" => Some("Alpha"),
+        _ => Some("Beta"),
     }
+}
+
+/// The short badge for a version: RC, ALPHA, BETA or STABLE.
+pub fn badge(tag: &str, channel: Channel) -> &'static str {
+    match (pre_name(tag), channel) {
+        (Some("Release candidate"), _) => "RC",
+        (Some("Alpha"), _) => "ALPHA",
+        (Some(_), _) => Channel::Beta.label(),
+        (None, c) => c.label(),
+    }
+}
+
+fn with_label(v: &Version, label: &str) -> Version {
+    let mut v = Version::new(v.major, v.minor, v.patch);
+    v.pre = Prerelease::new(label).unwrap_or(Prerelease::EMPTY);
+    v
+}
+
+/// The pre-release after this one, keeping its label: beta.3 → beta.4,
+/// rc.1 → rc.2, rc1 → rc2, and a label with no number starts one.
+fn next_pre(v: &Version) -> Version {
+    let p = v.pre.as_str();
+    let digits = p.len() - p.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    let (label, n) = p.split_at(p.len() - digits);
+    let next = match n.parse::<u64>() {
+        Ok(n) => format!("{label}{}", n + 1),
+        Err(_) => format!("{p}.1"),
+    };
+    with_label(v, &next)
+}
+
+/// The newest finished version, and the newest pre-release if it's newer
+/// than that (the version being worked on).
+fn newest(tags: &[String], prefix: &str) -> (Option<Version>, Option<Version>) {
+    let all = || tags.iter().filter_map(|t| parse_tag(t, prefix));
+    let stable = all().filter(|v| v.pre.is_empty()).max();
+    let open = all()
+        .filter(|v| !v.pre.is_empty())
+        .max()
+        .filter(|v| stable.as_ref().is_none_or(|s| v > s));
+    (stable, open)
 }
 
 /// Suggest the next tag from existing tags.
 pub fn suggest(tags: &[String], channel: Channel, prefix: &str) -> String {
-    let versions: Vec<Version> = tags.iter().filter_map(|t| parse_tag(t, prefix)).collect();
-    let latest_stable = versions.iter().filter(|v| v.pre.is_empty()).max().cloned();
-    let latest_any = versions.iter().max().cloned();
-    let next_minor = |s: &Option<Version>| match s {
-        Some(v) => Version::new(v.major, v.minor + 1, 0),
-        None => Version::new(0, 1, 0),
-    };
-    // A beta newer than the last stable release, if any.
-    let open_beta = latest_any
-        .filter(|v| !v.pre.is_empty() && latest_stable.as_ref().map(|s| v > s).unwrap_or(true));
-    let v = match channel {
-        Channel::Stable => match &open_beta {
-            Some(b) => Version::new(b.major, b.minor, b.patch),
-            None => next_minor(&latest_stable),
-        },
-        Channel::Beta => match &open_beta {
-            Some(b) if beta_number(b).is_some() => {
-                let mut nv = Version::new(b.major, b.minor, b.patch);
-                nv.pre = Prerelease::new(&format!("beta.{}", beta_number(b).unwrap() + 1)).unwrap();
-                nv
+    let (stable, open) = newest(tags, prefix);
+    let v = match (channel, &open) {
+        (Channel::Stable, Some(o)) => Version::new(o.major, o.minor, o.patch),
+        (Channel::Beta, Some(o)) => next_pre(o),
+        (_, None) => {
+            let next = match &stable {
+                Some(v) => Version::new(v.major, v.minor + 1, 0),
+                None => Version::new(0, 1, 0),
+            };
+            if channel == Channel::Beta {
+                with_label(&next, "beta.1")
+            } else {
+                next
             }
-            Some(b) => {
-                let mut nv = Version::new(b.major, b.minor, b.patch);
-                nv.pre = Prerelease::new("beta.1").unwrap();
-                nv
-            }
-            None => {
-                let mut nv = next_minor(&latest_stable);
-                nv.pre = Prerelease::new("beta.1").unwrap();
-                nv
-            }
-        },
+        }
     };
     format!("{prefix}{v}")
 }
@@ -104,12 +149,13 @@ pub fn validate(
     match channel {
         Channel::Beta if v.pre.is_empty() => {
             return Err(format!(
-                "A beta tag needs a beta label, e.g. {prefix}{v}-beta.1."
+                "A pre-release tag needs a label, e.g. {prefix}{v}-beta.1 or {prefix}{v}-rc.1."
             ))
         }
         Channel::Stable if !v.pre.is_empty() => {
             return Err(
-                "Stable tags can't have a label like -beta. Switch to Beta or remove it.".into(),
+                "Stable tags can't have a label like -beta or -rc. Switch to Beta or remove it."
+                    .into(),
             )
         }
         _ => {}
@@ -158,47 +204,47 @@ pub fn latest(existing: &[String], prefix: &str) -> (Option<String>, Option<Stri
     (stable.map(|x| x.1), beta.map(|x| x.1))
 }
 
-/// The next "fix" and "feature" versions after the newest release, on the
-/// given channel: after v0.1.1, a beta is v0.1.2-beta.1 / v0.2.0-beta.1 and a
-/// stable is v0.1.2 / v0.2.0. A beta of an unreleased version continues its
-/// numbering instead (…-beta.2), and a stable finishes it.
-pub fn next_choices(existing: &[String], channel: Channel, prefix: &str) -> (String, String) {
-    let versions: Vec<Version> = existing
-        .iter()
-        .filter_map(|t| parse_tag(t, prefix))
-        .collect();
-    let base = versions
-        .iter()
-        .filter(|v| v.pre.is_empty())
-        .max()
-        .cloned()
-        .unwrap_or_else(|| Version::new(0, 0, 0));
-    let fix = Version::new(base.major, base.minor, base.patch + 1);
-    let feature = if base.major == 0 && base.minor == 0 && base.patch == 0 {
-        Version::new(0, 1, 0)
-    } else {
-        Version::new(base.major, base.minor + 1, 0)
+/// The versions worth offering next, as (what it is, tag). Each one counts as
+/// newer than everything released, so none leads to "counts as older".
+/// After v0.1.1: a fix (v0.1.2) or a feature (v0.2.0). While a pre-release is
+/// open: the next one, a release candidate, or the finished version. A
+/// project still on 0.x is offered 1.0.0 as well.
+pub fn next_choices(
+    existing: &[String],
+    channel: Channel,
+    prefix: &str,
+) -> Vec<(&'static str, String)> {
+    let (stable, open) = newest(existing, prefix);
+    let Some(top) = open.as_ref().or(stable.as_ref()) else {
+        return Vec::new(); // nothing to count on from
     };
-    let fmt = |mut v: Version| -> String {
-        if channel == Channel::Beta {
-            // Continue an open beta of the same version.
-            let n = versions
-                .iter()
-                .filter(|o| {
-                    !o.pre.is_empty()
-                        && o.major == v.major
-                        && o.minor == v.minor
-                        && o.patch == v.patch
-                })
-                .filter_map(beta_number)
-                .max()
-                .map(|n| n + 1)
-                .unwrap_or(1);
-            v.pre = Prerelease::new(&format!("beta.{n}")).unwrap();
+    let beta = channel == Channel::Beta;
+    let first = |v: Version| if beta { with_label(&v, "beta.1") } else { v };
+    let mut out: Vec<(&'static str, Version)> = Vec::new();
+    match &open {
+        Some(o) if beta => {
+            out.push(("Next", next_pre(o)));
+            out.push(("Release candidate", with_label(o, "rc.1")));
         }
-        format!("{prefix}{v}")
-    };
-    (fmt(fix), fmt(feature))
+        Some(o) => out.push(("Finished", Version::new(o.major, o.minor, o.patch))),
+        None => {
+            let (a, b, c) = (top.major, top.minor, top.patch);
+            out.push(("Next fix", first(Version::new(a, b, c + 1))));
+            out.push(("Next feature", first(Version::new(a, b + 1, 0))));
+        }
+    }
+    if top.major == 0 {
+        let one = Version::new(1, 0, 0);
+        out.push((
+            "First full release",
+            if beta { with_label(&one, "rc.1") } else { one },
+        ));
+    }
+    // An rc.1 offered while rc.1 is already out would go backwards.
+    out.retain(|(_, v)| v > top);
+    out.into_iter()
+        .map(|(what, v)| (what, format!("{prefix}{v}")))
+        .collect()
 }
 
 pub fn default_commit_message(is_new: bool, tag: &str) -> String {
@@ -334,26 +380,106 @@ mod next_tests {
         assert_eq!(newer_existing("v0.2.0", "v", &t), None);
     }
 
+    fn offered(t: &[&str], c: Channel) -> Vec<String> {
+        next_choices(&tags(t), c, "v")
+            .into_iter()
+            .map(|(what, tag)| format!("{what}: {tag}"))
+            .collect()
+    }
+
     #[test]
-    fn next_fix_and_feature() {
-        let t = tags(&["v0.1.0", "v0.1.1"]);
+    fn next_versions_after_a_release() {
+        let t = ["v1.1.0", "v1.1.1"];
         assert_eq!(
-            next_choices(&t, Channel::Beta, "v"),
-            ("v0.1.2-beta.1".into(), "v0.2.0-beta.1".into())
+            offered(&t, Channel::Beta),
+            ["Next fix: v1.1.2-beta.1", "Next feature: v1.2.0-beta.1"]
         );
         assert_eq!(
-            next_choices(&t, Channel::Stable, "v"),
-            ("v0.1.2".into(), "v0.2.0".into())
+            offered(&t, Channel::Stable),
+            ["Next fix: v1.1.2", "Next feature: v1.2.0"]
         );
-        let open = tags(&["v0.1.1", "v0.2.0-beta.1", "v0.2.0-beta.2"]);
+        assert!(offered(&[], Channel::Beta).is_empty());
         assert_eq!(
-            next_choices(&open, Channel::Beta, "v").1,
-            "v0.2.0-beta.3",
-            "continues the open beta"
+            offered(&["v0.4.0"], Channel::Stable).last().unwrap(),
+            "First full release: v1.0.0"
+        );
+    }
+
+    /// Only betas so far (StowLock itself): counts on from them. It used to
+    /// offer v0.0.1-beta.1 and v0.1.0-beta.1.
+    #[test]
+    fn next_versions_with_only_betas() {
+        let t = ["v0.6.0-beta.9", "v0.6.0-beta.15", "v0.5.0-beta.2"];
+        assert_eq!(
+            offered(&t, Channel::Beta),
+            [
+                "Next: v0.6.0-beta.16",
+                "Release candidate: v0.6.0-rc.1",
+                "First full release: v1.0.0-rc.1"
+            ]
         );
         assert_eq!(
-            next_choices(&[], Channel::Beta, "v"),
-            ("v0.0.1-beta.1".into(), "v0.1.0-beta.1".into())
+            offered(&t, Channel::Stable),
+            ["Finished: v0.6.0", "First full release: v1.0.0"]
+        );
+    }
+
+    #[test]
+    fn release_candidates_count_on() {
+        let t = ["v0.9.0", "v1.0.0-beta.9", "v1.0.0-rc.1"];
+        assert_eq!(offered(&t, Channel::Beta), ["Next: v1.0.0-rc.2"]);
+        assert_eq!(offered(&t, Channel::Stable), ["Finished: v1.0.0"]);
+        assert_eq!(suggest(&tags(&t), Channel::Beta, "v"), "v1.0.0-rc.2");
+        assert_eq!(suggest(&tags(&t), Channel::Stable, "v"), "v1.0.0");
+        let odd = |v: &str| next_pre(&Version::parse(v).unwrap()).to_string();
+        assert_eq!(odd("1.0.0-rc1"), "1.0.0-rc2");
+        assert_eq!(odd("1.0.0-alpha.9"), "1.0.0-alpha.10");
+        assert_eq!(odd("1.0.0-nightly"), "1.0.0-nightly.1");
+        assert!(validate("v1.0.0-rc.1", Channel::Beta, "v", &[]).is_ok());
+        assert!(validate("v1.0.0-rc.1", Channel::Stable, "v", &[]).is_err());
+    }
+
+    /// Whatever is out, nothing offered counts as older than it.
+    #[test]
+    fn nothing_offered_is_older() {
+        for t in [
+            &["v0.15.3", "v0.16.0-beta.10"][..],
+            &["v0.2.0", "v0.2.0-beta.3"],
+            &["v1.0.0-rc.2", "v0.9.9"],
+            &["v2.0.0-alpha.1", "v1.4.2"],
+        ] {
+            for c in [Channel::Stable, Channel::Beta] {
+                for (_, tag) in next_choices(&tags(t), c, "v") {
+                    assert_eq!(newer_existing(&tag, "v", &tags(t)), None, "{tag} {t:?}");
+                    assert!(validate(&tag, c, "v", &tags(t)).is_ok(), "{tag} {t:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn labels_and_order() {
+        assert_eq!(pre_name("v1.0.0-rc.1"), Some("Release candidate"));
+        assert_eq!(pre_name("app-v1.0.0-RC2"), Some("Release candidate"));
+        assert_eq!(pre_name("v1.0.0-beta.1"), Some("Beta"));
+        assert_eq!(pre_name("v1.0.0"), None);
+        assert_eq!(badge("v1.0.0-rc.1", Channel::Beta), "RC");
+        assert_eq!(badge("v1.0.0", Channel::Stable), "STABLE");
+        assert_eq!(
+            newest_first(tags(&[
+                "old",
+                "v0.2.0-beta.3",
+                "v0.10.0-rc.1",
+                "v0.2.0",
+                "v0.10.0-beta.2"
+            ])),
+            [
+                "v0.10.0-rc.1",
+                "v0.10.0-beta.2",
+                "v0.2.0",
+                "v0.2.0-beta.3",
+                "old"
+            ]
         );
     }
 

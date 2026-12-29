@@ -4,6 +4,90 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.6.0-beta.22] - 2026-12-29
+
+### Fixed
+- **A possible secret was a dead end.** With passing tests, Stage said only "Can't push yet: 1 possible secret found"; the file, and the Not a secret button, were in a folded row that said "1 passed". Now a red card at the top names the file and line, with Not a secret, Load a fixed zip, Open folder and Re-check. The list says "Possible secret found" (it said "Checks failed"), and the Check step is marked failed (it had a tick).
+- **A failed GitHub build looked like a success.** The green "Pushed" card came first and Add another zip was the glowing button. Now the failure comes first, "Pushed" isn't green, the bar at the bottom says the build failed, and the last step stays red after Keep it. The same goes for a release that isn't finished.
+- **No notification when checks failed.** Only a pass sent one, so you could wait in another window for nothing. A failed check, a possible secret, or anything else in the way of the push now sends one too.
+- A stray character (a "6", or another, depending on the fonts) after "Everything going on", in the bug report's hidden words, and on the review page.
+
+### Changed
+- **Green means ready.** Running is blue, done is a tick, and a selected project's state keeps its own colour ("Checks failed" was green there).
+- GitHub's jobs say Passed, Running, Waiting, Failed, Skipped or Cancelled, not only by the colour of a light. So do the checks here, and screen readers.
+- When a build failed because of GitHub itself (a download or network error), Re-run on GitHub is the main button.
+
+## [0.6.0-beta.21] - 2026-12-28
+
+### Fixed
+- **Self-test:**
+  - One that ran over midnight failed at History ("3 pushes today").
+  - Its folder stayed in the cache for good if StowLock was closed while it ran. One like that is now removed by the next self-test, once it's a day old.
+  - It put a made-up token in StowLock's own environment for a moment, which isn't safe while the app is doing other work. It now only looks at what a project's code would be given.
+  - The fix prompt for a failed Tests check named a file that no longer exists. A test now makes sure every file named there does.
+
+### Added
+- The self-test checks what's suggested after a release candidate.
+
+### Under the hood
+- The self-test was one function of about 910 lines. It's now a table of its 23 checks and a function for each (`src/selftest/checks.rs`). Before the fixes above, the old and new versions gave the same results.
+- That was the last of the five long functions: the roadmap is empty.
+
+## [0.6.0-beta.20] - 2026-12-28
+
+### Fixed
+- **A release that GitHub didn't create was called "Done".** The tag was there but the release wasn't, and once GitHub's build ended the project left the list a minute later, along with its Finish the release button. It now says "Release not finished" and stays until you finish it or remove the tag.
+- **Deleting an old release from History changed the project on Stage.** Its version was forgotten, and so was a release of its own that still had to be finished. Now only the release you deleted changes.
+- After you delete a release whose build failed, its card no longer offers to delete it again.
+- GitHub's build card: a job with one step says "1 step" (it said "1 steps"), a new build "Started just now" (it said "0 min ago"), and a build with no release has Close this, not Keep it.
+
+### Under the hood
+- The cards after a push were one function of about 330 lines. Each now has its own (building, passed, failed, cancelled, no longer followed, release not finished). Before the fixes above, the old and new versions drew the same 19 cards and did the same for 63 button presses.
+- The screenshot test draws these cards too.
+
+## [0.6.0-beta.19] - 2026-12-28
+
+### Fixed
+- **The built-in checks left out some of a project's own code.** They run in a copy of the project, and that copy never had its top `bin`, `build`, `deps` or `vendor` folder, whatever the language. So a Dart app's code in `bin/` wasn't checked, a shell project with its scripts in `bin/` was skipped, a C project that builds with its `vendor/` folder could fail, and a website's links into `build/` were called broken. Now only the folders that language's own tools make are left out. This is for projects without a GitHub workflow StowLock can run, in languages other than Rust, Node, Python and Go.
+
+### Under the hood
+- The code that decides each language's checks was one function of about 440 lines. It's now `src/langs/plan.rs`, with a function for each language and build tool. It picks the same checks as before (1,620 old and new plans compared).
+
+## [0.6.0-beta.18] - 2026-12-28
+
+### Fixed
+- **A push with nothing new in it** sent the notification "Pushed to GitHub: StowLock is watching GitHub's build". It now says "Nothing to push": GitHub already has those files, and there's no build to watch.
+- A step that needs two missing tools reads "which aren't installed here" (it said "isn't").
+
+### Under the hood
+- The code that deals with finished background work was one 556-line function (`src/app/handle.rs`). Each kind of result now has a function of its own, grouped by setup, projects, GitHub, and updates. The code was moved, not rewritten.
+
+## [0.6.0-beta.17] - 2026-12-28
+
+### Changed
+- **A new repo's description starts empty.** StowLock filled in "…, a vibe-coded project", which showed on the repo's GitHub page and in the starter README. Now it's yours to write, or leave out. Repos already on GitHub keep what they have.
+
+### Under the hood
+- The code that runs a project's GitHub steps was one 517-line function. It's now `src/preflight/plan.rs`, with a function for each part: starting a job, preparing a step, a step that can't run here, a step that failed, and the summary. Nothing it does or says has changed (the old and new versions gave the same results on 80 test runs).
+
+## [0.6.0-beta.16] - 2026-12-28
+
+### Added
+- **Release candidates.** After `v1.0.0-rc.1` StowLock suggests `v1.0.0-rc.2` (it suggested `v1.0.0-beta.1`, a step back), then `v1.0.0`. With a beta open it offers a Release candidate, and a project still on 0.x is offered its First full release. They're marked RC, not BETA, on Stage, Projects, the review and bug reports. They're pushed as pre-releases, as before.
+
+### Fixed
+- **Next version numbers.** A project with only betas was offered `v0.0.1-beta.1` and `v0.1.0-beta.1`, and "Next fix" could be older than the open beta. Every version offered now counts as newer than everything released.
+- **The latest tag** could be `v0.2.0-beta.3` after `v0.2.0` was out (git's sorting). Tags are now put in version order.
+- The review page said a new project's first release goes to "Everyone using an older version", and that its notes list commits "since the last release".
+- After Replace (a newer zip of a project in the list), the log goes on with a new run straight away, and says which zip was loaded.
+- Counts: "1 files" can't happen any more, and thousands are marked. Dates in other years have their comma, and 9.96 s reads "10 s", not "10.0 s".
+
+### Changed
+- Fields on Stage and in Settings start at the same place on every line, icon-only buttons have their icon in the middle, and words beside a card's heading sit at its right edge.
+- Said once: the ready screen no longer repeats the version, the secret scan and "Ready to push" in three places; the Next card (the bottom bar said the same) is gone; Projects names its folder once; changes read "1 added, 2 changed" instead of "+1 ~2 −0"; and the review gives the number of tests instead of the commands.
+- Bug report: Copy report is the one main button. "Keep a copy" is gone (Save to file does it).
+- The main button's glow is still. Moving, it redrew the window for as long as it was on screen.
+
 ## [0.6.0-beta.15] - 2026-12-24
 
 ### Fixed

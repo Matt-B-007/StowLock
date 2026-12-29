@@ -3,7 +3,7 @@
 //! `.gitignore` rules (never deleting `.env`), and file size limits.
 
 use crate::detect::{self, Stack};
-use crate::util::{Ctx, Res};
+use crate::util::{count, Ctx, Res};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -31,11 +31,7 @@ impl CleanupReport {
     pub fn lines(&self) -> Vec<String> {
         let mut v = Vec::new();
         if self.junk_files > 0 {
-            v.push(format!(
-                "Removed {} junk file{}",
-                self.junk_files,
-                if self.junk_files == 1 { "" } else { "s" }
-            ));
+            v.push(format!("Removed {}", count(self.junk_files, "junk file")));
         }
         if !self.removed_dirs.is_empty() {
             let mut names: Vec<&str> = self
@@ -46,21 +42,15 @@ impl CleanupReport {
             names.sort();
             names.dedup();
             v.push(format!(
-                "Removed {} ({} folder{})",
+                "Removed {} ({})",
                 names.join(", "),
-                self.removed_dirs.len(),
-                if self.removed_dirs.len() == 1 {
-                    ""
-                } else {
-                    "s"
-                }
+                count(self.removed_dirs.len(), "folder")
             ));
         }
         if self.nested_git > 0 {
             v.push(format!(
-                "Removed {} nested .git folder{}",
-                self.nested_git,
-                if self.nested_git == 1 { "" } else { "s" }
+                "Removed {}",
+                count(self.nested_git, "nested .git folder")
             ));
         }
         if let Some(g) = &self.gitignore {

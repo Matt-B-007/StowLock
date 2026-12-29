@@ -58,22 +58,22 @@ impl Changes {
     pub fn total(&self) -> usize {
         self.added.len() + self.changed.len() + self.removed.len()
     }
+    /// "3 added, 12 changed, 1 removed", without the zeros.
     pub fn summary(&self) -> String {
-        format!(
-            "+{} added, ~{} changed, −{} removed",
-            self.added.len(),
-            self.changed.len(),
-            self.removed.len()
-        )
-    }
-    #[allow(dead_code)]
-    pub fn short(&self) -> String {
-        format!(
-            "+{} ~{} −{}",
-            self.added.len(),
-            self.changed.len(),
-            self.removed.len()
-        )
+        let parts: Vec<String> = [
+            (self.added.len(), "added"),
+            (self.changed.len(), "changed"),
+            (self.removed.len(), "removed"),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| format!("{} {what}", crate::util::grouped(n)))
+        .collect();
+        if parts.is_empty() {
+            "none".into()
+        } else {
+            parts.join(", ")
+        }
     }
 }
 
@@ -240,12 +240,14 @@ pub fn has_commits(dir: &Path) -> bool {
 
 /// Tags, newest version first.
 pub fn tags(dir: &Path) -> Vec<String> {
-    let o = git(dir, &["tag", "--sort=-v:refname"]);
-    o.stdout
-        .lines()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect()
+    let o = git(dir, &["tag"]);
+    crate::version::newest_first(
+        o.stdout
+            .lines()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+    )
 }
 
 pub fn latest_tag(dir: &Path) -> Option<String> {
@@ -448,7 +450,8 @@ mod tests {
         assert_eq!(c.added, vec!["new.txt", "staged.rs"]);
         assert_eq!(c.removed, vec!["old.txt"]);
         assert_eq!(c.changed, vec!["src/a.rs", "b"]);
-        assert_eq!(c.short(), "+2 ~2 −1");
+        assert_eq!(c.summary(), "2 added, 2 changed, 1 removed");
+        assert_eq!(Changes::default().summary(), "none");
     }
 
     #[test]

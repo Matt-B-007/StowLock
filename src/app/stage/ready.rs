@@ -15,21 +15,39 @@ impl App {
         }
     }
 
+    /// Does something secret-looking stop the push?
+    pub(in crate::app) fn secret_stops_push(&self) -> bool {
+        self.push_blockers_now()
+            .iter()
+            .any(|b| pipeline::is_secret_blocker(b))
+    }
+
     /// At the top of Stage once the checks pass: ready, and the push button
     /// right there (or what's in the way).
     pub(in crate::app) fn ready_card(&mut self, d: &mut Doc) {
         let Some(c) = self.session.checks.clone() else {
             return;
         };
+        // Something secret-looking: which file, and what to do about it.
+        if !c.secrets.is_empty() {
+            self.secrets_block(d, &c);
+            d.space(8.0);
+        }
         let blockers = self.push_blockers_now();
         if !blockers.is_empty() {
-            d.banner(doc::ERROR, |d| {
-                d.text(t("Can't push yet").heading().tone(doc::ERROR));
-                for b in &blockers {
-                    d.text(b.as_str());
-                }
-            });
-            d.space(8.0);
+            let others: Vec<&String> = blockers
+                .iter()
+                .filter(|b| !pipeline::is_secret_blocker(b))
+                .collect();
+            if !others.is_empty() {
+                d.banner(doc::ERROR, |d| {
+                    d.text(t("Can't push yet").heading().tone(doc::ERROR));
+                    for b in others {
+                        d.text(b.as_str());
+                    }
+                });
+                d.space(8.0);
+            }
             return;
         }
         let tag = self.session.tag.trim().to_string();
@@ -116,35 +134,26 @@ impl App {
                     .and_then(|p| p.last_tag.clone()),
             )
             .find(|t| t.trim() != s.tag.trim());
-        d.card(|d| {
-            d.heading("This release");
-            let tag = s.tag.trim();
-            let fact = |d: &mut Doc, k: &str, v: Txt| {
-                d.row(|r| {
-                    r.text(muted(k).width(96));
-                    r.text(v.elide());
-                });
-            };
-            fact(
-                d,
-                "Version",
-                t(if tag.is_empty() { "no release" } else { tag })
-                    .mono()
-                    .small(),
-            );
-            if let Some(p) = &prev {
-                fact(d, "After", t(p).mono().small());
-            }
-            if let Some(ch) = s.stage.as_ref().and_then(|st| st.changes.as_ref()) {
-                fact(d, "Changes", t(ch.short()).tip(ch.summary()));
-            }
-            let scan = match &s.checks {
-                Some(c) if c.secrets.is_empty() => t("None found").tone(doc::SUCCESS),
-                Some(c) => t(format!("{} to look at", c.secrets.len())).tone(doc::ERROR),
-                None => muted("After the checks"),
-            };
-            fact(d, "Secret scan", scan);
-        });
+        // Only what the page doesn't already say (the version is at the top,
+        // the secret scan in the checks).
+        let changes = s.stage.as_ref().and_then(|st| st.changes.as_ref());
+        if prev.is_some() || changes.is_some() {
+            d.card(|d| {
+                d.heading("Since the last version");
+                let fact = |d: &mut Doc, k: &str, v: Txt| {
+                    d.row(|r| {
+                        r.text(muted(k).width(96));
+                        r.text(v.elide());
+                    });
+                };
+                if let Some(p) = &prev {
+                    fact(d, "Last version", t(p).mono().small());
+                }
+                if let Some(ch) = changes {
+                    fact(d, "Changes", t(ch.summary()));
+                }
+            });
+        }
         let pushes: Vec<PushRecord> = self
             .history
             .pushes

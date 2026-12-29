@@ -195,7 +195,7 @@ impl App {
             d.heading("Details");
             if mode == Mode::New {
                 d.setting("Description", "", |r| {
-                    r.input("Description", &mut sess.description, "");
+                    r.input("Description", &mut sess.description, "optional: what it does, in a line");
                 });
                 d.setting("Topics", "", |r| {
                     r.input("Topics", &mut sess.topics, "rust, cli, linux");
@@ -217,6 +217,11 @@ impl App {
             }
             let mut new_tag: Option<String> = None;
             let mut chan = usize::from(sess.channel == Channel::Beta);
+            let pre = match version::badge(&sess.tag, Channel::Beta) {
+                "RC" => "RC",
+                "ALPHA" => "Alpha",
+                _ => "Beta",
+            };
             let from = sess
                 .found_version
                 .as_ref()
@@ -224,7 +229,7 @@ impl App {
                 .map(|fv| format!("From {} in the zip", fv.source))
                 .unwrap_or_default();
             d.setting("Version", &from, |r| {
-                if r.segmented("Release channel", &["Stable", "Beta"], &mut chan) {
+                if r.segmented("Release channel", &["Stable", pre], &mut chan) {
                     sess.channel = if chan == 1 { Channel::Beta } else { Channel::Stable };
                 }
                 r.input_width("Version", &mut sess.tag, "optional, e.g. v0.1.0", 170);
@@ -233,25 +238,25 @@ impl App {
             let latest = match (&ls, &lb) {
                 (None, None) => "No releases on GitHub yet".to_string(),
                 (Some(s), None) => format!("Latest on GitHub: {s}"),
-                (None, Some(b)) => format!("Latest on GitHub: {b} (beta)"),
-                (Some(s), Some(b)) => format!("Latest on GitHub: {s} · {b} (beta)"),
+                (None, Some(b)) => format!("Latest on GitHub: {b}"),
+                (Some(s), Some(b)) => format!("Latest on GitHub: {s} · {b}"),
             };
-            let (fix, feature) = version::next_choices(&tags, sess.channel, &prefix);
             // With no release yet there's nothing to count on from: the zip's
             // own version (or what you type) stands.
-            let any = ls.is_some() || lb.is_some();
-            d.row(|r| {
-                r.text(muted(latest).small());
-                r.fill();
-                if any {
-                    if sess.tag.trim() != fix && r.small(&format!("Next fix: {fix}")) {
-                        new_tag = Some(fix.clone());
+            let choices: Vec<_> = version::next_choices(&tags, sess.channel, &prefix)
+                .into_iter()
+                .filter(|(_, tag)| sess.tag.trim() != tag)
+                .collect();
+            d.text(muted(latest).small());
+            if !choices.is_empty() {
+                d.row_wrap(|r| {
+                    for (what, tag) in &choices {
+                        if r.small(&format!("{what}: {tag}")) {
+                            new_tag = Some(tag.clone());
+                        }
                     }
-                    if sess.tag.trim() != feature && r.small(&format!("Next feature: {feature}")) {
-                        new_tag = Some(feature.clone());
-                    }
-                }
-            });
+                });
+            }
             if sess.outcome.is_none() {
                 if let Some(newer) = version::newer_existing(&sess.tag, &prefix, &tags) {
                     let now = sess.tag.trim().to_string();
@@ -260,11 +265,10 @@ impl App {
                             "{now} counts as older than {newer}, so people on {newer} won't be offered it."
                         ));
                         d.row(|r| {
-                            if r.button(&format!("Use {fix}")) {
-                                new_tag = Some(fix.clone());
-                            }
-                            if r.button(&format!("Use {feature}")) {
-                                new_tag = Some(feature.clone());
+                            for (_, tag) in choices.iter().take(2) {
+                                if r.button(&format!("Use {tag}")) {
+                                    new_tag = Some(tag.clone());
+                                }
                             }
                         });
                     });

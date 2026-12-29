@@ -216,7 +216,6 @@ impl App {
                 s.slug = m;
             }
         }
-        s.description = format!("{}, a vibe-coded project", detect::title_from_slug(&s.slug));
         s.zip = Some(zip.clone());
         s.zip_info = crate::zipinfo::read(&zip);
         s.same_zip = s
@@ -239,22 +238,31 @@ impl App {
         if self.config.auto_check {
             s.auto_stage = Some(Instant::now());
         }
-        let label = format!("Stage {}", s.slug);
         self.place_session(s);
         if self.replace_ask.is_some() {
             // The "already in the list" question decides where it goes.
             return;
         }
+        self.zip_placed();
+    }
+
+    /// The new zip has its place in the list (at once, or after the "already
+    /// in the list" question): a run of its own in the log, on Stage.
+    pub(super) fn zip_placed(&mut self) {
         self.error = None;
-        self.log.for_project(&self.session.slug).begin_run(&label);
-        let about = self
-            .session
-            .zip_info
-            .as_ref()
-            .map(|i| format!(" ({})", i.describe()))
-            .unwrap_or_default();
         self.log
-            .info("intake", &format!("Loaded {}{about}", util::tilde(&zip)));
+            .for_project(&self.session.slug)
+            .begin_run(&format!("Stage {}", self.session.slug));
+        if let Some(zip) = &self.session.zip {
+            let about = self
+                .session
+                .zip_info
+                .as_ref()
+                .map(|i| format!(" ({})", i.describe()))
+                .unwrap_or_default();
+            self.log
+                .info("intake", &format!("Loaded {}{about}", util::tilde(zip)));
+        }
         if self.session.same_zip {
             self.toast("This is the same zip as last time.");
         }
@@ -272,7 +280,6 @@ impl App {
             .or(ProjectsState::load(&self.paths).get(&p.slug).owner)
             .or(self.env.login.clone())
             .unwrap_or_default();
-        s.description = format!("{}, a vibe-coded project", detect::title_from_slug(&s.slug));
         s.archive_after = false;
         let st = StageResult {
             dir: p.dir.clone(),
@@ -1035,13 +1042,18 @@ impl App {
     ) {
         let ctx = self.pctx();
         self.spawn_for(move || {
-            Msg::ReleaseFixed(if finish {
+            let r = if finish {
                 pipeline::finish_release(&ctx, &owner, &slug, &tag, beta)
-                    .map(|_| format!("Finished the release {tag}"))
             } else {
                 pipeline::remove_release(&ctx, &owner, &slug, &tag)
-                    .map(|_| format!("Removed the release and tag {tag}. You can use {tag} again."))
-            })
+            };
+            let fixed = FixedRelease {
+                owner,
+                slug,
+                tag,
+                finished: finish,
+            };
+            Msg::ReleaseFixed(fixed, r.map(|_| ()))
         });
     }
 }

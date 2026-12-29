@@ -19,7 +19,7 @@ pub(super) fn run_lang(dir: &Path, stack: Stack, env: &TestEnv) -> TestResult {
     let (work, build, pkg) = (base.join("work"), base.join("build"), base.join("pkg"));
     let made = std::fs::create_dir_all(&build)
         .and_then(|_| std::fs::create_dir_all(&pkg))
-        .and_then(|_| crate::langs::copy_for_checks(dir, &work));
+        .and_then(|_| crate::langs::copy_for_checks(dir, &work, stack));
     if let Err(e) = made {
         return TestResult::skipped(
             &format!("Skipped: couldn't copy the project for the checks ({e})"),

@@ -879,7 +879,7 @@ impl App {
                                 t("Some projects have work that isn't on GitHub.")
                                     .tone(doc::WARNING),
                             );
-                            open_ws = r.button("Open Folder");
+                            open_ws = r.button("Open folder");
                         });
                     }
                     d.setting("Type DELETE to confirm", "", |r| {

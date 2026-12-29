@@ -283,7 +283,7 @@ impl App {
             d.setting_switch(
                 &mut self.config.desktop_notifications,
                 "Desktop notifications",
-                "When a push or GitHub's build finishes while StowLock isn't in front.",
+                "When checks, a push or GitHub's build finish while StowLock isn't in front.",
             );
             d.space(4.0);
             if self.folded(d, "updates-advanced", "Advanced", "Update source") {

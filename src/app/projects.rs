@@ -5,18 +5,14 @@ use super::*;
 impl App {
     pub(super) fn projects_tab(&mut self, d: &mut Doc) {
         let (mut refresh, mut archive) = (false, false);
-        let line = format!(
-            "{} project{} in {}",
-            self.projects.len(),
-            if self.projects.len() == 1 { "" } else { "s" },
-            util::tilde(&self.config.workspace())
-        );
+        let line = util::count(self.projects.len(), "project");
         d.row(|r| {
             r.muted(line);
             r.fill();
             archive = r.button("Open archive");
             refresh = r.button_icon(ui::icon::REFRESH, "Refresh");
         });
+        d.space(4.0);
         if refresh {
             self.refresh_projects();
             self.refresh_project_owners(true);
@@ -93,20 +89,13 @@ impl App {
                 .find(|v| v.slug.eq_ignore_ascii_case(&p.slug))
                 .cloned();
             d.card(|d| {
-                if let Some(v) = &here {
-                    d.row(|r| {
-                        r.orb(v.state.light());
-                        r.text(t(format!("Active: {}", v.state.words())).tone(v.state.tone()));
-                        if r.add(B::small("Open on Stage").name(format!("Open {} on Stage", p.slug))) {
-                            show = Some(v.id);
-                        }
-                        r.fill();
-                    });
-                }
                 d.row(|r| {
                     r.text(t(&p.slug).mono().heading().elide().tip(&p.slug));
                     r.badge(p.stack.name(), doc::ACCENT);
-                    let tone = if p.badge.starts_with("Beta") {
+                    let tone = if ["Beta ", "Alpha ", "Release candidate "]
+                        .iter()
+                        .any(|w| p.badge.starts_with(w))
+                    {
                         doc::WARNING
                     } else if p.badge.starts_with("Pushed") || p.badge == "On GitHub" {
                         doc::SUCCESS
@@ -122,6 +111,16 @@ impl App {
                     }
                     r.fill();
                 });
+                if let Some(v) = &here {
+                    d.row(|r| {
+                        r.orb(v.state.light());
+                        r.text(t(format!("Active: {}", v.state.words())).tone(v.state.tone()));
+                        if r.add(B::small("Open on Stage").name(format!("Open {} on Stage", p.slug))) {
+                            show = Some(v.id);
+                        }
+                        r.fill();
+                    });
+                }
                 if gone {
                     d.text(muted("Its repo was deleted on GitHub. The folder and its history are still on this computer."));
                     d.row(|r| {
@@ -160,10 +159,10 @@ impl App {
                 if let Some(lp) = &p.last_push {
                     facts.push(format!("Last push {}", crate::clock::iso(lp)));
                 }
-                facts.push(format!("{} archived zip{}", p.archives, if p.archives == 1 { "" } else { "s" }));
+                facts.push(util::count(p.archives, "archived zip"));
                 d.text(muted(facts.join(" · ")));
                 d.row(|r| {
-                    if r.add(B::button("Open Folder").name(format!("Open the folder of {}", p.slug))) {
+                    if r.add(B::button("Open folder").name(format!("Open the folder of {}", p.slug))) {
                         open_url = Some(p.dir.display().to_string());
                     }
                     if let Some(url) = &p.remote {
@@ -174,7 +173,7 @@ impl App {
                             );
                         }
                     }
-                    if p.archives > 0 && r.add(B::button("Open Archive").name(format!("Open the archive of {}", p.slug))) {
+                    if p.archives > 0 && r.add(B::button("Open archive").name(format!("Open the archive of {}", p.slug))) {
                         open_url = Some(archive_root.join(&p.slug).display().to_string());
                     }
                     if r.add(
@@ -294,7 +293,7 @@ impl App {
                 .iter()
                 .filter(|a| crate::attempts::delete(a, |p| ctx.trash(p)).is_ok())
                 .count();
-            let msg = format!("Cleared {n} saved attempt{}", if n == 1 { "" } else { "s" });
+            let msg = format!("Cleared {}", util::count(n, "saved attempt"));
             self.log.info("attempts", &msg);
             self.toast(&msg);
             self.refresh_attempts();

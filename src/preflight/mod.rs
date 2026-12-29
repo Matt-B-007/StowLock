@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 mod env;
 mod fonts;
 mod lang;
+mod plan;
 mod results;
 #[cfg(test)]
 mod tests;
@@ -23,6 +24,7 @@ mod workflow;
 use env::*;
 pub use fonts::*;
 use lang::*;
+use plan::*;
 pub use results::*;
 pub use tools::*;
 use workflow::*;

@@ -143,8 +143,8 @@ impl App {
             self.log.info(
                 "attempts",
                 &format!(
-                    "Cleared {n} saved attempt{} (pushed since, or old)",
-                    if n == 1 { "" } else { "s" }
+                    "Cleared {} (pushed since, or old)",
+                    util::count(n, "saved attempt")
                 ),
             );
         }
@@ -219,7 +219,7 @@ impl App {
                     owner: s.owner.clone(),
                     slug: s.slug.clone(),
                     mode: s.effective_mode().badge().into(),
-                    channel: s.channel.label().into(),
+                    channel: crate::version::badge(&s.tag, s.channel).into(),
                     tag: s.tag.clone(),
                     stack: s
                         .stage

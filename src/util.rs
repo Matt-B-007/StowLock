@@ -108,6 +108,25 @@ pub fn tilde(p: &Path) -> String {
     }
 }
 
+/// A number with its thousands marked: 3436 → "3,436".
+pub fn grouped(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// A count and what's counted: "1 file", "2 files", "1,213 tests",
+/// "2 .git folders". (Words that take a plain s; "0 files" too.)
+pub fn count(n: usize, what: &str) -> String {
+    format!("{} {what}{}", grouped(n), if n == 1 { "" } else { "s" })
+}
+
 pub fn human_size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut v = bytes as f64;

@@ -109,13 +109,10 @@ impl App {
                         let n = st.changes.as_ref().map(|c| c.total()).unwrap_or(0);
                         match n {
                             0 => "no files changed".to_string(),
-                            1 => "1 file changed".to_string(),
-                            n => format!("{n} files changed"),
+                            n => format!("{} changed", util::count(n, "file")),
                         }
                     }
-                    (_, Some(st)) => {
-                        format!("{} file{}", st.files, if st.files == 1 { "" } else { "s" })
-                    }
+                    (_, Some(st)) => util::count(st.files, "file"),
                     _ => String::new(),
                 },
                 ticked: blocker.is_none() && caution.is_none(),
@@ -246,10 +243,7 @@ impl App {
             // The pop-up shows how it went itself.
             if !self.batch.in_popup {
                 self.toast(&match failed {
-                    0 => format!(
-                        "Pushed {pushed} project{}.",
-                        if pushed == 1 { "" } else { "s" }
-                    ),
+                    0 => format!("Pushed {}.", util::count(pushed, "project")),
                     _ => format!("Pushed {pushed}; {failed} didn't push."),
                 });
             }

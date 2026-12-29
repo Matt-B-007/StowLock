@@ -139,7 +139,7 @@ component ItemView inherits Rectangle {
         }
     }
     min-height: is-btn ? (it.kind == "small" ? 28px : 34px) : lay.min-height;
-    preferred-width: is-btn ? btn-w.preferred-width + (it.kind == "small" ? 20px : 28px) + (it.icon != "" ? 22px : 0px) : lay.preferred-width;
+    preferred-width: is-btn && btn-w.text == "" ? 34px : is-btn ? btn-w.preferred-width + (it.kind == "small" ? 20px : 28px) + (it.icon != "" ? 22px : 0px) : lay.preferred-width;
     // The button's width, measured the way Btn lays out its words.
     btn-w := Text { visible: false; text: it.kind == "help" ? "" : it.text; font-family: Theme.strong-font; font-size: it.kind == "small" ? 13px : 14px; }
     tip-area := TouchArea { visible: !is-btn && it.tip != ""; }
@@ -256,17 +256,26 @@ export component RowView inherits Rectangle {
 
         if r.kind == "setting": HorizontalLayout {
             spacing: 16px;
-            VerticalLayout {
-                horizontal-stretch: 1;
-                alignment: center;
-                spacing: 2px;
-                Text { text: r.text; font-family: Theme.strong-font; font-size: Theme.body-size; color: Theme.text; wrap: word-wrap; accessible-role: text; accessible-label: r.text; }
-                if r.sub != "": Text { text: r.sub; font-size: Theme.small-size; color: Theme.muted; wrap: word-wrap; accessible-role: text; accessible-label: r.sub; }
+            // With a field (r.on), both sides start from set widths, so the
+            // fields of every line begin at the same place.
+            Rectangle {
+                horizontal-stretch: r.on ? 2 : 1;
+                min-width: r.on ? 80px : lab.min-width;
+                preferred-width: r.on ? 160px : lab.preferred-width;
+                lab := VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: r.text; font-family: Theme.strong-font; font-size: Theme.body-size; color: Theme.text; wrap: word-wrap; accessible-role: text; accessible-label: r.text; }
+                    if r.sub != "": Text { text: r.sub; font-size: Theme.small-size; color: Theme.muted; wrap: word-wrap; accessible-role: text; accessible-label: r.sub; }
+                }
             }
-            HorizontalLayout {
-                spacing: 8px;
-                horizontal-stretch: 1;
-                for it in r.items: ItemView { it: it; act(id) => { root.act(id); } edit(id, v) => { root.edit(id, v); } hover(t, x, y, on) => { root.hover(t, x, y, on); } }
+            Rectangle {
+                horizontal-stretch: r.on ? 3 : 1;
+                preferred-width: r.on ? 360px : ctl.preferred-width;
+                ctl := HorizontalLayout {
+                    spacing: 8px;
+                    for it in r.items: ItemView { it: it; act(id) => { root.act(id); } edit(id, v) => { root.edit(id, v); } hover(t, x, y, on) => { root.hover(t, x, y, on); } }
+                }
             }
         }
 
@@ -407,7 +416,7 @@ export component RowView inherits Rectangle {
                     horizontal-stretch: 1;
                     alignment: center;
                     Text { text: r.text; font-family: Theme.strong-font; font-size: Theme.small-size; color: Theme.text; overflow: elide; }
-                    Text { text: r.sub; font-size: Theme.caption-size; color: r.on ? Theme.accent : Theme.muted; overflow: elide; }
+                    Text { text: r.sub; font-size: Theme.caption-size; color: Theme.tone(r.tone); overflow: elide; }
                 }
                 for it in r.items: ItemView { it: it; act(id) => { root.act(id); } edit(id, v) => { root.edit(id, v); } hover(t, x, y, on) => { root.hover(t, x, y, on); } }
             }

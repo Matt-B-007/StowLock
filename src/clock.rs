@@ -37,8 +37,8 @@ where
     }
 }
 
-/// "today 7:42 PM", or "Nov 26, 6:38 PM" (with the year when it isn't this
-/// year's).
+/// "today 7:42 PM", or "Nov 26, 6:38 PM" ("Nov 26, 2025, 6:38 PM"
+/// in another year).
 pub fn when(t: &DateTime<Local>) -> String {
     let now = Local::now();
     if t.date_naive() == now.date_naive() {
@@ -46,7 +46,7 @@ pub fn when(t: &DateTime<Local>) -> String {
     } else if t.year() == now.year() {
         format!("{}, {}", t.format("%b %-d"), hm(t))
     } else {
-        format!("{}, {}", t.format("%b %-d %Y"), hm(t))
+        format!("{}, {}", t.format("%b %-d, %Y"), hm(t))
     }
 }
 
@@ -90,7 +90,8 @@ pub fn took(ms: u128) -> String {
     if ms < 1000 {
         return format!("{ms} ms");
     }
-    if ms < 10_000 {
+    // (9.96 s would round to "10.0 s": that's "10 s".)
+    if ms < 9_950 {
         return format!("{:.1} s", ms as f64 / 1000.0);
     }
     let secs = (ms + 500) / 1000;
@@ -119,6 +120,8 @@ mod tests {
         assert_eq!(took(11), "11 ms");
         assert_eq!(took(1200), "1.2 s");
         assert_eq!(took(1839), "1.8 s");
+        assert_eq!(took(9_949), "9.9 s");
+        assert_eq!(took(9_960), "10 s");
         assert_eq!(took(42_300), "42 s");
         assert_eq!(took(60_000), "1 min");
         assert_eq!(took(102_601), "1 min 43 s");
@@ -136,8 +139,8 @@ mod tests {
         assert_eq!(stamp("not a time"), "not a time");
         assert_eq!(day("2020-01-02"), "Jan 2, 2020");
         assert_eq!(day(&Local::now().format("%Y-%m-%d").to_string()), "Today");
-        assert!(iso("2020-01-02T19:05:00+00:00").starts_with("Jan 2 2020, "));
+        assert!(iso("2020-01-02T19:05:00+00:00").starts_with("Jan 2, 2020, "));
         assert_eq!(iso("2020-01-02T19:05"), "2020-01-02 19:05");
-        assert!(stamp("2020-01-02 19:05").starts_with("Jan 2 2020, "));
+        assert!(stamp("2020-01-02 19:05").starts_with("Jan 2, 2020, "));
     }
 }

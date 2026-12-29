@@ -20,7 +20,14 @@ impl App {
         let mut all = false;
         for v in rows.iter().take(ROWS) {
             let on = v.current && self.tab == Tab::Stage;
-            if d.slot(v.state.light(), &v.slug, &v.state.words(), on, |_| {}) {
+            if d.slot(
+                v.state.light(),
+                v.state.tone(),
+                &v.slug,
+                &v.state.words(),
+                on,
+                |_| {},
+            ) {
                 pick = Some(v.id);
             }
         }
@@ -31,7 +38,9 @@ impl App {
                 "Everything going on".to_string()
             };
             d.row(|r| {
-                all = r.add(B::link(&format!("{label}  {}", ui::icon::CHEVRON)).name(&label))
+                all = r.link(&label);
+                r.icon(ui::icon::CHEVRON, doc::ACCENT);
+                r.fill();
             });
         }
         d.space(4.0);
@@ -53,11 +62,7 @@ impl App {
         let needs = count(&|s| s.needs_you());
         let done = count(&|s| matches!(s, SlotState::Done));
         // Only the counts that aren't zero.
-        let mut parts = vec![format!(
-            "{} project{}",
-            rows.len(),
-            if rows.len() == 1 { "" } else { "s" }
-        )];
+        let mut parts = vec![util::count(rows.len(), "project")];
         for (n, what) in [
             (checking, "checking".to_string()),
             (building, "building on GitHub".to_string()),
@@ -130,8 +135,17 @@ impl App {
                                 open = Some(v.id);
                             }
                         }
-                        SlotState::ChecksFailed | SlotState::BuildFailed
-                            if r.button_icon(ui::icon::SEARCH, "See what failed") =>
+                        SlotState::ChecksFailed
+                        | SlotState::SecretFound
+                        | SlotState::BuildFailed
+                            if r.button_icon(
+                                ui::icon::SEARCH,
+                                if v.state == SlotState::SecretFound {
+                                    "See what was found"
+                                } else {
+                                    "See what failed"
+                                },
+                            ) =>
                         {
                             open = Some(v.id);
                         }
@@ -139,7 +153,10 @@ impl App {
                     }
                     if !matches!(
                         v.state,
-                        SlotState::Ready | SlotState::ChecksFailed | SlotState::BuildFailed
+                        SlotState::Ready
+                            | SlotState::ChecksFailed
+                            | SlotState::SecretFound
+                            | SlotState::BuildFailed
                     ) && r.button("Open")
                     {
                         open = Some(v.id);
@@ -421,7 +438,7 @@ impl App {
                 let label = if rows == 1 {
                     "Push to GitHub".to_string()
                 } else {
-                    format!("Push {n} project{}", if n == 1 { "" } else { "s" })
+                    format!("Push {}", util::count(n, "project"))
                 };
                 go = r.add(B::primary(&label).enabled(n > 0 && armed).glow(true));
             } else if !running {
@@ -551,8 +568,7 @@ impl App {
             } else {
                 self.add_slot(*s);
             }
-            self.tab = Tab::Stage;
-            self.recompute_mode();
+            self.zip_placed();
         }
     }
 

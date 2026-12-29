@@ -36,6 +36,8 @@ pub(super) enum SlotState {
         left: Option<super::eta::Eta>,
     },
     ChecksFailed,
+    /// The tests passed, but something secret-looking stops the push.
+    SecretFound,
     Stopped,
     Ready,
     /// Checks passed, but something stops the push (the tag already
@@ -71,6 +73,7 @@ impl SlotState {
                 format!("{label} · {}", after_push::clock(*secs))
             }
             SlotState::ChecksFailed => "Checks failed".into(),
+            SlotState::SecretFound => "Possible secret found".into(),
             SlotState::Stopped => "Checks stopped".into(),
             SlotState::Ready => "Ready to push".into(),
             SlotState::Blocked(why) => format!("Blocked: {why}"),
@@ -92,6 +95,7 @@ impl SlotState {
         matches!(
             self,
             SlotState::ChecksFailed
+                | SlotState::SecretFound
                 | SlotState::BuildFailed
                 | SlotState::Problem(_)
                 | SlotState::Ready
@@ -99,15 +103,19 @@ impl SlotState {
         )
     }
 
-    /// The status light's colour (ui/theme.slint's beads).
+    /// The status light (ui/theme.slint's beads, or a tick): blue while
+    /// something's running, green for ready, a tick for done.
     pub fn light(&self) -> doc::Tone {
         match self {
             SlotState::Loaded | SlotState::Waiting => "idle",
-            SlotState::Working { .. } | SlotState::Ready => "ok",
-            SlotState::ChecksFailed | SlotState::BuildFailed | SlotState::Problem(_) => doc::ERROR,
+            SlotState::Working { .. } | SlotState::Building { .. } => "work",
+            SlotState::Ready => "ok",
+            SlotState::ChecksFailed
+            | SlotState::SecretFound
+            | SlotState::BuildFailed
+            | SlotState::Problem(_) => doc::ERROR,
             SlotState::Stopped | SlotState::Blocked(_) => doc::WARNING,
-            SlotState::Building { .. } => "work",
-            SlotState::Done => "ok",
+            SlotState::Done => "done",
         }
     }
 
@@ -115,10 +123,13 @@ impl SlotState {
     pub fn tone(&self) -> doc::Tone {
         match self {
             SlotState::Loaded | SlotState::Waiting => doc::MUTED,
-            SlotState::Working { .. } | SlotState::Ready => doc::ACCENT,
-            SlotState::ChecksFailed | SlotState::BuildFailed | SlotState::Problem(_) => doc::ERROR,
+            SlotState::Working { .. } | SlotState::Building { .. } => doc::INFO,
+            SlotState::Ready => doc::ACCENT,
+            SlotState::ChecksFailed
+            | SlotState::SecretFound
+            | SlotState::BuildFailed
+            | SlotState::Problem(_) => doc::ERROR,
             SlotState::Stopped | SlotState::Blocked(_) => doc::WARNING,
-            SlotState::Building { .. } => doc::INFO,
             SlotState::Done => doc::SUCCESS,
         }
     }
@@ -195,13 +206,20 @@ pub(super) fn state_of(
         );
     }
     if let Some(o) = &s.outcome {
+        // The release still has to be finished (or its tag removed): it
+        // stays in the list, as something that needs you.
+        let done = if o.release_failed.is_some() && o.tag.is_some() {
+            SlotState::Problem("Release not finished".into())
+        } else {
+            SlotState::Done
+        };
         if let Some(w) = build.as_ref().filter(|w| !w.dismissed) {
             return match &w.status {
                 Some(crate::github::Build::Failed { .. }) => SlotState::BuildFailed,
                 Some(crate::github::Build::Passed { .. })
                 | Some(crate::github::Build::None)
                 | Some(crate::github::Build::Cancelled { .. })
-                | Some(crate::github::Build::Lost { .. }) => SlotState::Done,
+                | Some(crate::github::Build::Lost { .. }) => done,
                 _ => {
                     let p = w.progress.as_ref();
                     SlotState::Building {
@@ -211,14 +229,12 @@ pub(super) fn state_of(
                 }
             };
         }
-        let _ = o;
-        return SlotState::Done;
+        return done;
     }
     match &s.checks {
         Some(c) => match c.tests.status {
             TestStatus::Failed => SlotState::ChecksFailed,
             TestStatus::Cancelled => SlotState::Stopped,
-            _ if !c.secrets.is_empty() => SlotState::ChecksFailed,
             _ if c.partial => SlotState::Loaded,
             _ => SlotState::Ready,
         },
@@ -403,7 +419,11 @@ impl App {
             // Passed, but not pushable: say why instead of "Ready".
             if state == SlotState::Ready {
                 if let Some(why) = blockers(s).into_iter().next() {
-                    state = SlotState::Blocked(short_reason(&why));
+                    state = if pipeline::is_secret_blocker(&why) {
+                        SlotState::SecretFound
+                    } else {
+                        SlotState::Blocked(short_reason(&why))
+                    };
                 }
             }
             v.push(SlotView {

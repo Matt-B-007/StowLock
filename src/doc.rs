@@ -300,6 +300,17 @@ impl<'a> Doc<'a> {
     }
 
     fn push(&mut self, mut row: RowSpec) {
+        // An icon inside words is drawn in the words' own font, which has no
+        // such letter: it came out as a "6". Icons have their own item.
+        debug_assert!(
+            !row.items
+                .iter()
+                .filter(|i| i.kind != "icon")
+                .map(|i| i.text.as_str())
+                .chain([row.text.as_str(), row.sub.as_str()])
+                .any(|t| t.contains(|c| ('\u{e000}'..='\u{f8ff}').contains(&c))),
+            "an icon in the words: {row:?}"
+        );
         row.gap += std::mem::take(&mut self.gap);
         self.rows.push(row);
     }
@@ -349,6 +360,12 @@ impl<'a> Doc<'a> {
         row.text = text.into();
         row.value = heading_case(text);
         row.items = self.items(add);
+        // At the right edge: words here keep their own width.
+        for it in &mut row.items {
+            if it.kind == "text" && it.size == 0 {
+                it.size = -1;
+            }
+        }
         self.push(row);
     }
 
@@ -467,6 +484,8 @@ impl<'a> Doc<'a> {
             .items
             .iter()
             .any(|i| i.kind == "fill" || (i.kind == "input" && i.size <= 0));
+        // A field starts at the same place on every line.
+        row.on = grows;
         if !grows {
             row.items.insert(
                 0,
@@ -655,6 +674,7 @@ impl<'a> Doc<'a> {
     pub fn slot(
         &mut self,
         light: Tone,
+        tone: Tone,
         name: &str,
         doing: &str,
         selected: bool,
@@ -666,6 +686,7 @@ impl<'a> Doc<'a> {
         row.text = name.into();
         row.sub = doing.into();
         row.value = light.into();
+        row.tone = tone;
         row.on = selected;
         row.id = id;
         row.items = self.items(add);

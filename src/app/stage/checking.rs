@@ -89,7 +89,7 @@ impl App {
                 let n = lines.iter().filter(|l| l.starts_with("Passed: ")).count();
                 (
                     ui::Lane::Passed,
-                    format!("{n} step{} passed", if n == 1 { "" } else { "s" }),
+                    format!("{} passed", util::count(n, "step")),
                 )
             } else if lines.iter().any(|l| l.starts_with("Can't run here")) {
                 (
@@ -113,6 +113,11 @@ impl App {
             let words = match lane {
                 ui::Lane::Waiting | ui::Lane::NotRun if detail.is_empty() => "Waiting".to_string(),
                 ui::Lane::Finished => "Ran; its result shows when every job has finished".into(),
+                // Said in words too, not only by the light's colour.
+                ui::Lane::Running if detail.is_empty() => "Running".into(),
+                ui::Lane::Running => format!("Running: {detail}"),
+                ui::Lane::Failed if detail.is_empty() => "Failed".into(),
+                ui::Lane::Failed => format!("Failed: {detail}"),
                 _ => detail.clone(),
             };
             d.lane(job, &words, lane.state(), &right, fraction);
@@ -204,7 +209,7 @@ impl App {
             ),
         };
         d.row(|r| {
-            r.ring(frac, &big, small, doc::ACCENT);
+            r.ring(frac, &big, small, doc::INFO);
             r.text(t(head).heading());
         });
         // Its words change as the estimate does: two lines kept, so the

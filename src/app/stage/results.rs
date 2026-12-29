@@ -5,21 +5,17 @@ use super::*;
 
 impl App {
     pub(in crate::app) fn results_card(&mut self, d: &mut Doc) {
-        // Before staging: the step rail above already shows where things
-        // are, so this only says what happens next.
+        // Before staging: only what's running, if anything.
         let Some(st) = self.session.stage.clone() else {
-            let busy = self.busy.clone();
-            d.card_active(busy.is_some(), |d| {
-                d.heading("Next");
-                if let Some(b) = &busy {
+            // (Before that, the bar at the bottom says what the button does.)
+            if let Some(b) = self.busy.clone() {
+                d.card_active(true, |d| {
                     d.row(|r| {
                         r.spinner();
                         r.text(b.as_str());
                     });
-                } else {
-                    d.text(muted("Click Stage & check to unpack the zip into its project folder and run the checks. Nothing goes to GitHub yet."));
-                }
-            });
+                });
+            }
             return;
         };
         // Once the checks have run, Unpacked folds to one line (unless a file
@@ -397,7 +393,10 @@ impl App {
         // Anything secret-looking comes before the advice: it blocks the push
         // whatever the tests say.
         d.space(4.0);
-        self.secrets_block(d, c);
+        // (A passing check folds away: then it's at the top of the page.)
+        if c.secrets.is_empty() || !self.checks_passed() {
+            self.secrets_block(d, c);
+        }
         if cant_run {
             d.text("Something this step needs isn't on this computer, so it couldn't run here. That doesn't mean your project is broken. Install what's missing and Re-check, or push: GitHub runs this step with everything installed, and StowLock watches the build.");
             if c.tests.summary.contains('`') {
@@ -644,14 +643,15 @@ impl App {
             return;
         }
         let mut mark: Option<String> = None;
+        let idle = self.busy.is_none();
+        let (mut pick, mut open, mut recheck) = (false, false, false);
         d.banner(doc::ERROR, |d| {
             d.text(
                 t(format!(
-                    "{} possible secret{} in the files to push",
-                    c.secrets.len(),
-                    if c.secrets.len() == 1 { "" } else { "s" }
+                    "{} in the files to push",
+ util::count(c.secrets.len(), "possible secret")
                 ))
-                .strong()
+                .heading()
                 .tone(doc::ERROR),
             );
             for h in &c.secrets {
@@ -664,8 +664,25 @@ impl App {
                     }
                 });
             }
-            d.text(t("Take it out of the project and load a new zip. If this key was ever pushed before, removing it isn't enough: revoke it and make a new one.").tone(doc::WARNING).small());
+            d.text("Real? Take it out of the project, then load the fixed zip (or fix it in the folder and Re-check). Not real, like an example? Mark it Not a secret.");
+            d.text(t("If this key was ever pushed before, removing it isn't enough: revoke it and make a new one.").tone(doc::WARNING).small());
+            d.row_wrap(|r| {
+                pick = r.button_icon(ui::icon::UPLOAD, "Load a fixed zip…");
+                open = r.button_icon(ui::icon::FOLDER_OPEN, "Open folder");
+                recheck = r.button_enabled(idle, ui::icon::REFRESH, "Re-check");
+            });
         });
+        if pick {
+            self.pick_zip();
+        }
+        if open {
+            if let Some(st) = &self.session.stage {
+                let _ = proc::xdg_open(&st.dir.display().to_string());
+            }
+        }
+        if recheck {
+            self.recheck();
+        }
         if let Some(id) = mark {
             let slug = self.session.slug.clone();
             let _ = ProjectsState::update(&self.paths, &slug, |p| p.not_secret.push(id.clone()));
@@ -677,7 +694,9 @@ impl App {
     }
 
     pub(in crate::app) fn completion_card(&mut self, d: &mut Doc, out: &PushOutcome) {
-        let tone = if out.nothing_to_push {
+        // Green only when all of it went well.
+        let trouble = self.build_failed() || out.release_failed.is_some();
+        let tone = if out.nothing_to_push || trouble {
             doc::MUTED
         } else {
             doc::SUCCESS
@@ -696,7 +715,7 @@ impl App {
                     .unwrap_or_default();
                 d.text(
                     t(format!("Pushed {owner}/{slug}{tag}"))
-                        .tone(doc::SUCCESS)
+                        .tone(if trouble { "" } else { doc::SUCCESS })
                         .heading(),
                 );
             }

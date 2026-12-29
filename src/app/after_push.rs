@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The App's after push code (part of the StowLock window).
+//! After a push: GitHub's build (its countdown, and how it ended) and a
+//! release that wasn't finished. Also going back a version and signing in.
 use super::*;
 
 /// Seconds as "3:48".
@@ -27,49 +28,12 @@ impl App {
         })
     }
 
-    /// The GitHub build card (and the failed-release card) after a push.
+    /// After a push: a release that wasn't finished, and GitHub's build.
     pub(super) fn after_push_cards(&mut self, d: &mut Doc) {
         // The tag is on GitHub but the release failed.
         if let Some(out) = self.session.outcome.clone() {
-            if let (Some(why), Some(tag)) = (out.release_failed.clone(), out.tag.clone()) {
-                let (owner, slug, beta) = (
-                    self.session.owner.clone(),
-                    self.session.slug.clone(),
-                    self.session.channel == Channel::Beta,
-                );
-                let idle = self.busy.is_none();
-                let confirming = self.confirm_remove_tag;
-                let (mut finish, mut remove, mut keep, mut ask) = (false, false, false, false);
-                d.banner(doc::WARNING, |d| {
-                    d.text(
-                        t(format!(
-                            "The tag {tag} is on GitHub, but the release wasn't created"
-                        ))
-                        .strong(),
-                    );
-                    d.text(muted(why.lines().next().unwrap_or("")).small());
-                    d.row(|r| {
-                        finish = r.primary("Finish the release", idle);
-                        if confirming {
-                            remove = r.add(B::danger(&format!("Remove {tag} from GitHub")));
-                            keep = r.button("Keep it");
-                        } else {
-                            ask = r.button_icon(ui::icon::TRASH, "Remove the tag…");
-                        }
-                    });
-                });
-                if finish {
-                    self.fix_release(true, owner.clone(), slug.clone(), tag.clone(), beta);
-                }
-                if remove {
-                    self.fix_release(false, owner, slug, tag, beta);
-                }
-                if keep {
-                    self.confirm_remove_tag = false;
-                }
-                if ask {
-                    self.confirm_remove_tag = true;
-                }
+            if let (Some(why), Some(tag)) = (&out.release_failed, &out.tag) {
+                self.release_failed_card(d, why, tag);
                 d.space(8.0);
             }
         }
@@ -78,201 +42,209 @@ impl App {
             return;
         }
         use crate::github::Build;
-        let by_workflow = self
-            .session
+        match &w.status {
+            None => self.building_card(d, &w, None),
+            Some(Build::Running { url }) => self.building_card(d, &w, Some(url)),
+            Some(Build::None) => {}
+            Some(Build::Cancelled { url }) => self.build_cancelled_card(d, url),
+            Some(Build::Lost { url, why }) => self.build_lost_card(d, url, why),
+            Some(Build::Passed { url }) => self.build_passed_card(d, &w, url),
+            Some(Build::Failed { url, step, log }) => self.build_failed_card(d, &w, url, step, log),
+        }
+        d.space(8.0);
+    }
+
+    /// Did GitHub's build of this push fail? (Still true once its card is
+    /// closed.)
+    pub(super) fn build_failed(&self) -> bool {
+        self.session.outcome.is_some()
+            && self.build.as_ref().is_some_and(|w| {
+                w.slug.eq_ignore_ascii_case(&self.session.slug)
+                    && matches!(w.status, Some(crate::github::Build::Failed { .. }))
+            })
+    }
+
+    /// Does the project's own workflow publish the release?
+    fn published_by_workflow(&self) -> bool {
+        self.session
             .outcome
             .as_ref()
-            .is_some_and(|o| o.release_by_workflow);
-        match &w.status {
-            None | Some(Build::Running { .. }) => {
-                let title = match (&w.tag, by_workflow) {
-                    (Some(t), true) => format!("GitHub is building and publishing {t}"),
-                    (Some(t), false) => format!("GitHub is building {t}"),
-                    (None, _) => "GitHub is building this push".to_string(),
-                };
-                let url = match &w.status {
-                    Some(Build::Running { url }) => Some(url.clone()),
-                    _ => None,
-                };
-                let progress = w.progress.clone().unwrap_or_default();
-                let now = now_secs();
-                let mut watch = false;
-                d.card_active(true, |d| {
-                    d.heading(&title);
-                    let left = progress.secs_left(now);
-                    let overdue = progress.overdue(now);
-                    let (big, small) = match left {
-                        Some(0) => ("soon".to_string(), "any moment".to_string()),
-                        Some(s) if overdue => (clock(s), "left, maybe".to_string()),
-                        Some(s) => (clock(s), "left, about".to_string()),
-                        None => (
-                            format!("{}%", (progress.fraction(now) * 100.0) as u32),
-                            "of the steps".to_string(),
-                        ),
-                    };
-                    let head = match (left, progress.started) {
-                        (Some(s), _) if s > 0 => {
-                            let at = chrono::Local::now() + chrono::Duration::seconds(s as i64);
-                            format!("Ready around {}", crate::clock::hm(&at))
-                        }
-                        _ => "Building on GitHub".to_string(),
-                    };
-                    d.row(|r| {
-                        r.ring(progress.fraction(now), &big, &small, doc::INFO);
-                        r.text(t(head).heading());
-                    });
-                    let started = progress
-                        .started
-                        .map(|t| format!("Started {} min ago. ", ((now - t).max(0)) / 60))
-                        .unwrap_or_default();
-                    let steps = progress
-                        .step_fraction()
-                        .map(|f| format!(" ({}% of the steps are done)", (f * 100.0) as u32))
-                        .unwrap_or_default();
-                    let basis = match progress.typical_secs {
-                        Some(t) if overdue => format!("Longer than this project's usual {} min, so the time left goes by the steps finished{steps}: a rough guess.", (t + 30) / 60),
-                        Some(t) => format!("Recent builds took about {} min: a good guess, not a promise (GitHub sometimes queues a build first).", (t + 30) / 60),
-                        None => "No earlier build to go by yet, so this shows the steps instead of a time.".to_string(),
-                    };
-                    // Its words change as the build goes: room for two
-                    // lines kept, so the jobs below stay put.
-                    d.text(muted(format!("{started}{basis}")).small().lines(2));
-                    d.row(|r| {
-                        r.text(muted("You'll get a desktop notification when it's done.").small());
-                        if url.is_some() {
-                            watch = r.link("Watch the build");
-                        }
-                        r.fill();
-                    });
-                    // Before GitHub lists its jobs: a lane where the first
-                    // one will be, the same height.
-                    if progress.jobs.is_empty() {
-                        d.lane("GitHub", "Waiting for GitHub to start…", ui::Lane::Waiting.state(), "", 0.0);
-                        d.space(4.0);
-                    }
-                    for j in &progress.jobs {
-                        let lane = match (j.status.as_str(), j.conclusion.as_str()) {
-                            ("completed", "success") => ui::Lane::Passed,
-                            ("completed", "skipped") => ui::Lane::GitHubOnly,
-                            ("completed", _) => ui::Lane::Failed,
-                            ("in_progress", _) => ui::Lane::Running,
-                            _ => ui::Lane::Waiting,
-                        };
-                        let detail = if lane == ui::Lane::Running && j.steps > 0 {
-                            format!("Step {} of {} · {}", (j.done + 1).min(j.steps), j.steps, j.current)
-                        } else if j.steps > 0 {
-                            format!("{} steps", j.steps)
-                        } else {
-                            String::new()
-                        };
-                        let frac = if j.steps > 0 { j.done as f32 / j.steps as f32 } else { 0.0 };
-                        d.lane(&j.name, &detail, lane.state(), "", frac);
-                        d.space(4.0);
-                    }
-                });
-                if watch {
-                    if let Some(u) = &url {
-                        let _ = proc::xdg_open(u);
-                    }
+            .is_some_and(|o| o.release_by_workflow)
+    }
+
+    /// The tag is on GitHub without its release: finish it, or take the tag
+    /// back.
+    fn release_failed_card(&mut self, d: &mut Doc, why: &str, tag: &str) {
+        let (owner, slug, beta) = (
+            self.session.owner.clone(),
+            self.session.slug.clone(),
+            self.session.channel == Channel::Beta,
+        );
+        let idle = self.busy.is_none();
+        let confirming = self.confirm_remove_tag;
+        let (mut finish, mut remove, mut keep, mut ask) = (false, false, false, false);
+        d.banner(doc::WARNING, |d| {
+            d.text(
+                t(format!(
+                    "The tag {tag} is on GitHub, but the release wasn't created"
+                ))
+                .strong(),
+            );
+            d.text(muted(why.lines().next().unwrap_or("")).small());
+            d.row(|r| {
+                finish = r.primary("Finish the release", idle);
+                if confirming {
+                    remove = r.add(B::danger(&format!("Remove {tag} from GitHub")));
+                    keep = r.button("Keep it");
+                } else {
+                    ask = r.button_icon(ui::icon::TRASH, "Remove the tag…");
                 }
-                self.repaint_after(std::time::Duration::from_secs(1));
+            });
+        });
+        if finish {
+            self.fix_release(true, owner.clone(), slug.clone(), tag.to_string(), beta);
+        }
+        if remove {
+            self.fix_release(false, owner, slug, tag.to_string(), beta);
+        }
+        if keep {
+            self.confirm_remove_tag = false;
+        }
+        if ask {
+            self.confirm_remove_tag = true;
+        }
+    }
+
+    /// GitHub is building: the time left, and each job.
+    fn building_card(&mut self, d: &mut Doc, w: &BuildWatch, url: Option<&String>) {
+        let by_workflow = self.published_by_workflow();
+        let title = match (&w.tag, by_workflow) {
+            (Some(t), true) => format!("GitHub is building and publishing {t}"),
+            (Some(t), false) => format!("GitHub is building {t}"),
+            (None, _) => "GitHub is building this push".to_string(),
+        };
+        let progress = w.progress.clone().unwrap_or_default();
+        let now = now_secs();
+        let mut watch = false;
+        d.card_active(true, |d| {
+            d.heading(&title);
+            build_time(d, &progress, now);
+            d.row(|r| {
+                r.text(muted("You'll get a desktop notification when it's done.").small());
+                if url.is_some() {
+                    watch = r.link("Watch the build");
+                }
+                r.fill();
+            });
+            build_jobs(d, &progress.jobs);
+        });
+        if watch {
+            if let Some(u) = url {
+                let _ = proc::xdg_open(u);
             }
-            Some(Build::None) => {}
-            Some(Build::Cancelled { url }) => {
-                let url = url.clone();
-                let (mut view, mut again) = (false, false);
-                d.banner(doc::WARNING, |d| {
-                    d.row(|r| {
-                        r.icon(ui::icon::CIRCLE_ALERT, doc::WARNING);
-                        r.text("GitHub's build was cancelled");
-                        r.fill();
-                        view = r.link("View the build");
-                        again = r.button("Check again");
-                    });
-                    d.text(muted(
-                        "It didn't finish, so nothing is known about whether it would pass. \
+        }
+        self.repaint_after(std::time::Duration::from_secs(1));
+    }
+
+    /// Someone cancelled the build on GitHub.
+    fn build_cancelled_card(&mut self, d: &mut Doc, url: &str) {
+        let (mut view, mut again) = (false, false);
+        d.banner(doc::WARNING, |d| {
+            d.row(|r| {
+                r.icon(ui::icon::CIRCLE_ALERT, doc::WARNING);
+                r.text("GitHub's build was cancelled");
+                r.fill();
+                view = r.link("View the build");
+                again = r.button("Check again");
+            });
+            d.text(muted(
+                "It didn't finish, so nothing is known about whether it would pass. \
                          Re-run it on GitHub, or push again.",
-                    ));
-                });
-                if view {
-                    let _ = proc::xdg_open(&url);
+            ));
+        });
+        if view {
+            let _ = proc::xdg_open(url);
+        }
+        if again {
+            self.rewatch_build();
+        }
+    }
+
+    /// StowLock stopped following the build without an answer.
+    fn build_lost_card(&mut self, d: &mut Doc, url: &str, why: &str) {
+        let (mut view, mut again) = (false, false);
+        d.banner(doc::INFO, |d| {
+            d.row(|r| {
+                r.icon(ui::icon::INFO, doc::INFO);
+                r.text("No longer following GitHub's build");
+                r.fill();
+                if !url.is_empty() {
+                    view = r.link("View the build");
                 }
-                if again {
-                    self.rewatch_build();
-                }
-            }
-            Some(Build::Lost { url, why }) => {
-                let (url, why) = (url.clone(), why.clone());
-                let (mut view, mut again) = (false, false);
-                d.banner(doc::INFO, |d| {
-                    d.row(|r| {
-                        r.icon(ui::icon::INFO, doc::INFO);
-                        r.text("No longer following GitHub's build");
-                        r.fill();
-                        if !url.is_empty() {
-                            view = r.link("View the build");
-                        }
-                        again = r.button("Check again");
-                    });
-                    d.text(muted(format!(
-                        "StowLock stopped asking because {why}. It may have finished: \
+                again = r.button("Check again");
+            });
+            d.text(muted(format!(
+                "StowLock stopped asking because {why}. It may have finished: \
                          Check again asks GitHub now."
-                    )));
+            )));
+        });
+        if view {
+            let _ = proc::xdg_open(url);
+        }
+        if again {
+            self.rewatch_build();
+        }
+    }
+
+    /// The build passed.
+    fn build_passed_card(&mut self, d: &mut Doc, w: &BuildWatch, url: &str) {
+        let by_workflow = self.published_by_workflow();
+        let mut view = false;
+        d.banner(doc::SUCCESS, |d| {
+            d.row(|r| {
+                r.icon(ui::icon::CIRCLE_CHECK, doc::SUCCESS);
+                r.text(match (&w.tag, by_workflow) {
+                    (Some(t), true) => format!("Built and published {t} on GitHub"),
+                    (Some(_), false) => "Built on GitHub: the release is ready".to_string(),
+                    (None, _) => "Built on GitHub".to_string(),
                 });
-                if view {
-                    let _ = proc::xdg_open(&url);
-                }
-                if again {
-                    self.rewatch_build();
-                }
-            }
-            Some(Build::Passed { url }) => {
-                let url = url.clone();
-                let mut view = false;
-                d.banner(doc::SUCCESS, |d| {
-                    d.row(|r| {
-                        r.icon(ui::icon::CIRCLE_CHECK, doc::SUCCESS);
-                        r.text(match (&w.tag, by_workflow) {
-                            (Some(t), true) => format!("Built and published {t} on GitHub"),
-                            (Some(_), false) => "Built on GitHub: the release is ready".to_string(),
-                            (None, _) => "Built on GitHub".to_string(),
-                        });
-                        view = r.link("View the build");
-                        r.fill();
-                    });
-                });
-                if view {
-                    let _ = proc::xdg_open(&url);
-                }
-            }
-            Some(Build::Failed { url, step, log }) => {
-                let (url, step, log) = (url.clone(), step.clone(), log.clone());
-                let idle = self.busy.is_none();
-                let rc = self.redact_ctx();
-                let confirming = self.confirm_remove_tag;
-                let lines_open = !self.folds.contains("gh-log-hidden");
-                let (
-                    mut copy_ai,
-                    mut rerun,
-                    mut open_log,
-                    mut again,
-                    mut delete,
-                    mut cancel,
-                    mut ask,
-                    mut keep,
-                    mut toggle,
-                ) = (
-                    false, false, false, false, false, false, false, false, false,
-                );
-                d.banner(doc::ERROR, |d| {
+                view = r.link("View the build");
+                r.fill();
+            });
+        });
+        if view {
+            let _ = proc::xdg_open(url);
+        }
+    }
+
+    /// The build failed: where, what GitHub's log says, and what to do.
+    fn build_failed_card(&mut self, d: &mut Doc, w: &BuildWatch, url: &str, step: &str, log: &str) {
+        let idle = self.busy.is_none();
+        let rc = self.redact_ctx();
+        let confirming = self.confirm_remove_tag;
+        let lines_open = !self.folds.contains("gh-log-hidden");
+        let (
+            mut copy_ai,
+            mut rerun,
+            mut open_log,
+            mut again,
+            mut delete,
+            mut cancel,
+            mut ask,
+            mut keep,
+            mut toggle,
+        ) = (
+            false, false, false, false, false, false, false, false, false,
+        );
+        d.banner(doc::ERROR, |d| {
                     d.text(t(format!("GitHub's build failed at {step}")).strong().tone(doc::ERROR));
-                    if crate::github::looks_transient(&log) {
+                    if crate::github::looks_transient(log) {
                         d.text(t("This looks like a passing problem on GitHub's side (a download or network error), not your project. Re-run it first.").tone(doc::WARNING));
                     } else if w.local_passed {
                         d.text(muted("It passed here but failed on GitHub: GitHub runs on a different machine, often with newer tools.").small());
                     }
                     // What GitHub said, without opening the log.
-                    let key = crate::logbook::key_lines(&log, 12);
+                    let key = crate::logbook::key_lines(log, 12);
                     if !key.is_empty() {
                         toggle = d.fold("What GitHub's log says", "", lines_open);
                         if lines_open {
@@ -281,10 +253,19 @@ impl App {
                         }
                     }
                     // The fix first: Copy for AI, then Re-run and the log.
+                    // (GitHub's own hiccup: re-running is the fix.)
+                    let hiccup = crate::github::looks_transient(log);
+                    let main = |on: bool, label: &str| {
+                        if on {
+                            B::primary(label)
+                        } else {
+                            B::button(label)
+                        }
+                    };
                     d.row_wrap(|r| {
-                        copy_ai = r.add(B::primary("Copy fix prompt for AI").icon(ui::icon::COPY));
+                        copy_ai = r.add(main(!hiccup, "Copy fix prompt for AI").icon(ui::icon::COPY));
                         rerun = r.add(
-                            B::button("Re-run on GitHub")
+                            main(hiccup, "Re-run on GitHub")
                                 .icon(ui::icon::REFRESH)
                                 .enabled(idle)
                                 .tip("Re-runs only the failed jobs, then StowLock watches again"),
@@ -310,54 +291,51 @@ impl App {
                                 ask = r.add(B::danger("Delete release and tag…"));
                             }
                         }
-                        keep = r.add(B::small("Keep it").tip("Leave the release up and close this"));
+                        keep = r.add(if w.tag.is_some() {
+                    B::small("Keep it").tip("Leave the release up and close this")
+                } else {
+                    B::small("Close this")
+                });
                     });
                 });
-                if toggle {
-                    if lines_open {
-                        self.folds.insert("gh-log-hidden");
-                    } else {
-                        self.folds.remove("gh-log-hidden");
-                    }
-                }
-                if copy_ai {
-                    let lines: Vec<String> = log.lines().map(|l| l.to_string()).collect();
-                    let prompt = format!(
-                        "My project built and passed its tests on my computer, but GitHub's build failed at: {step}\n\n{}",
-                        report::project_fix_prompt("GitHub Actions build failed", &lines)
-                    );
-                    self.copy(&report::redact(&prompt, &rc));
-                    self.toast("Copied. Paste it into your AI chat, then load the fixed zip.");
-                }
-                if rerun {
-                    self.rerun_build(url.clone());
-                }
-                if open_log {
-                    let _ = proc::xdg_open(&url);
-                }
-                if again {
-                    self.rewatch_build();
-                }
-                if delete {
-                    if let Some(tag) = w.tag.clone() {
-                        self.fix_release(false, w.owner.clone(), w.slug.clone(), tag, false);
-                    }
-                }
-                if cancel {
-                    self.confirm_remove_tag = false;
-                }
-                if ask {
-                    self.confirm_remove_tag = true;
-                }
-                if keep {
-                    self.confirm_remove_tag = false;
-                    if let Some(b) = self.build.as_mut() {
-                        b.dismissed = true;
-                    }
-                }
+        if toggle {
+            if lines_open {
+                self.folds.insert("gh-log-hidden");
+            } else {
+                self.folds.remove("gh-log-hidden");
             }
         }
-        d.space(8.0);
+        if copy_ai {
+            let prompt = build_fix_prompt(step, log);
+            self.copy(&report::redact(&prompt, &rc));
+            self.toast("Copied. Paste it into your AI chat, then load the fixed zip.");
+        }
+        if rerun {
+            self.rerun_build(url.to_string());
+        }
+        if open_log {
+            let _ = proc::xdg_open(url);
+        }
+        if again {
+            self.rewatch_build();
+        }
+        if delete {
+            if let Some(tag) = w.tag.clone() {
+                self.fix_release(false, w.owner.clone(), w.slug.clone(), tag, false);
+            }
+        }
+        if cancel {
+            self.confirm_remove_tag = false;
+        }
+        if ask {
+            self.confirm_remove_tag = true;
+        }
+        if keep {
+            self.confirm_remove_tag = false;
+            if let Some(b) = self.build.as_mut() {
+                b.dismissed = true;
+            }
+        }
     }
 
     pub(super) fn start_rollback(&mut self) {
@@ -389,5 +367,148 @@ impl App {
                 Self::send(&tx, &ctx2, Msg::SignIn(ev));
             }
         });
+    }
+}
+
+/// The ring with the time left (or the steps done), and what that goes by.
+fn build_time(d: &mut Doc, progress: &crate::github::BuildProgress, now: i64) {
+    let left = progress.secs_left(now);
+    let overdue = progress.overdue(now);
+    let (big, small) = match left {
+        Some(0) => ("soon".to_string(), "any moment".to_string()),
+        Some(s) if overdue => (clock(s), "left, maybe".to_string()),
+        Some(s) => (clock(s), "left, about".to_string()),
+        None => (
+            format!("{}%", (progress.fraction(now) * 100.0) as u32),
+            "of the steps".to_string(),
+        ),
+    };
+    let head = match (left, progress.started) {
+        (Some(s), _) if s > 0 => {
+            let at = chrono::Local::now() + chrono::Duration::seconds(s as i64);
+            format!("Ready around {}", crate::clock::hm(&at))
+        }
+        _ => "Building on GitHub".to_string(),
+    };
+    d.row(|r| {
+        r.ring(progress.fraction(now), &big, &small, doc::INFO);
+        r.text(t(head).heading());
+    });
+    let started = progress
+        .started
+        .map(|t| match (now - t).max(0) / 60 {
+            0 => "Started just now. ".to_string(),
+            m => format!("Started {m} min ago. "),
+        })
+        .unwrap_or_default();
+    let steps = progress
+        .step_fraction()
+        .map(|f| format!(" ({}% of the steps are done)", (f * 100.0) as u32))
+        .unwrap_or_default();
+    let basis = match progress.typical_secs {
+                        Some(t) if overdue => format!("Longer than this project's usual {} min, so the time left goes by the steps finished{steps}: a rough guess.", ((t + 30) / 60).max(1)),
+                        Some(t) => format!("Recent builds took about {} min: a good guess, not a promise (GitHub sometimes queues a build first).", ((t + 30) / 60).max(1)),
+                        None => "No earlier build to go by yet, so this shows the steps instead of a time.".to_string(),
+                    };
+    // Its words change as the build goes: room for two
+    // lines kept, so the jobs below stay put.
+    d.text(muted(format!("{started}{basis}")).small().lines(2));
+}
+
+/// How a job on GitHub is doing, in words (its light alone doesn't say).
+fn job_words(j: &crate::github::JobProgress) -> String {
+    let steps = |what: &str| match j.steps {
+        0 => what.to_string(),
+        n => format!("{what} · {}", util::count(n, "step")),
+    };
+    match (j.status.as_str(), j.conclusion.as_str()) {
+        ("completed", "success") => steps("Passed"),
+        ("completed", "skipped") => "Skipped".into(),
+        ("completed", "cancelled") => "Cancelled".into(),
+        ("completed", "timed_out") => "Failed · it ran out of time".into(),
+        ("completed", _) => "Failed".into(),
+        ("in_progress", _) if j.steps > 0 => {
+            let at = format!(
+                "Running · step {} of {}",
+                (j.done + 1).min(j.steps),
+                j.steps
+            );
+            match j.current.trim() {
+                "" => at,
+                now => format!("{at} · {now}"),
+            }
+        }
+        ("in_progress", _) => "Running".into(),
+        _ => "Waiting".into(),
+    }
+}
+
+/// A lane for each of the build's jobs.
+fn build_jobs(d: &mut Doc, jobs: &[crate::github::JobProgress]) {
+    // Before GitHub lists its jobs: a lane where the first
+    // one will be, the same height.
+    if jobs.is_empty() {
+        d.lane(
+            "GitHub",
+            "Waiting for GitHub to start…",
+            ui::Lane::Waiting.state(),
+            "",
+            0.0,
+        );
+        d.space(4.0);
+    }
+    for j in jobs {
+        let lane = match (j.status.as_str(), j.conclusion.as_str()) {
+            ("completed", "success") => ui::Lane::Passed,
+            ("completed", "skipped") => ui::Lane::GitHubOnly,
+            ("completed", _) => ui::Lane::Failed,
+            ("in_progress", _) => ui::Lane::Running,
+            _ => ui::Lane::Waiting,
+        };
+        let detail = job_words(j);
+        let frac = if j.steps > 0 {
+            j.done as f32 / j.steps as f32
+        } else {
+            0.0
+        };
+        d.lane(&j.name, &detail, lane.state(), "", frac);
+        d.space(4.0);
+    }
+}
+
+/// What Copy fix prompt for AI copies (before private things are hidden).
+fn build_fix_prompt(step: &str, log: &str) -> String {
+    let lines: Vec<String> = log.lines().map(|l| l.to_string()).collect();
+    format!(
+                        "My project built and passed its tests on my computer, but GitHub's build failed at: {step}\n\n{}",
+                        report::project_fix_prompt("GitHub Actions build failed", &lines)
+                    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::job_words;
+    use crate::github::JobProgress;
+
+    #[test]
+    fn jobs_say_how_they_are_doing() {
+        let say = |status: &str, conclusion: &str, steps| {
+            job_words(&JobProgress {
+                name: "test".into(),
+                status: status.into(),
+                conclusion: conclusion.into(),
+                done: 3,
+                steps,
+                current: "cargo test".into(),
+            })
+        };
+        assert_eq!(say("completed", "success", 1), "Passed · 1 step");
+        assert_eq!(say("completed", "failure", 9), "Failed");
+        assert_eq!(say("completed", "cancelled", 9), "Cancelled");
+        assert_eq!(
+            say("in_progress", "", 9),
+            "Running · step 4 of 9 · cargo test"
+        );
+        assert_eq!(say("queued", "", 0), "Waiting");
     }
 }

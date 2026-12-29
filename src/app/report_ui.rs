@@ -14,8 +14,7 @@ impl App {
         );
         d.space(8.0);
         // ---- the report itself first: what gets shared, and the buttons
-        let (mut copy, mut issue, mut keep, mut logs, mut open_saved) =
-            (false, false, false, false, false);
+        let (mut copy, mut issue, mut logs, mut open_saved) = (false, false, false, false);
         let saving = self.bug.saving;
         let saved_to = self.bug.saved_to.clone();
         let file_name = report::bug_report_file_name(&self.bug.created);
@@ -29,10 +28,10 @@ impl App {
             d.code(&preview, "Bug report preview");
             d.space(4.0);
             d.row(|r| {
-                // Save and Copy are the main actions; the public GitHub issue
-                // comes after, with a warning before it opens.
+                // Copy is what most reports need (paste it into a chat); the
+                // public GitHub issue comes after, with a warning first.
                 download = r.add(
-                    B::primary("Save to file…")
+                    B::button("Save to file…")
                         .icon(ui::icon::DOWNLOAD)
                         .enabled(!saving)
                         .tip("Save the report as a .txt file"),
@@ -52,11 +51,6 @@ impl App {
                         .icon(ui::icon::EXTERNAL)
                         .tip("Opens a GitHub issue (asks first)"),
                 );
-                keep = r.add(
-                    B::button("Keep a copy")
-                        .icon(ui::icon::SAVE)
-                        .tip("Keep a copy in StowLock's reports folder"),
-                );
                 logs = r.add(
                     B::button("Open log folder")
                         .icon(ui::icon::FOLDER)
@@ -65,7 +59,7 @@ impl App {
             });
             if let Some(p) = &saved_to {
                 d.banner(doc::SUCCESS, |d| {
-                    d.text(format!("Downloaded to {}", util::tilde(p)));
+                    d.text(format!("Saved to {}", util::tilde(p)));
                     d.row(|r| open_saved = r.button_icon(ui::icon::FOLDER_OPEN, "Open folder"));
                 });
             }
@@ -80,12 +74,6 @@ impl App {
         if issue {
             self.bug.confirm_issue = true;
             self.bug.issue_private = None;
-        }
-        if keep {
-            match report::save_report(&self.paths, "bugreport", &self.bug.preview) {
-                Ok(p) => self.toast(&format!("Saved {}", util::tilde(&p))),
-                Err(e) => self.fail(&e, "report"),
-            }
         }
         if logs {
             let _ = std::fs::create_dir_all(self.paths.reports_dir());
@@ -169,7 +157,7 @@ impl App {
             if !words.is_empty() {
                 d.row(|r| {
                     for (i, w) in words.iter().enumerate() {
-                        if r.add(B::small(&format!("{w}  {}", ui::icon::X)).name(format!("Stop hiding {w}")).tip("Stop hiding this word")) {
+                        if r.add(B::small(w).icon(ui::icon::X).name(format!("Stop hiding {w}")).tip("Stop hiding this word")) {
                             remove = Some(i);
                         }
                     }

@@ -73,8 +73,8 @@ impl App {
             let n = self.slot_count();
             d.text(muted(if n > 0 {
                 format!(
-                    "{n} project{} in the list. Add another zip, or pick one in the sidebar.",
-                    if n == 1 { "" } else { "s" }
+                    "{} in the list. Add another zip, or pick one in the sidebar.",
+                    util::count(n, "project")
                 )
             } else {
                 "No project loaded.".to_string()
@@ -90,7 +90,7 @@ impl App {
                     s.slug
                 )));
                 let ok = busy.is_none() && name_ok && s.zip.is_some();
-                go = r.add(B::primary("Archive Zip").enabled(ok).glow(true));
+                go = r.add(B::primary("Archive the zip").enabled(ok).glow(true));
             });
             if go {
                 self.archive_note_seen = true;
@@ -150,10 +150,25 @@ impl App {
             return;
         }
         let passed = self.checks_passed();
+        // Pushed, with something still to do about it.
+        let trouble = if self.build_failed() {
+            Some("Pushed, but GitHub's build failed")
+        } else if s
+            .outcome
+            .as_ref()
+            .is_some_and(|o| o.release_failed.is_some() && o.tag.is_some())
+        {
+            Some("Pushed, but the release isn't finished")
+        } else {
+            None
+        };
         let (mut add, mut view, mut review) = (false, false, false);
         let mut more: Vec<String> = Vec::new();
         d.row(|r| {
-            if pushed {
+            if let (true, Some(what)) = (pushed, trouble) {
+                r.icon(ui::icon::CIRCLE_X, doc::ERROR);
+                r.text(t(what).tone(doc::ERROR).elide());
+            } else if pushed {
                 r.icon(ui::icon::CIRCLE_CHECK, doc::SUCCESS);
                 r.text(
                     t(format!(
@@ -178,17 +193,17 @@ impl App {
                 r.text(t(format!("Blocked: {b}")).tone(doc::ERROR));
                 more = blockers.iter().skip(1).take(2).cloned().collect();
             } else {
-                r.icon(ui::icon::CIRCLE_CHECK, doc::SUCCESS);
-                r.text(t("Ready to push").strong().tone(doc::SUCCESS));
-                r.text(
-                    muted(format!("· github.com/{}/{}", s.owner, s.slug))
-                        .small()
-                        .elide(),
-                );
+                // The Ready card on the page says it's ready, and where to.
+                r.muted("Nothing goes to GitHub until you push.");
             }
             if pushed {
                 view = r.button_icon(ui::icon::EXTERNAL, "View on GitHub");
-                add = r.add(B::primary("Add another zip…").glow(true));
+                // The way on, unless a failed build comes first.
+                add = if trouble.is_some() {
+                    r.button("Add another zip…")
+                } else {
+                    r.add(B::primary("Add another zip…").glow(true))
+                };
                 return;
             }
             // Passed: the Ready card on the page has the push button (one
@@ -271,7 +286,7 @@ impl App {
         let mut go = false;
         d.row(|r| {
             // A steady light: the card doing the work has the moving parts.
-            r.orb("ok");
+            r.orb("work");
             r.text(t(text).elide());
             go = r.button(&cancel);
         });
@@ -414,7 +429,7 @@ impl App {
         d.card_active(true, |d| {
             d.row(|r| {
                 r.icon(ui::icon::UPLOAD, doc::ACCENT);
-                r.text(t("Ready to push").heading());
+                r.text(t("Review the push").heading());
                 r.text(muted("Check the details, then push.").small());
                 r.fill();
             });
@@ -435,13 +450,13 @@ impl App {
             fact(d, "Version", t(if tag.is_empty() {
                 "No release (code only)".to_string()
             } else if s.channel == Channel::Beta {
-                format!("{tag} · Beta (pre-release)")
+                format!("{tag} · {} (pre-release)", version::pre_name(&tag).unwrap_or("Beta"))
             } else {
                 format!("{tag} · Stable")
             }));
             fact(d, "Commit", t(s.commit_msg.trim()).elide());
             if s.override_tests {
-                fact(d, "Checks", t(format!("{} Checks didn't pass, pushing anyway", ui::icon::TRIANGLE_ALERT)).tone(doc::WARNING));
+                fact(d, "Checks", t("They didn't pass; pushing anyway").tone(doc::WARNING));
             } else {
                 // The short version; the checks card has the details.
                 let line = review_checks_line(&tests);
@@ -449,9 +464,12 @@ impl App {
                 fact(d, "Checks", t(line).tone(tone));
             }
             fact(d, "Who gets this", t(match (&older_tag, tag.is_empty(), s.channel) {
+                // Nobody has an older version of a new project.
+                (None, false, _) if s.mode == Mode::New && s.private => "People you give access to the repo".to_string(),
+                (None, false, _) if s.mode == Mode::New => "Anyone who finds the repo (its first release)".to_string(),
                 (_, true, _) => "Nobody is offered an update (no version tag)".to_string(),
                 (Some(n), _, _) => format!("Nobody: this counts as older than {n}"),
-                (None, _, Channel::Beta) => "People on the Beta update channel".to_string(),
+                (None, _, Channel::Beta) => "People who chose beta updates".to_string(),
                 (None, _, Channel::Stable) => "Everyone using an older version".to_string(),
             }));
             let mut after = Vec::new();
@@ -507,8 +525,8 @@ impl App {
             None => {
                 d.heading("Files");
                 d.text(format!(
-                    "{} files · {} (first push: everything is new).",
-                    stage.files,
+                    "{} · {} (first push: everything is new).",
+                    util::count(stage.files, "file"),
                     util::human_size(stage.size)
                 ));
                 let lines: Vec<String> = first_files
@@ -531,7 +549,7 @@ impl App {
                         d.text(muted("The project's release workflow writes them."));
                     }
                     None => {
-                        d.text(muted(format!("No CHANGELOG entry for {tag}, so GitHub lists the commits since the last release. Add a \"{tag}\" section to CHANGELOG.md to write your own.")));
+                        d.text(muted(format!("No CHANGELOG entry for {tag}, so GitHub lists {}. Add a \"{tag}\" section to CHANGELOG.md to write your own.", if s.mode == Mode::New { "the commits" } else { "the commits since the last release" })));
                     }
                 }
             });
@@ -611,6 +629,15 @@ pub(super) fn review_checks_line(summary: &str) -> String {
             n => format!("Passed · {n} jobs ({})", names.join(", ")),
         };
     }
+    // How many tests says more than the commands that ran them.
+    if let Some(c) = crate::re!(r"(\d+) (?:tests? )?passed")
+        .captures_iter(summary)
+        .last()
+    {
+        if let Ok(n) = c[1].parse::<usize>() {
+            return format!("Passed · {}", util::count(n, "test"));
+        }
+    }
     let rest = summary.strip_prefix("Passed: ").unwrap_or(summary);
     let first = rest.split(" · ").next().unwrap_or(rest).trim();
     if first.is_empty() || first.eq_ignore_ascii_case("passed") {
@@ -638,7 +665,11 @@ mod review_tests {
         );
         assert_eq!(
             review_checks_line("Passed: cargo test · 12 passed"),
-            "Passed · cargo test"
+            "Passed · 12 tests"
+        );
+        assert_eq!(
+            review_checks_line("Passed: make check"),
+            "Passed · make check"
         );
         assert_eq!(review_checks_line(""), "Passed");
         // Nothing ran: never "Passed".

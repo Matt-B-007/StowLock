@@ -62,10 +62,10 @@ impl Plan {
         for i in &self.items {
             let how = if i.to_trash { " → Trash" } else { "" };
             s.push_str(&format!(
-                "  {}  {} ({} files, {}){how}\n",
+                "  {}  {} ({}, {}){how}\n",
                 i.label,
                 util::tilde(&i.path),
-                i.files,
+                util::count(i.files as usize, "file"),
                 util::human_size(i.bytes)
             ));
         }
