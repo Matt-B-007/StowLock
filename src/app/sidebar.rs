@@ -106,13 +106,12 @@ impl App {
             });
             open = r.add(
                 B::link(&shown)
-                    .name(format!("{who}: account and updates"))
-                    .tip(format!("{who}: account and updates")),
+                    .name(format!("{who}: GitHub account"))
+                    .tip(format!("{who}: GitHub account")),
             );
         });
         if open {
-            self.tab = Tab::Settings;
-            self.scroll_top = true;
+            self.open_account_settings();
         }
     }
 

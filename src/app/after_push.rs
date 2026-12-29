@@ -80,9 +80,8 @@ impl App {
             self.session.slug.clone(),
             self.session.channel == Channel::Beta,
         );
-        let idle = self.busy.is_none();
         let confirming = self.confirm_remove_tag;
-        let (mut finish, mut remove, mut keep, mut ask) = (false, false, false, false);
+        let (mut remove, mut keep, mut ask) = (false, false, false);
         d.banner(doc::WARNING, |d| {
             d.text(
                 t(format!(
@@ -92,7 +91,6 @@ impl App {
             );
             d.text(muted(why.lines().next().unwrap_or("")).small());
             d.row(|r| {
-                finish = r.primary("Finish the release", idle);
                 if confirming {
                     remove = r.add(B::danger(&format!("Remove {tag} from GitHub")));
                     keep = r.button("Keep it");
@@ -101,9 +99,6 @@ impl App {
                 }
             });
         });
-        if finish {
-            self.fix_release(true, owner.clone(), slug.clone(), tag.to_string(), beta);
-        }
         if remove {
             self.fix_release(false, owner, slug, tag.to_string(), beta);
         }
@@ -252,24 +247,20 @@ impl App {
                             d.code(&text.join("\n"), "What GitHub's log says");
                         }
                     }
-                    // The fix first: Copy for AI, then Re-run and the log.
-                    // (GitHub's own hiccup: re-running is the fix.)
+                    // (The bar has the fix: the prompt, or Re-run for GitHub's
+                    // own hiccup. The other one is here.)
                     let hiccup = crate::github::looks_transient(log);
-                    let main = |on: bool, label: &str| {
-                        if on {
-                            B::primary(label)
-                        } else {
-                            B::button(label)
-                        }
-                    };
                     d.row_wrap(|r| {
-                        copy_ai = r.add(main(!hiccup, "Copy fix prompt for AI").icon(ui::icon::COPY));
-                        rerun = r.add(
-                            main(hiccup, "Re-run on GitHub")
-                                .icon(ui::icon::REFRESH)
-                                .enabled(idle)
-                                .tip("Re-runs only the failed jobs, then StowLock watches again"),
-                        );
+                        if hiccup {
+                            copy_ai = r.button_icon(ui::icon::COPY, "Copy fix prompt for AI");
+                        } else {
+                            rerun = r.add(
+                                B::button("Re-run on GitHub")
+                                    .icon(ui::icon::REFRESH)
+                                    .enabled(idle)
+                                    .tip("Re-runs only the failed jobs, then StowLock watches again"),
+                            );
+                        }
                         open_log = r.button_icon(ui::icon::EXTERNAL, "Open the build log");
                         again = r.add(B::link("Check again").tip("If you re-ran it on GitHub yourself"));
                     });
@@ -306,9 +297,7 @@ impl App {
             }
         }
         if copy_ai {
-            let prompt = build_fix_prompt(step, log);
-            self.copy(&report::redact(&prompt, &rc));
-            self.toast("Copied. Paste it into your AI chat, then load the fixed zip.");
+            self.copy_build_prompt(step, log);
         }
         if rerun {
             self.rerun_build(url.to_string());
@@ -336,6 +325,13 @@ impl App {
                 b.dismissed = true;
             }
         }
+    }
+
+    /// GitHub's failed build, with a request to fix it, on the clipboard.
+    pub(super) fn copy_build_prompt(&mut self, step: &str, log: &str) {
+        let prompt = build_fix_prompt(step, log);
+        self.copy(&report::redact(&prompt, &self.redact_ctx()));
+        self.toast("Copied. Paste it into your AI chat, then load the fixed zip.");
     }
 
     pub(super) fn start_rollback(&mut self) {

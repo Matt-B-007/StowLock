@@ -127,11 +127,6 @@ impl App {
         if !self.session.slug.is_empty() && self.session.stage.is_none() {
             self.recompute_mode();
         }
-        // First-run screen: the GitHub account panel (not during the
-        // tour, and not over a zip opened with StowLock).
-        if first && !self.env.ready() && self.tour_step.is_none() && self.session.zip.is_none() {
-            self.tab = Tab::Settings;
-        }
         if self.env.ready() {
             HealthState::record(&self.paths, "Tools & sign-in", true, "");
         } else {
@@ -308,6 +303,7 @@ impl App {
         let ready = c.tests.status == TestStatus::Passed && c.secrets.is_empty() && !c.partial;
         self.keep_job_times(&c);
         self.session.checks = Some(Arc::new(c));
+        self.session.checked_at = Some(Instant::now());
         self.record_health(self.session.mode == Mode::Update);
         // Ready means pushable: a passing check with a blocker (the
         // tag already exists, say) shows the blocker instead.
@@ -377,7 +373,7 @@ impl App {
 
     /// Say a project is ready: a pop-up or corner notice, and a desktop
     /// notification. Not a pop-up for the one you're looking at on Stage: its
-    /// Ready card says so, with the push button (docs/notices.md: one notice
+    /// Ready card says so (docs/notices.md: one notice
     /// per thing).
     fn say_ready(&mut self) {
         self.session.review_when_ready = false;

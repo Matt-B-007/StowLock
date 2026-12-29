@@ -18,67 +18,6 @@ impl App {
             }
             return;
         };
-        // Once the checks have run, Unpacked folds to one line (unless a file
-        // needs your attention).
-        let unpacked_sum = st
-            .changes
-            .as_ref()
-            .map(|ch| format!("Changes: {}", ch.summary()))
-            .into_iter()
-            .chain(st.notes.iter().cloned())
-            .chain(st.cleanup.lines())
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let quiet = st.warn_files.is_empty() && st.block_files.is_empty();
-        let ran = self.session.checks.is_some() && self.busy.is_none();
-        if !self.fold_section(d, "unpacked", "Unpacked", &unpacked_sum, ran && quiet) {
-            let mut toggle = false;
-            let show = self.session.show_changes;
-            d.card(|d| {
-                d.heading("Unpacked");
-                for n in st.notes.iter().chain(st.cleanup.lines().iter()) {
-                    d.row(|r| {
-                        r.icon(ui::icon::CHECK, doc::SUCCESS);
-                        r.text(t(n).tone(doc::SUCCESS).small());
-                    });
-                }
-                if let Some(ch) = &st.changes {
-                    d.row(|r| {
-                        r.text(t(format!("Changes: {}", ch.summary())).strong());
-                        if ch.total() > 0 {
-                            toggle = r.small(if show { "Hide files" } else { "Show files" });
-                        }
-                        r.fill();
-                    });
-                    if show {
-                        for f in &ch.added {
-                            d.text(t(format!("+ {f}")).mono().tone(doc::SUCCESS));
-                        }
-                        for f in &ch.changed {
-                            d.text(t(format!("~ {f}")).mono().tone(doc::WARNING));
-                        }
-                        for f in &ch.removed {
-                            d.text(t(format!("− {f}")).mono().tone(doc::ERROR));
-                        }
-                    }
-                }
-                for (f, n) in &st.warn_files {
-                    d.text(t(format!("Large file: {f} ({})", util::human_size(*n))).tone(doc::WARNING));
-                }
-                for (f, n) in &st.block_files {
-                    d.text(
-                        t(format!(
-                            "Over GitHub's 100 MB limit: {f} ({}). Remove it or add it to .gitignore.",
-                            util::human_size(*n)
-                        ))
-                        .tone(doc::ERROR),
-                    );
-                }
-            });
-            if toggle {
-                self.session.show_changes = !show;
-            }
-        }
         // ---- checks: folded to one line once they've passed
         let passed = self
             .session
@@ -138,22 +77,26 @@ impl App {
                         // The newest output, so a slow or stuck step is easy to see.
                         if me.busy.is_some() {
                             let lines = proc::live_lines_of(&me.session.slug);
-                            if !lines.is_empty() {
-                                d.inset(|d| {
-                                    // A long row of test dots is cut down to fit,
-                                    // so the line ends with its "[ 45%]", not "…".
-                                    let max = ((d.width() - 120.0) / 7.8).max(20.0) as usize;
-                                    for l in &lines {
-                                        d.text(
-                                            t(super::eta::fit_progress(l, max))
-                                                .mono()
-                                                .small()
-                                                .muted()
-                                                .elide(),
-                                        );
-                                    }
-                                });
-                            }
+                            // Always the same height, output or not, so what's
+                            // below it stays put.
+                            d.inset(|d| {
+                                // A long row of test dots is cut down to fit,
+                                // so the line ends with its "[ 45%]", not "…".
+                                let max = ((d.width() - 120.0) / 7.8).max(20.0) as usize;
+                                for l in &lines {
+                                    d.text(
+                                        t(super::eta::fit_progress(l, max))
+                                            .mono()
+                                            .small()
+                                            .muted()
+                                            .elide(),
+                                    );
+                                }
+                                for i in lines.len()..proc::LIVE_LINES {
+                                    let what = if i == 0 { "Waiting for output…" } else { " " };
+                                    d.text(t(what).mono().small().muted());
+                                }
+                            });
                             me.repaint_after(Duration::from_millis(500));
                         }
                     }
@@ -161,6 +104,65 @@ impl App {
                 }
             };
             d.card_active(working, |d| group(self, d));
+        }
+        // Unpacked is one line, unless a file needs your attention.
+        let unpacked_sum = st
+            .changes
+            .as_ref()
+            .map(|ch| format!("Changes: {}", ch.summary()))
+            .into_iter()
+            .chain(st.notes.iter().cloned())
+            .chain(st.cleanup.lines())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let quiet = st.warn_files.is_empty() && st.block_files.is_empty();
+        if !self.fold_section(d, "unpacked", "Unpacked", &unpacked_sum, quiet) {
+            let mut toggle = false;
+            let show = self.session.show_changes;
+            d.card(|d| {
+                d.heading("Unpacked");
+                for n in st.notes.iter().chain(st.cleanup.lines().iter()) {
+                    d.row(|r| {
+                        r.icon(ui::icon::CHECK, doc::SUCCESS);
+                        r.text(t(n).tone(doc::SUCCESS).small());
+                    });
+                }
+                if let Some(ch) = &st.changes {
+                    d.row(|r| {
+                        r.text(t(format!("Changes: {}", ch.summary())).strong());
+                        if ch.total() > 0 {
+                            toggle = r.small(if show { "Hide files" } else { "Show files" });
+                        }
+                        r.fill();
+                    });
+                    if show {
+                        for f in &ch.added {
+                            d.text(t(format!("+ {f}")).mono().tone(doc::SUCCESS));
+                        }
+                        for f in &ch.changed {
+                            d.text(t(format!("~ {f}")).mono().tone(doc::WARNING));
+                        }
+                        for f in &ch.removed {
+                            d.text(t(format!("− {f}")).mono().tone(doc::ERROR));
+                        }
+                    }
+                }
+                for (f, n) in &st.warn_files {
+                    d.text(t(format!("Large file: {f} ({})", util::human_size(*n))).tone(doc::WARNING));
+                }
+                for (f, n) in &st.block_files {
+                    d.text(
+                        t(format!(
+                            "Over GitHub's 100 MB limit: {f} ({}). Remove it or add it to .gitignore.",
+                            util::human_size(*n)
+                        ))
+                        .tone(doc::ERROR),
+                    );
+                }
+            });
+            if toggle {
+                self.session.show_changes = !show;
+            }
         }
         if self.session.outcome.is_some() {
             return;
@@ -171,7 +173,7 @@ impl App {
             "try",
             "Try it first",
             "Run the project, open its folder or editor, or check again",
-            passed,
+            true,
         ) {
             return;
         }
@@ -376,19 +378,9 @@ impl App {
         };
         d.text(muted(summary));
         if c.partial {
-            let idle = self.busy.is_none();
-            let mut full = false;
             d.banner(doc::WARNING, |d| {
                 d.text("Only the failed job was re-checked. Run the full check before pushing.");
-                if idle {
-                    d.row(|r| {
-                        full = r.add(B::primary("Run the full check").icon(ui::icon::REFRESH))
-                    });
-                }
             });
-            if full {
-                self.recheck();
-            }
         }
         // Anything secret-looking comes before the advice: it blocks the push
         // whatever the tests say.
@@ -427,7 +419,7 @@ impl App {
                 let busy = self.tools_busy;
                 let mut go = false;
                 d.row(|r| {
-                    go = r.add(B::primary(&label).enabled(can).tip("Into StowLock's own tools folder: no password, nothing system-wide. Then the checks run again."));
+                    go = r.add(B::button(&label).enabled(can).tip("Into StowLock's own tools folder: no password, nothing system-wide. Then the checks run again."));
                     if busy {
                         r.spinner();
                     }
@@ -457,35 +449,22 @@ impl App {
         let sandbox_stopped = failed && c.tests.summary.contains(crate::preflight::SANDBOX_BLOCKED);
         if sandbox_stopped {
             // Not the project's fault: no AI prompt, a way to check without it.
-            let mut again = false;
-            let idle = self.busy.is_none();
+            // (The bar has Re-check without the sandbox.)
             let ov = &mut self.session.override_tests;
             d.banner(doc::WARNING, |d| {
                 d.text(t("StowLock's sandbox blocked this, not your project").strong());
                 d.text("A step tried to write somewhere the sandbox keeps read-only. GitHub's machine allows that, so it will most likely pass there. There's nothing to fix in the project.");
-                d.row(|r| {
-                    again = r.add(
-                        B::primary("Re-check without the sandbox")
-                            .icon(ui::icon::REFRESH)
-                            .enabled(idle)
-                            .tip("Runs the checks once without the sandbox. The setting stays on."),
-                    );
-                });
+                d.text(muted("Re-check without the sandbox runs the checks once without it. The setting stays on.").small());
                 d.row(|r| {
                     r.tick(ov, "Push anyway: it's the sandbox, not the project");
                 });
             });
-            if again {
-                self.recheck_without_sandbox();
-            }
         } else if failed || stopped {
             // Safer choices first; pushing anyway comes last.
-            let (mut pick, mut recheck, mut report, mut open, mut copy_ai) =
-                (false, false, false, false, false);
+            let (mut pick, mut recheck, mut report, mut open) = (false, false, false, false);
             let mut only: Option<String> = None;
             let machine = c.tests.summary.contains(crate::preflight::MACHINE_SPECIFIC);
             let time_limit = c.tests.summary.contains(crate::preflight::TIME_LIMIT);
-            let mut more_time = false;
             let limit = self.config.test_timeout_secs;
             let jobs = crate::preflight::failed_jobs(&c.tests.tail);
             let several = c.tests.summary.contains(" · jobs: ") || c.partial;
@@ -496,7 +475,6 @@ impl App {
                 if stopped {
                     d.text("Run the checks again when you're ready, or load another zip.");
                     d.row(|r| {
-                        recheck |= r.add(B::primary("Re-check").icon(ui::icon::REFRESH));
                         pick |= r.button_icon(ui::icon::UPLOAD, "Load another zip…");
                         open |= r.button_icon(ui::icon::FOLDER_OPEN, "Open folder");
                     });
@@ -509,15 +487,8 @@ impl App {
                 // nothing for an AI to fix; more time is the answer.
                 if time_limit {
                     d.text(crate::preflight::time_limit_hint(limit));
+                    d.text(muted("Allowing more time doubles Settings › Checks › Advanced › Test time limit (up to 6 hours, as on GitHub).").small());
                     d.row_wrap(|r| {
-                        more_time = r.add(
-                            B::primary(&format!(
-                                "Allow {} and re-check",
-                                crate::clock::took(u128::from((limit * 2).min(6 * 3600)) * 1000)
-                            ))
-                            .icon(ui::icon::REFRESH)
-                            .tip("Doubles Settings › Checks › Advanced › Test time limit (up to 6 hours, as on GitHub) and runs the checks again"),
-                        );
                         open |= r.button_icon(ui::icon::FOLDER_OPEN, "Open folder");
                     });
                     d.row(|r| {
@@ -528,15 +499,10 @@ impl App {
                 if machine {
                     d.text(t("These failures look specific to this computer, not the project: they mention a running program or your home folder. They'll likely pass on GitHub. Quit the running copy and Re-check, or push anyway.").tone(doc::WARNING));
                 }
-                d.text("1. Copy for AI, paste it into your AI chat, and load the fixed zip it gives you. The failed attempt is kept, never lost.");
+                d.text("1. Press Copy for AI (below), paste it into your AI chat, and load the fixed zip it gives you. The failed attempt is kept, never lost.");
                 d.text("2. Or fix it in the project folder yourself, then Re-check.");
                 d.text("3. If it looks like StowLock's fault, send a bug report.");
                 d.row_wrap(|r| {
-                    copy_ai = r.add(
-                        B::primary("Copy for AI")
-                            .icon(ui::icon::COPY)
-                            .tip("Copies the failed checks and their messages, with a request to fix the project"),
-                    );
                     pick |= r.button_icon(ui::icon::UPLOAD, "Load a fixed zip…");
                     open |= r.button_icon(ui::icon::FOLDER_OPEN, "Open folder");
                     recheck |= r.button_icon(ui::icon::REFRESH, "Re-check");
@@ -560,20 +526,8 @@ impl App {
                     r.tick(ov, "Push anyway: I know why the checks fail and it's safe");
                 });
             });
-            if copy_ai {
-                let lines: Vec<String> = c.tests.tail.lines().map(|l| l.to_string()).collect();
-                let prompt = report::project_fix_prompt(&c.tests.summary, &lines);
-                let prompt = report::redact(&prompt, &self.redact_ctx());
-                self.copy(&prompt);
-                self.toast("Copied. Paste it into your AI chat, then load the fixed zip.");
-            }
             if let Some(job) = only {
                 self.recheck_jobs(vec![job]);
-            }
-            if more_time {
-                self.config.test_timeout_secs = (limit * 2).min(6 * 3600);
-                self.save_config();
-                self.recheck();
             }
             if pick {
                 self.pick_zip();
@@ -630,6 +584,17 @@ impl App {
         }
     }
 
+    /// The failed checks, with a request to fix them, on the clipboard.
+    pub(in crate::app) fn copy_checks_for_ai(&mut self) {
+        let Some(c) = self.session.checks.clone() else {
+            return;
+        };
+        let lines: Vec<String> = c.tests.tail.lines().map(str::to_string).collect();
+        let prompt = report::project_fix_prompt(&c.tests.summary, &lines);
+        self.copy(&report::redact(&prompt, &self.redact_ctx()));
+        self.toast("Copied. Paste it into your AI chat, then load the fixed zip.");
+    }
+
     /// What the secret scan found, with a way to say "that isn't one".
     pub(in crate::app) fn secrets_block(&mut self, d: &mut Doc, c: &Checks) {
         if c.secrets.is_empty() {
@@ -644,7 +609,7 @@ impl App {
         }
         let mut mark: Option<String> = None;
         let idle = self.busy.is_none();
-        let (mut pick, mut open, mut recheck) = (false, false, false);
+        let (mut open, mut recheck) = (false, false);
         d.banner(doc::ERROR, |d| {
             d.text(
                 t(format!(
@@ -667,14 +632,10 @@ impl App {
             d.text("Real? Take it out of the project, then load the fixed zip (or fix it in the folder and Re-check). Not real, like an example? Mark it Not a secret.");
             d.text(t("If this key was ever pushed before, removing it isn't enough: revoke it and make a new one.").tone(doc::WARNING).small());
             d.row_wrap(|r| {
-                pick = r.button_icon(ui::icon::UPLOAD, "Load a fixed zip…");
                 open = r.button_icon(ui::icon::FOLDER_OPEN, "Open folder");
                 recheck = r.button_enabled(idle, ui::icon::REFRESH, "Re-check");
             });
         });
-        if pick {
-            self.pick_zip();
-        }
         if open {
             if let Some(st) = &self.session.stage {
                 let _ = proc::xdg_open(&st.dir.display().to_string());
@@ -695,7 +656,7 @@ impl App {
 
     pub(in crate::app) fn completion_card(&mut self, d: &mut Doc, out: &PushOutcome) {
         // Green only when all of it went well.
-        let trouble = self.build_failed() || out.release_failed.is_some();
+        let trouble = self.build_failed() || self.release_unfinished();
         let tone = if out.nothing_to_push || trouble {
             doc::MUTED
         } else {

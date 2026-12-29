@@ -2,11 +2,8 @@
 
 Planned work, not started yet. Done items move to CHANGELOG.md.
 
-From the design review of 0.6.0-beta.21 (its first part is in beta.22):
+From the design review of 0.6.0-beta.21 (its first two parts are in beta.22 and beta.23):
 
-- **beta.23, a page that stays still:** the main button always at the bottom
-  right; projects in the order they were added; the same steps from start to
-  finish; a first-run page with just Sign in with GitHub.
 - **beta.24, less to read:** three buttons on a failed check and the rest
   under More; one word for one action (Load, Open on Stage); notifications in
   a section of their own in Settings.

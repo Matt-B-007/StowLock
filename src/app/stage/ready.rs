@@ -22,8 +22,8 @@ impl App {
             .any(|b| pipeline::is_secret_blocker(b))
     }
 
-    /// At the top of Stage once the checks pass: ready, and the push button
-    /// right there (or what's in the way).
+    /// At the top of Stage once the checks pass: ready (the push button is
+    /// in the bar at the bottom), or what's in the way.
     pub(in crate::app) fn ready_card(&mut self, d: &mut Doc) {
         let Some(c) = self.session.checks.clone() else {
             return;
@@ -50,7 +50,6 @@ impl App {
             }
             return;
         }
-        let tag = self.session.tag.trim().to_string();
         let jobs = self
             .session
             .jobs
@@ -63,7 +62,6 @@ impl App {
             c.secrets.is_empty(),
             c.tests.duration.as_millis(),
         );
-        let (mut push, mut review) = (false, false);
         d.card_active(true, |d| {
             d.row(|r| {
                 r.picture("seal", 56, "Checks passed");
@@ -72,31 +70,8 @@ impl App {
             });
             // The headline; the full summary is in the Checks row.
             d.text(headline);
-            d.space(6.0);
-            d.row_wrap(|r| {
-                let label = if tag.is_empty() {
-                    "Push to GitHub".to_string()
-                } else {
-                    format!("Push {tag} to GitHub")
-                };
-                push |= r.add(B::primary(&label).icon(ui::icon::UPLOAD).glow(true));
-                review |= r.button_icon(ui::icon::FILE_TEXT, "Review files first");
-                r.text(muted("Ctrl+Enter pushes").small());
-            });
         });
-        // Ctrl+Enter here, unless a pop-up or Ctrl+K has it.
-        if self.ready.is_empty()
-            && self.palette.is_none()
-            && self.key(crate::gui::keys::ENTER, true)
-        {
-            push = true;
-        }
-        if push {
-            self.push_from_card();
-        } else if review {
-            self.open_review();
-        }
-        d.space(10.0);
+        d.space(8.0);
     }
 
     /// The side panel: this release, what to do when a check fails, and the

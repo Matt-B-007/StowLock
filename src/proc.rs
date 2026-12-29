@@ -88,7 +88,7 @@ pub struct Opts {
 /// projects can be checked at once), for showing progress while it runs.
 type LiveMap<T> = std::sync::Mutex<Option<std::collections::HashMap<String, T>>>;
 static LIVE: LiveMap<std::collections::VecDeque<String>> = std::sync::Mutex::new(None);
-const LIVE_LINES: usize = 6;
+pub const LIVE_LINES: usize = 6;
 static LIVE_LABEL: LiveMap<String> = std::sync::Mutex::new(None);
 
 thread_local! {

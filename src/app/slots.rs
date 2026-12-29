@@ -450,14 +450,9 @@ impl App {
         for s in &self.parked {
             add(s.id, &s.session, &s.busy, &s.error, &s.build, false);
         }
+        // In the order they were added: a row stays where it is, whatever
+        // its project is doing.
         v.sort_by_key(|x| x.id);
-        v
-    }
-
-    /// The list for the sidebar: what needs you first, then the rest.
-    pub(super) fn slot_rows(&self) -> Vec<SlotView> {
-        let mut v = self.slot_views();
-        v.sort_by_key(|x| (!x.state.needs_you(), x.id));
         v
     }
 

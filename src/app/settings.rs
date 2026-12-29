@@ -524,104 +524,10 @@ impl App {
             });
             return;
         }
-        // 1. tools
-        if !self.env.git || !self.env.gh {
-            let missing = [
-                (!self.env.git).then_some("git"),
-                (!self.env.gh).then_some("GitHub's gh tool"),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" and ");
-            let installing = self.tools_installing;
-            let mut go = false;
-            let open = self.folds.contains("tool-details");
-            let mut toggle = false;
-            d.banner(doc::WARNING, |d| {
-                d.text(format!("Missing: {missing}"));
-                d.row(|r| {
-                    if installing {
-                        r.spinner();
-                        r.text("Installing… (enter your password in the dialog)");
-                    } else {
-                        go = r.button_icon(ui::icon::DOWNLOAD, "Install missing tools");
-                    }
-                });
-                toggle = d.fold("Show details", "", open);
-                if open {
-                    d.code("sudo pacman -S --needed git github-cli", "Install command");
-                }
-            });
-            if toggle {
-                if open {
-                    self.folds.remove("tool-details");
-                } else {
-                    self.folds.insert("tool-details");
-                }
-            }
-            if go {
-                self.tools_installing = true;
-                self.spawn_bg(|| Msg::Tools(auth::install_tools()));
-            }
-            if let Some(r) = &self.tools_result {
-                d.text(r.as_str());
-            }
+        if !self.tools_step(d) {
             return;
         }
-        // 2. sign in
-        if self.signin.active || self.signin.code.is_some() && self.env.login.is_none() {
-            let code = self.signin.code.clone();
-            let active = self.signin.active;
-            let lines = self.signin.lines.clone();
-            let (mut copy, mut open, mut cancel) = (false, false, false);
-            d.banner(doc::ACCENT, |d| {
-                if let Some(code) = &code {
-                    d.text("Your one-time code (already copied):");
-                    d.text(t(code).mono().display().tone(doc::ACCENT));
-                    d.row(|r| {
-                        copy = r.button("Copy");
-                        open = r.button("Open GitHub");
-                    });
-                    d.text(
-                        "Paste it on the GitHub page, then approve. This window updates by itself.",
-                    );
-                } else {
-                    d.row(|r| {
-                        r.spinner();
-                        r.text("Starting sign-in…");
-                    });
-                }
-                if active {
-                    d.row(|r| {
-                        r.spinner();
-                        r.text("Approve StowLock in your browser…");
-                        cancel = r.button("Cancel");
-                    });
-                }
-                if code.is_none() && !lines.is_empty() {
-                    d.text(muted(format!(
-                        "Couldn't read the code automatically. Open {} and follow gh's message:",
-                        auth::DEVICE_URL
-                    )));
-                    d.code(&lines.join("\n"), "gh's message");
-                }
-            });
-            if copy {
-                if let Some(c) = &code {
-                    self.copy(c);
-                }
-            }
-            if open {
-                let _ = proc::xdg_open(auth::DEVICE_URL);
-            }
-            if cancel {
-                self.signin.cancel.store(true, Ordering::Relaxed);
-            }
-        }
-        if let Some(Err(e)) = &self.signin.result {
-            d.text(t(e).tone(doc::WARNING));
-        }
+        self.sign_in_step(d);
         if self.env.accounts.is_empty() && self.env.login.is_none() {
             let mut go = false;
             if !self.signin.active {
@@ -729,6 +635,112 @@ impl App {
                 }
                 Err(e) => self.fail(&e, "settings"),
             }
+        }
+    }
+
+    /// Step 1: git and gh, with a button to install what's missing. True
+    /// once they're there.
+    pub(super) fn tools_step(&mut self, d: &mut Doc) -> bool {
+        if !self.env.git || !self.env.gh {
+            let missing = [
+                (!self.env.git).then_some("git"),
+                (!self.env.gh).then_some("GitHub's gh tool"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" and ");
+            let installing = self.tools_installing;
+            let mut go = false;
+            let open = self.folds.contains("tool-details");
+            let mut toggle = false;
+            d.banner(doc::WARNING, |d| {
+                d.text(format!("Missing: {missing}"));
+                d.row(|r| {
+                    if installing {
+                        r.spinner();
+                        r.text("Installing… (enter your password in the dialog)");
+                    } else {
+                        go = r.add(B::primary("Install missing tools").icon(ui::icon::DOWNLOAD));
+                    }
+                });
+                toggle = d.fold("Show details", "", open);
+                if open {
+                    d.code("sudo pacman -S --needed git github-cli", "Install command");
+                }
+            });
+            if toggle {
+                if open {
+                    self.folds.remove("tool-details");
+                } else {
+                    self.folds.insert("tool-details");
+                }
+            }
+            if go {
+                self.tools_installing = true;
+                self.spawn_bg(|| Msg::Tools(auth::install_tools()));
+            }
+            if let Some(r) = &self.tools_result {
+                d.text(r.as_str());
+            }
+            return false;
+        }
+        true
+    }
+
+    /// Step 2: the one-time code while signing in, and what went wrong.
+    pub(super) fn sign_in_step(&mut self, d: &mut Doc) {
+        if self.signin.active || self.signin.code.is_some() && self.env.login.is_none() {
+            let code = self.signin.code.clone();
+            let active = self.signin.active;
+            let lines = self.signin.lines.clone();
+            let (mut copy, mut open, mut cancel) = (false, false, false);
+            d.banner(doc::ACCENT, |d| {
+                if let Some(code) = &code {
+                    d.text("Your one-time code (already copied):");
+                    d.text(t(code).mono().display().tone(doc::ACCENT));
+                    d.row(|r| {
+                        copy = r.button("Copy");
+                        open = r.button("Open GitHub");
+                    });
+                    d.text(
+                        "Paste it on the GitHub page, then approve. This window updates by itself.",
+                    );
+                } else {
+                    d.row(|r| {
+                        r.spinner();
+                        r.text("Starting sign-in…");
+                    });
+                }
+                if active {
+                    d.row(|r| {
+                        r.spinner();
+                        r.text("Approve StowLock in your browser…");
+                        cancel = r.button("Cancel");
+                    });
+                }
+                if code.is_none() && !lines.is_empty() {
+                    d.text(muted(format!(
+                        "Couldn't read the code automatically. Open {} and follow gh's message:",
+                        auth::DEVICE_URL
+                    )));
+                    d.code(&lines.join("\n"), "gh's message");
+                }
+            });
+            if copy {
+                if let Some(c) = &code {
+                    self.copy(c);
+                }
+            }
+            if open {
+                let _ = proc::xdg_open(auth::DEVICE_URL);
+            }
+            if cancel {
+                self.signin.cancel.store(true, Ordering::Relaxed);
+            }
+        }
+        if let Some(Err(e)) = &self.signin.result {
+            d.text(t(e).tone(doc::WARNING));
         }
     }
 

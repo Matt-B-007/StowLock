@@ -629,10 +629,18 @@ fn click_through_the_app() {
     assert_eq!(h.state().session.mode, Mode::New);
     assert!(h.state().session.deleted_on_github);
     steps(&mut h, 2);
-    // This time, push straight from the Ready card: the pop-up shows it
+    // This time, push straight from the bottom bar: the pop-up shows it
     // going through (and asks first, for a new public repo).
     assert!(h.state().ready.is_empty(), "a pop-up as well as the card");
-    // (No version this time, so the button says just that.)
+    // (No version this time, so the button says just that. It waits a
+    // second after the checks finish: a click before that does nothing.)
+    h.state_mut().session.checked_at = Some(Instant::now());
+    steps(&mut h, 1);
+    click_button(&mut h, "Push to GitHub");
+    steps(&mut h, 1);
+    assert!(!h.state().batch.in_popup, "Push went off too soon");
+    std::thread::sleep(Duration::from_millis(1100));
+    steps(&mut h, 2);
     click_button(&mut h, "Push to GitHub");
     steps(&mut h, 2);
     assert!(h.state().batch.in_popup, "the pop-up has its rows");
@@ -1416,7 +1424,7 @@ fn trouble_is_said_plainly() {
         "{said:#?}"
     );
     a.build.as_mut().unwrap().dismissed = true;
-    assert_eq!(step(&a, "GitHub build"), crate::ui::Flow::Failed);
+    assert_eq!(step(&a, "GitHub"), crate::ui::Flow::Failed);
 
     // Running, ready and done each have their own light.
     let working = SlotState::Working {
@@ -1426,6 +1434,160 @@ fn trouble_is_said_plainly() {
     };
     let lights = [working, SlotState::Ready, SlotState::Done].map(|s| s.light());
     assert_eq!(lights, ["work", "ok", "done"]);
+}
+
+/// The bottom bar has the one main button, always last on its line, and the
+/// page above it has none. Cancel never sits where Push turns up.
+#[test]
+fn the_main_button_stays_in_its_corner() {
+    use next_step::Next;
+    let d = tempfile::tempdir().unwrap();
+    let paths = test_paths(d.path(), |_| {});
+    let mut a = App::new(Waker::none(), paths, Logger::new(None), None, None);
+    a.env.checked = true;
+    a.env.git = true;
+    a.env.gh = true;
+    a.env.login = Some("me".into());
+    a.session.owner = "me".into();
+    a.session.slug = "app".into();
+    a.session.private = true;
+    a.session.zip = Some(d.path().join("app.zip"));
+    let dir = d.path().join("ws/app");
+    std::fs::create_dir_all(&dir).unwrap();
+    a.session.stage = Some(Arc::new(StageResult {
+        dir,
+        ..Default::default()
+    }));
+    let mut seen: Vec<(&str, Next)> = Vec::new();
+    let mut look = |a: &mut App, what: &'static str, says: &str, can: bool| {
+        let mut ev = doc::Events::default();
+        let mut page = Doc::new("main", &mut ev, 900.0);
+        a.stage_tab(&mut page, false);
+        for i in page.into_rows().iter().flat_map(|r| &r.items) {
+            assert_ne!(i.kind, "primary", "{what}: the page has \"{}\"", i.text);
+        }
+        let mut bar = Doc::new("bar", &mut ev, 900.0);
+        a.action_bar(&mut bar);
+        let rows = bar.into_rows();
+        let last = rows.iter().rev().find_map(|r| r.items.last()).unwrap();
+        assert_eq!(
+            (last.text.as_str(), last.enabled),
+            (says, can),
+            "{what}: {last:?}"
+        );
+        seen.push((what, a.next_step()));
+        rows
+    };
+    look(&mut a, "staged", "Run the checks", true);
+    a.busy = Some("Checking".into());
+    let rows = look(&mut a, "checking", "Push to GitHub", false);
+    let words: Vec<&str> = rows
+        .iter()
+        .flat_map(|r| r.items.iter().map(|i| i.text.as_str()))
+        .collect();
+    let at = |w: &str| words.iter().position(|x| *x == w).unwrap();
+    assert!(at("Cancel") < at("Push to GitHub"), "{words:?}");
+    a.busy = None;
+
+    let checks = |status, summary: &str, partial, secrets| {
+        Some(Arc::new(Checks {
+            tests: crate::preflight::TestResult {
+                status,
+                summary: summary.into(),
+                tail: String::new(),
+                duration: Duration::from_secs(1),
+                hint: None,
+            },
+            partial,
+            secrets,
+            ignored_secrets: 0,
+        }))
+    };
+    let passed = "Passed: 1 test passed";
+    a.session.checks = checks(TestStatus::Passed, passed, false, vec![]);
+    // Just finished: there, but not to be pressed yet.
+    a.session.checked_at = Some(Instant::now());
+    look(&mut a, "just passed", "Push to GitHub", false);
+    a.session.checked_at = Some(Instant::now() - Duration::from_secs(2));
+    look(&mut a, "passed", "Push to GitHub", true);
+    a.env.login = None;
+    look(&mut a, "signed out", "Sign in to GitHub…", true);
+    a.env.login = Some("me".into());
+
+    a.session.checks = checks(TestStatus::Failed, "Failed: 1 failed", false, vec![]);
+    look(&mut a, "failed", "Copy for AI", true);
+    a.session.checks = checks(
+        TestStatus::Failed,
+        crate::preflight::SANDBOX_BLOCKED,
+        false,
+        vec![],
+    );
+    look(&mut a, "sandbox", "Re-check without the sandbox", true);
+    a.session.checks = checks(TestStatus::Cancelled, "Stopped", false, vec![]);
+    look(&mut a, "stopped", "Re-check", true);
+    a.session.checks = checks(TestStatus::Passed, passed, true, vec![]);
+    look(&mut a, "one job only", "Run the full check", true);
+    a.session.checks = checks(TestStatus::Passed, passed, false, vec![a_secret()]);
+    look(&mut a, "secret", "Load a fixed zip…", true);
+
+    a.session.checks = checks(TestStatus::Passed, passed, false, vec![]);
+    a.session.outcome = Some(PushOutcome {
+        tag: Some("v1.0.0".into()),
+        ..Default::default()
+    });
+    look(&mut a, "pushed", "Add another zip…", true);
+    a.session.outcome = Some(PushOutcome {
+        tag: Some("v1.0.0".into()),
+        release_failed: Some("HTTP 500".into()),
+        ..Default::default()
+    });
+    look(&mut a, "release not finished", "Finish the release", true);
+    assert_eq!(seen.last().unwrap().1, Next::FinishRelease);
+}
+
+/// Nothing set up yet: Stage has one thing to do, and it isn't Settings.
+#[test]
+fn the_first_run_asks_for_one_thing() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = test_paths(d.path(), |_| {});
+    let mut a = App::new(Waker::none(), paths, Logger::new(None), None, None);
+    a.env.checked = true;
+    a.env.git = true;
+    a.env.gh = true;
+    a.env.login = None;
+    let draw = |a: &mut App, click: Option<&str>| {
+        let mut ev = doc::Events::default();
+        if let Some(c) = click {
+            ev.click(c);
+        }
+        let mut d = Doc::new("main", &mut ev, 900.0);
+        a.stage_tab(&mut d, false);
+        d.into_rows()
+    };
+    assert_eq!(a.tab, Tab::Stage);
+    assert!(a.setting_up());
+    let rows = draw(&mut a, None);
+    let main: Vec<&str> = rows
+        .iter()
+        .flat_map(|r| &r.items)
+        .filter(|i| i.kind == "primary")
+        .map(|i| i.text.as_str())
+        .collect();
+    assert_eq!(main, ["Sign in with GitHub"]);
+    // "Not now" gives the usual page.
+    let id = rows
+        .iter()
+        .flat_map(|r| &r.items)
+        .find(|i| i.text == "Not now")
+        .unwrap()
+        .id
+        .clone();
+    draw(&mut a, Some(&id));
+    assert!(!a.setting_up());
+    // Signing in does too.
+    a.folds.clear();
+    a.env.login = Some("me".into());
+    assert!(!a.setting_up());
 }
 
 /// Deleting a release from History changes only that release's own cards, not
@@ -1590,6 +1752,26 @@ fn screens() {
         panic!("timed out: {what}");
     };
     wait("start-up", &|a| a.env.checked);
+    // The first run: tools missing, then nobody signed in, then the code.
+    for (name, tools, code) in [
+        ("00-setup-tools", false, false),
+        ("00-setup-sign-in", true, false),
+        ("00-setup-code", true, true),
+    ] {
+        {
+            let a = &mut shell.borrow_mut().app;
+            a.tab = Tab::Stage;
+            a.env.git = tools;
+            a.env.gh = tools;
+            a.env.login = None;
+            a.env.accounts.clear();
+            a.signin.active = code;
+            a.signin.code = code.then(|| "1234-ABCD".to_string());
+        }
+        frame(4);
+        shot(name);
+    }
+    shell.borrow_mut().app.signin = Default::default();
     {
         let mut s = shell.borrow_mut();
         let a = &mut s.app;
@@ -1598,7 +1780,6 @@ fn screens() {
         a.env.login = Some("selftest-user".into());
         a.gh = Arc::new(crate::github::FakeGh::new(&d.path().join("gh")));
         a.build_poll = (0, 1);
-        // Nobody signed in at the start sends you to Settings first.
         a.tab = Tab::Stage;
     }
     frame(3);
@@ -1612,6 +1793,8 @@ fn screens() {
     wait("checks", &|a| {
         a.session.checks.is_some() && a.busy.is_none()
     });
+    // (Push waits a second after the checks.)
+    std::thread::sleep(Duration::from_millis(1100));
     frame(3);
     shot("04-ready");
     // The same project when something's wrong.

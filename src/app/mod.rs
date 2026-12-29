@@ -43,6 +43,7 @@ mod health_ui;
 mod help;
 mod intake_ui;
 mod jobs;
+mod next_step;
 mod projects;
 mod push_all;
 mod report_ui;
@@ -231,6 +232,8 @@ struct Session {
     /// When the review window opened; its push button ignores clicks for
     /// half a second so a double-click can't push by accident.
     confirm_at: Option<std::time::Instant>,
+    /// When the checks last finished (Push waits a moment after).
+    checked_at: Option<std::time::Instant>,
     /// "I understand this will be public" for a new public repo.
     public_ack: bool,
     /// The tag as it was last frame (to react to edits and one-click picks).
@@ -299,6 +302,7 @@ impl Session {
             pass_env: false,
             confirm: false,
             confirm_at: None,
+            checked_at: None,
             public_ack: false,
             last_tag: String::new(),
             older_ack: false,

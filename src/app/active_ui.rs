@@ -12,7 +12,7 @@ const ROWS: usize = 5;
 impl App {
     /// The projects in the list, under Stage in the sidebar.
     pub(super) fn active_list(&mut self, d: &mut Doc) {
-        let rows = self.slot_rows();
+        let rows = self.slot_views();
         if rows.is_empty() {
             return;
         }
@@ -32,7 +32,19 @@ impl App {
             }
         }
         if rows.len() > ROWS || rows.len() > 1 {
-            let label = if rows.len() > ROWS {
+            // The ones not shown here may need you.
+            let hidden = rows
+                .iter()
+                .skip(ROWS)
+                .filter(|v| v.state.needs_you())
+                .count();
+            let label = if hidden > 0 {
+                format!(
+                    "See all {} · {hidden} need{} you",
+                    rows.len(),
+                    if hidden == 1 { "s" } else { "" }
+                )
+            } else if rows.len() > ROWS {
                 format!("See all {}", rows.len())
             } else {
                 "Everything going on".to_string()
@@ -55,7 +67,7 @@ impl App {
 
     /// Everything going on: a card for each project in the list.
     pub(super) fn overview_screen(&mut self, d: &mut Doc) {
-        let rows = self.slot_rows();
+        let rows = self.slot_views();
         let count = |f: &dyn Fn(&SlotState) -> bool| rows.iter().filter(|v| f(&v.state)).count();
         let checking = count(&|s| matches!(s, SlotState::Working { .. } | SlotState::Waiting));
         let building = count(&|s| matches!(s, SlotState::Building { .. }));

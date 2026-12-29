@@ -55,7 +55,7 @@ impl App {
         // Setup and install reminders belong to Stage, where work starts;
         // Settings has its own account panel. Updates and crashes show anywhere.
         let home = self.tab == Tab::Stage;
-        if home && self.env.checked && !self.env.ready() {
+        if home && self.env.checked && !self.env.ready() && !self.setting_up() {
             let what = if !self.env.git || !self.env.gh {
                 "Git and GitHub's gh tool need to be installed."
             } else {
@@ -69,7 +69,7 @@ impl App {
                 });
             });
             if go {
-                self.tab = Tab::Settings;
+                self.open_account_settings();
             }
         }
         if self.env.offline {
@@ -375,6 +375,10 @@ impl App {
         let has_zip = slots::has_project(&self.session);
         let mut pick = false;
         let mut use_newer: Option<PathBuf> = None;
+        if self.setting_up() {
+            self.setup_page(d);
+            return;
+        }
         if !has_zip {
             // Other projects in the list: show them first, then the drop area.
             if self.busy.is_none() && self.slot_count() > 0 {
@@ -402,7 +406,8 @@ impl App {
         };
         let idle = self.busy.is_none() && self.session.queued.is_none();
         let listed = self.slot_count() > 1 || self.session.outcome.is_some();
-        let can_add = self.session.outcome.is_none();
+        // (The bottom bar has it once a push has gone well.)
+        let can_add = self.next_step() != next_step::Next::AddZip;
         d.title_with(&title, "", |r| {
             if listed {
                 remove_me = r.add(
@@ -411,8 +416,7 @@ impl App {
                         .tip("Takes this project off the list. Nothing is deleted."),
                 );
             }
-            // Another zip is a new row; this one carries on. (Once pushed,
-            // the bottom bar has the same button.)
+            // Another zip is a new row; this one carries on.
             if can_add {
                 pick |= r.button_icon(ui::icon::PLUS, "Add another zip…");
             }
@@ -606,20 +610,15 @@ impl App {
         } else {
             Todo
         };
-        // A project with no workflows has nothing for GitHub to build.
-        let builds = s
-            .stage
-            .as_ref()
-            .is_none_or(|st| crate::workflows::has_workflows(&st.dir))
-            || self.build_failed();
         let build = match self.build.as_ref().filter(|w| !w.dismissed && pushed) {
             // Closing its card doesn't make it pass.
             None if self.build_failed() => Failed,
             Some(w) => match &w.status {
                 Some(crate::github::Build::Passed { .. }) => Done,
                 Some(crate::github::Build::Failed { .. }) => Failed,
-                Some(crate::github::Build::None)
-                | Some(crate::github::Build::Cancelled { .. })
+                // Nothing for GitHub to build.
+                Some(crate::github::Build::None) => Done,
+                Some(crate::github::Build::Cancelled { .. })
                 | Some(crate::github::Build::Lost { .. }) => Skipped,
                 _ => Active,
             },
@@ -633,18 +632,92 @@ impl App {
                 ("Archive", if pushed { Done } else { Todo }),
             ];
         }
-        let mut steps = vec![
+        // The same five from start to finish, whatever turns out to be in
+        // the project.
+        vec![
             ("Zip", Done),
             ("Where it goes", if staged { Done } else { Active }),
             ("Check", check),
             ("Review", review),
-        ];
-        if builds {
-            steps.push(("GitHub build", build));
-        } else if pushed {
-            steps.push(("Pushed", Done));
+            ("GitHub", build),
+        ]
+    }
+
+    /// The first run: git, gh and a GitHub sign-in are still missing, and
+    /// there's no project yet.
+    pub(super) fn setting_up(&self) -> bool {
+        self.env.checked
+            && !self.env.ready()
+            && !self.folds.contains("setup-later")
+            && self.slot_count() == 0
+            && !slots::has_project(&self.session)
+    }
+
+    /// One thing to do: sign in (or install what that needs).
+    fn setup_page(&mut self, d: &mut Doc) {
+        d.title(
+            "Welcome to StowLock",
+            "It turns a project zip into a tested GitHub release, with your own GitHub account.",
+        );
+        d.space(8.0);
+        let mut later = false;
+        d.card(|d| {
+            d.space(6.0);
+            d.picture("lock", 96, "StowLock's lock");
+            let tools = self.env.git && self.env.gh;
+            d.text(
+                t(if tools {
+                    "Sign in to GitHub"
+                } else {
+                    "First, two small tools"
+                })
+                .heading()
+                .center(),
+            );
+            d.text(
+                muted(if tools {
+                    "Your browser opens with a one-time code, already copied. Paste it, approve, and come back here."
+                } else {
+                    "StowLock uses git and GitHub's own gh. Then you sign in."
+                })
+                .center(),
+            );
+            d.space(4.0);
+            if self.tools_step(d) {
+                self.sign_in_step(d);
+                if !self.signin.active {
+                    let mut go = false;
+                    d.row(|r| {
+                        r.fill();
+                        go = r.add(B::primary("Sign in with GitHub").glow(true));
+                        r.fill();
+                    });
+                    if go {
+                        self.start_sign_in();
+                    }
+                }
+            }
+            d.space(4.0);
+            // (While signing in, Cancel is the way out.)
+            if !self.signin.active {
+            d.row(|r| {
+                r.fill();
+                later = r.add(
+                    B::link("Not now").tip("Look around and check projects. Pushing needs a sign-in."),
+                );
+                r.fill();
+            });
+            }
+            d.text(
+                muted("GitHub's own tool signs you in: StowLock never sees your password.")
+                    .small()
+                    .center(),
+            );
+            d.space(6.0);
+        });
+        if later {
+            self.folds.insert("setup-later");
         }
-        steps
     }
 
     /// No zip yet: a big place to drop one, and your projects to pick up again.
@@ -751,6 +824,49 @@ impl App {
     /// The work for the current step.
     fn stage_body(&mut self, d: &mut Doc) {
         d.space(8.0);
+        // Where it goes is at the top, whatever happens below it.
+        let pushed = self.session.outcome.is_some();
+        let staged = self.session.stage.is_some();
+        if pushed {
+            self.session.edit_route = false;
+        }
+        let editing = staged && self.session.edit_route && !self.session.archive_only;
+        if staged && !self.session.archive_only {
+            // Once staged, the route is done: one line, and a way back to it.
+            let mut toggle = false;
+            let to = if self.session.owner.is_empty() {
+                self.session.slug.clone()
+            } else {
+                format!("github.com/{}/{}", self.session.owner, self.session.slug)
+            };
+            // (As tall without its link as with it.)
+            let pad = if pushed { 4.0 } else { 0.0 };
+            d.space(pad);
+            d.row(|r| {
+                r.text(muted("Goes to").small());
+                r.text(t(to).mono().small().elide());
+                if !pushed {
+                    toggle = r.add(if editing {
+                        B::link("Done editing")
+                    } else {
+                        B::link("Edit").name("Edit route and details")
+                    });
+                }
+                r.fill();
+            });
+            if toggle {
+                self.session.edit_route = !editing;
+            }
+            d.space(6.0 + pad);
+        }
+        if !staged || editing || self.session.archive_only {
+            self.routing_card(d);
+            d.space(8.0);
+        }
+        if (!staged || editing) && !self.session.archive_only {
+            self.details_card(d);
+            d.space(8.0);
+        }
         if self.checks_passed() && !self.session.archive_only {
             self.ready_card(d);
         }
@@ -762,10 +878,9 @@ impl App {
             }
         }
         // Pushed: what GitHub is doing with it comes first.
-        let pushed = self.session.outcome.is_some();
         if let Some(out) = self.session.outcome.clone() {
             // (What needs you is above what went well.)
-            if self.build_failed() || out.release_failed.is_some() {
+            if self.build_failed() || self.release_unfinished() {
                 self.after_push_cards(d);
                 self.completion_card(d, &out);
                 d.space(8.0);
@@ -774,41 +889,8 @@ impl App {
                 d.space(8.0);
                 self.after_push_cards(d);
             }
-        }
-        // Once staged, the route is done: a one-line summary you can reopen.
-        let staged = self.session.stage.is_some();
-        if pushed {
-            self.session.edit_route = false;
-        }
-        if staged && !self.session.edit_route && !self.session.archive_only {
-            // One line: where it goes, and a way back to the route.
-            let mut edit = false;
-            let to = if self.session.owner.is_empty() {
-                self.session.slug.clone()
-            } else {
-                format!("github.com/{}/{}", self.session.owner, self.session.slug)
-            };
-            d.row(|r| {
-                r.text(muted("Goes to").small());
-                r.text(t(to).mono().small().elide());
-                if !pushed {
-                    edit |= r.add(B::link("Edit").name("Edit route and details"));
-                }
-                r.fill();
-            });
-            if edit {
-                self.session.edit_route = true;
-            }
-            d.space(8.0);
-        } else {
-            self.routing_card(d);
-            d.space(8.0);
         }
         if !self.session.archive_only {
-            if !staged || self.session.edit_route {
-                self.details_card(d);
-                d.space(8.0);
-            }
             self.results_card(d);
         } else {
             let note = match (

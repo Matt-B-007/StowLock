@@ -714,7 +714,7 @@ pkgdesc="Turn project zips into clean, tested GitHub repos and releases"
 arch=('x86_64')
 url="{url}"
 license=('GPL-3.0-or-later')
-depends=('git' 'github-cli' 'gcc-libs' 'glibc' 'fontconfig' 'freetype2')
+depends=('git' 'github-cli' 'libgcc' 'glibc' 'fontconfig' 'freetype2')
 optdepends=('xdg-desktop-portal: file pickers' 'kdialog: questions when the window cannot open (KDE)' 'zenity: questions when the window cannot open (GNOME)')
 provides=('stowlock')
 conflicts=('stowlock' 'stowlock-bin' 'stowlock-beta-bin')
@@ -754,7 +754,7 @@ DESKTOP
 \tlicense = GPL-3.0-or-later
 \tdepends = git
 \tdepends = github-cli
-\tdepends = gcc-libs
+\tdepends = libgcc
 \tdepends = glibc
 \tdepends = fontconfig
 \tdepends = freetype2
@@ -787,6 +787,22 @@ pkgname = {pkg}
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// The PKGBUILD and .SRCINFO name the same packages, and not
+        /// gcc-libs: Arch split it up, and nothing installs it any more.
+        #[test]
+        fn the_package_asks_for_what_arch_has() {
+            let me = include_str!("main.rs");
+            let line = me.lines().find(|l| l.starts_with("depends=(")).unwrap();
+            let build: Vec<&str> = line.split('\'').skip(1).step_by(2).collect();
+            let info: Vec<&str> = me
+                .lines()
+                .filter_map(|l| l.strip_prefix("\\tdepends = "))
+                .collect();
+            assert_eq!(build, info);
+            assert!(build.contains(&"libgcc"), "{build:?}");
+            assert!(!build.contains(&"gcc-libs"), "{build:?}");
+        }
 
         #[test]
         fn arch_versions_have_no_dashes() {

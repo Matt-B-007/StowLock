@@ -4,6 +4,22 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.6.0-beta.23] - 2026-12-29
+
+A page that stays still.
+
+### Changed
+- **The main button is always at the bottom right**, and it's always the next thing to do: Run the checks, Push, Copy for AI, Re-check, Load a fixed zip, Finish the release, Add another zip. The cards above have no main button of their own any more; Push moved out of the Ready card. While something runs, Push is already there, greyed out.
+- **Projects keep the order you added them.** The list no longer moves the ones that need you to the top; if one of those is out of sight, "See all" says so.
+- **The same five steps from start to finish:** Zip, Where it goes, Check, Review, GitHub. The last one used to change its name or disappear partway through.
+- "Goes to" is always the first line, and what was unpacked and Try it first are one line each. Nothing on the page moves while the checks run.
+- **The first run opens a simple page** with one button, Sign in with GitHub (or Install missing tools first), instead of the whole Settings page. "Not now" lets you look around. The account link in the sidebar goes straight to the GitHub account settings.
+
+### Fixed
+- **The AUR package asked for `gcc-libs`,** which Arch has split up and is removing. GitHub's Arch build failed on it. It now asks for `libgcc`, the only part StowLock uses.
+- **A late click can't push by accident.** Cancel is never where Push turns up, and Push (and Ctrl+Enter) waits a second after the checks finish.
+- Buttons no longer spill out of a small window when a project has a long name.
+
 ## [0.6.0-beta.22] - 2026-12-29
 
 ### Fixed

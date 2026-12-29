@@ -13,7 +13,8 @@ the same thing everywhere. New messages follow it; a review checks it.
 ## In practice
 
 - The checks pass for the project on screen: the **Ready to push** card
-  appears at the top of Stage, with the push button. No pop-up.
+  appears at the top of Stage; the push button is at the bottom right, as
+  always. No pop-up.
 - The checks pass for another project, or while you're on another page or
   window: the **ready pop-up** lists it (and every other ready project).
   If StowLock isn't in front, a **desktop notification** says so too, with

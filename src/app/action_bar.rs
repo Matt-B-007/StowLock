@@ -66,7 +66,7 @@ impl App {
         let s = self.session.clone();
         let busy = self.busy.clone();
         if s.resumed {
-            d.text(muted("Following GitHub's build of an earlier push."));
+            self.next_bar(d);
             return;
         }
         if s.zip.is_none() && s.stage.is_none() {
@@ -128,16 +128,10 @@ impl App {
             }
             return;
         };
-        let blockers = self.push_blockers_now();
-        let pushed = s
-            .outcome
-            .as_ref()
-            .map(|o| !o.nothing_to_push)
-            .unwrap_or(false);
         // When the checks you started pass, go straight to the review.
         if s.review_when_ready && busy.is_none() && s.checks.is_some() {
             self.session.review_when_ready = false;
-            if blockers.is_empty() && s.outcome.is_none() {
+            if s.outcome.is_none() && self.push_blockers_now().is_empty() {
                 self.open_review();
             }
         }
@@ -149,90 +143,7 @@ impl App {
             self.busy_line(d, b);
             return;
         }
-        let passed = self.checks_passed();
-        // Pushed, with something still to do about it.
-        let trouble = if self.build_failed() {
-            Some("Pushed, but GitHub's build failed")
-        } else if s
-            .outcome
-            .as_ref()
-            .is_some_and(|o| o.release_failed.is_some() && o.tag.is_some())
-        {
-            Some("Pushed, but the release isn't finished")
-        } else {
-            None
-        };
-        let (mut add, mut view, mut review) = (false, false, false);
-        let mut more: Vec<String> = Vec::new();
-        d.row(|r| {
-            if let (true, Some(what)) = (pushed, trouble) {
-                r.icon(ui::icon::CIRCLE_X, doc::ERROR);
-                r.text(t(what).tone(doc::ERROR).elide());
-            } else if pushed {
-                r.icon(ui::icon::CIRCLE_CHECK, doc::SUCCESS);
-                r.text(
-                    t(format!(
-                        "Pushed to github.com/{}/{}{}",
-                        s.owner,
-                        s.slug,
-                        s.outcome
-                            .as_ref()
-                            .and_then(|o| o.tag.clone())
-                            .map(|t| format!(" · {t}"))
-                            .unwrap_or_default()
-                    ))
-                    .strong()
-                    .elide(),
-                );
-            } else if s.checks.is_none() {
-                r.muted(
-                    "The checks haven't run: Re-check tests the project before anything is pushed.",
-                );
-            } else if let Some(b) = blockers.first() {
-                r.icon(ui::icon::CIRCLE_X, doc::ERROR);
-                r.text(t(format!("Blocked: {b}")).tone(doc::ERROR));
-                more = blockers.iter().skip(1).take(2).cloned().collect();
-            } else {
-                // The Ready card on the page says it's ready, and where to.
-                r.muted("Nothing goes to GitHub until you push.");
-            }
-            if pushed {
-                view = r.button_icon(ui::icon::EXTERNAL, "View on GitHub");
-                // The way on, unless a failed build comes first.
-                add = if trouble.is_some() {
-                    r.button("Add another zip…")
-                } else {
-                    r.add(B::primary("Add another zip…").glow(true))
-                };
-                return;
-            }
-            // Passed: the Ready card on the page has the push button (one
-            // place to push from). This one stays for pushing past a check,
-            // which goes through the review.
-            if passed || s.checks.is_none() {
-                return;
-            }
-            r.fill();
-            review = r.add(
-                B::primary("Review & push…")
-                    .icon(ui::icon::UPLOAD)
-                    .enabled(blockers.is_empty())
-                    .glow(true),
-            );
-        });
-        for m in &more {
-            d.text(muted(format!("Also: {m}")).small());
-        }
-        if add {
-            self.pick_zip();
-        }
-        if view {
-            let url = format!("https://github.com/{}/{}", s.owner, s.slug);
-            let _ = proc::xdg_open(&url);
-        }
-        if review {
-            self.open_review();
-        }
+        self.next_bar(d);
     }
 
     /// What's running for this project, how long it's taken, and Cancel
@@ -276,19 +187,24 @@ impl App {
                 None => format!("{who} · {} total", after_push::clock(secs)),
             }
         };
+        // The line beside it says which project, so the button needn't.
         let cancel = if self.session.queued.is_some() {
-            "Leave the line".to_string()
+            B::button("Leave the line")
         } else if several {
-            format!("Cancel {slug}")
+            B::button("Cancel").name(format!("Cancel {slug}"))
         } else {
-            "Cancel".to_string()
+            B::button("Cancel")
         };
         let mut go = false;
+        let push = self.push_label(d.width());
         d.row(|r| {
             // A steady light: the card doing the work has the moving parts.
             r.orb("work");
             r.text(t(text).elide());
-            go = r.button(&cancel);
+            go = r.add(cancel);
+            // Push has its place from the start: Cancel is never where Push
+            // turns up, so a late click on it can't push.
+            r.add(B::primary(&push).icon(ui::icon::UPLOAD).enabled(false));
         });
         if go {
             self.cancel_current();
