@@ -389,13 +389,15 @@ export component RowView inherits Rectangle {
             border-radius: 10px;
             background: r.on ? Theme.accent-soft : na.has-hover ? Theme.hover : transparent;
             accessible-role: button;
-            accessible-label: r.text;
+            accessible-label: r.tone != "" ? r.sub : r.text;
             accessible-item-selected: r.on;
             accessible-action-default => { root.act(r.id); }
             HorizontalLayout {
                 padding-left: 12px; padding-right: 10px; spacing: 12px;
-                Text { text: r.value; font-family: Theme.icon-font; font-size: 17px; color: r.on ? Theme.accent : Theme.muted; vertical-alignment: center; }
-                Text { text: r.text; font-family: r.on ? Theme.strong-font : Theme.body-font; font-size: 15px; color: r.on ? Theme.accent : Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                // As wide as an icon, so the words line up.
+                if r.tone != "": Rectangle { width: 17px; Orb { tone: r.tone; x: (parent.width - 12px) / 2; y: (parent.height - 12px) / 2; } }
+                if r.tone == "": Text { text: r.value; font-family: Theme.icon-font; font-size: 17px; color: r.on ? Theme.accent : Theme.muted; vertical-alignment: center; }
+                Text { text: r.text; font-family: r.on ? Theme.strong-font : Theme.body-font; font-size: 15px; color: r.on ? Theme.accent : Theme.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                 for it in r.items: ItemView { it: it; act(id) => { root.act(id); } edit(id, v) => { root.edit(id, v); } hover(t, x, y, on) => { root.hover(t, x, y, on); } }
             }
             na := TouchArea { mouse-cursor: pointer; clicked => { root.act(r.id); } }

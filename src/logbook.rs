@@ -134,6 +134,15 @@ pub(crate) fn is_missing_line(l: &str) -> bool {
         || l.contains("modulenotfounderror")
         || l.contains("cannot open shared object file")
         || l.contains("missing librar")
+        // Packages: makepkg, pacman, apt, dnf, pkg-config.
+        || l.contains("missing dependencies")
+        || l.contains("target not found")
+        || l.contains("unable to locate package")
+        || l.contains("unmet dependencies")
+        || l.contains("but it is not installable")
+        || l.contains("no match for argument")
+        || l.contains("nothing provides")
+        || l.contains("in the pkg-config search path")
         || (l.contains("not found") && l.contains("no such file"))
 }
 
@@ -173,6 +182,9 @@ pub(crate) fn mark_important(lines: &[&str]) -> Vec<bool> {
     // Gradle's "* What went wrong:" and "* Where:" sections hold the reason
     // (the lines under them rarely say "error"): kept up to the next "* ".
     let mut in_reason = 0usize;
+    // "==> Missing dependencies:", then a "  -> name" line for each: the
+    // names are the whole point.
+    let mut names = false;
     for (i, l) in lines.iter().enumerate() {
         let t = l.trim();
         if t.is_empty() {
@@ -187,6 +199,11 @@ pub(crate) fn mark_important(lines: &[&str]) -> Vec<bool> {
         } else if in_reason > 0 && !t.is_empty() {
             keep[i] = true;
             in_reason -= 1;
+        }
+        if names && t.starts_with("-> ") {
+            keep[i] = true;
+        } else {
+            names = t.to_ascii_lowercase().ends_with("missing dependencies:");
         }
         if is_important(t) || (after_panic > 0 && !t.is_empty()) {
             keep[i] = true;

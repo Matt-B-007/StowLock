@@ -4,6 +4,20 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.6.0-beta.24] - 2026-12-29
+
+Less to read.
+
+### Changed
+- **A failed check has three buttons:** Load a fixed zip, Re-check and More. Under More: Re-check only the failed job, Open folder, Copy output, Bug report and Push anyway (which stays in sight once it's ticked). The advice is two sentences, and what the headline already says isn't repeated.
+- **A failed GitHub build too:** Re-run on GitHub, View the build and More. Deleting the release, Keep it and Check again are under More.
+- **One word for one thing.** A zip is always loaded ("Load a zip", where some buttons said Add, Choose or Open). A project you already have is always "Open on Stage" (Projects said Load, Stage said Open). GitHub pages are always "View on GitHub" and "View the build".
+- **Settings has a Notifications section** with the desktop notifications and the ready to push pop-up, which were under Updates and under Checks › Advanced.
+
+### Fixed
+- **The fix prompt for a failed GitHub build left out the name of a missing package.** It now has it (makepkg, pacman, apt, dnf and pkg-config), and so does the failure card. The prompt also no longer says that StowLock's own checks failed, and leaves out GitHub's job names and times on every line.
+- The light beside your account at the bottom left lines up with the icons above it, and your name with their words.
+
 ## [0.6.0-beta.23] - 2026-12-29
 
 A page that stays still.

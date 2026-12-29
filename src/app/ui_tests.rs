@@ -542,7 +542,7 @@ fn click_through_the_app() {
 
     // Finished state: no "already exists" warning, the next steps instead.
     assert!(h.query_by_label_contains("View on GitHub").is_some());
-    assert!(h.query_by_label_contains("Add another zip").is_some());
+    assert!(h.query_by_label_contains("Load a zip").is_some());
     assert!(h.query_by_label_contains("already exists").is_none());
     assert!(
         d.path().join("gh").exists(),
@@ -582,6 +582,7 @@ fn click_through_the_app() {
     assert!(h
         .query_by_label_contains("passing problem on GitHub's side")
         .is_some());
+    click_exact(&mut h, "More");
     click_button(&mut h, "Delete release and tag");
     click_button(&mut h, "Delete v0.2.0 from GitHub");
     wait_until(&mut h, "release removed", |a| {
@@ -1535,7 +1536,7 @@ fn the_main_button_stays_in_its_corner() {
         tag: Some("v1.0.0".into()),
         ..Default::default()
     });
-    look(&mut a, "pushed", "Add another zip…", true);
+    look(&mut a, "pushed", "Load a zip…", true);
     a.session.outcome = Some(PushOutcome {
         tag: Some("v1.0.0".into()),
         release_failed: Some("HTTP 500".into()),
@@ -1543,6 +1544,124 @@ fn the_main_button_stays_in_its_corner() {
     });
     look(&mut a, "release not finished", "Finish the release", true);
     assert_eq!(seen.last().unwrap().1, Next::FinishRelease);
+}
+
+/// A failure shows three buttons; the rest is under More.
+#[test]
+fn a_failure_has_three_buttons() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = test_paths(d.path(), |_| {});
+    let mut a = App::new(Waker::none(), paths, Logger::new(None), None, None);
+    a.env.git = true;
+    a.env.gh = true;
+    a.env.login = Some("me".into());
+    a.session.owner = "me".into();
+    a.session.slug = "app".into();
+    a.session.zip = Some(d.path().join("app.zip"));
+    let dir = d.path().join("ws/app");
+    std::fs::create_dir_all(&dir).unwrap();
+    a.session.stage = Some(Arc::new(StageResult {
+        dir,
+        ..Default::default()
+    }));
+    let checks = Checks {
+        tests: crate::preflight::TestResult {
+            status: TestStatus::Failed,
+            summary: "GitHub step \"Run\" failed · 1 failed · jobs: test failed, lint passed"
+                .into(),
+            tail: "Passed: [lint] Lint\nFailed: [test] Run\nFAILED t.py::a - no\n".into(),
+            duration: Duration::from_secs(1),
+            hint: None,
+        },
+        partial: false,
+        secrets: vec![],
+        ignored_secrets: 0,
+    };
+    a.session.checks = Some(Arc::new(checks.clone()));
+    // The buttons on the card, and a click on one of them.
+    let look = |a: &mut App, press: Option<&str>| -> Vec<String> {
+        let draw = |a: &mut App, id: Option<String>| {
+            let mut ev = doc::Events::default();
+            if let Some(id) = id {
+                ev.click(&id);
+            }
+            let mut d = Doc::new("main", &mut ev, 900.0);
+            if a.session.outcome.is_some() {
+                let w = a.build.clone().unwrap();
+                let Some(crate::github::Build::Failed { url, step, log }) = &w.status else {
+                    unreachable!()
+                };
+                a.build_failed_card(&mut d, &w, url, step, log);
+            } else {
+                let st = a.session.stage.clone().unwrap();
+                let c = a.session.checks.clone().unwrap();
+                a.check_results(&mut d, &st, &c);
+            }
+            d.into_rows()
+        };
+        if let Some(p) = press {
+            let id = draw(a, None)
+                .iter()
+                .flat_map(|r| &r.items)
+                .find(|i| i.text == p)
+                .expect(p)
+                .id
+                .clone();
+            draw(a, Some(id));
+        }
+        draw(a, None)
+            .iter()
+            .flat_map(|r| &r.items)
+            .filter(|i| matches!(i.kind, "button" | "danger" | "small" | "link" | "tick"))
+            .map(|i| i.text.clone())
+            .collect()
+    };
+    assert_eq!(
+        look(&mut a, None),
+        ["Load a fixed zip…", "Re-check", "More"]
+    );
+    let all = look(&mut a, Some("More"));
+    for want in [
+        "Less",
+        "Re-check \"test\" only",
+        "Open folder",
+        "Copy output",
+        "Bug report",
+    ] {
+        assert!(all.iter().any(|b| b == want), "{want}: {all:?}");
+    }
+    assert_eq!(look(&mut a, Some("Less")).len(), 3);
+    // Ticked, "Push anyway" stays in sight.
+    a.session.override_tests = true;
+    assert!(look(&mut a, None).len() > 3, "Push anyway is hidden");
+
+    a.session.outcome = Some(PushOutcome {
+        tag: Some("v1.0.0".into()),
+        ..Default::default()
+    });
+    a.build = Some(BuildWatch {
+        id: 1,
+        owner: "me".into(),
+        slug: "app".into(),
+        tag: Some("v1.0.0".into()),
+        commit: String::new(),
+        status: Some(crate::github::Build::Failed {
+            url: String::new(),
+            step: "test".into(),
+            log: "error: x".into(),
+        }),
+        local_passed: true,
+        dismissed: false,
+        progress: None,
+    });
+    assert_eq!(
+        look(&mut a, None),
+        ["Re-run on GitHub", "View the build", "More"]
+    );
+    let all = look(&mut a, Some("More"));
+    for want in ["Delete release and tag…", "Keep it", "Check again"] {
+        assert!(all.iter().any(|b| b == want), "{want}: {all:?}");
+    }
 }
 
 /// Nothing set up yet: Stage has one thing to do, and it isn't Settings.
@@ -1815,6 +1934,12 @@ fn screens() {
             shell.borrow_mut().app.session.checks = Some(c);
             frame(5);
             shot(name);
+            if name.contains("failed") {
+                shell.borrow_mut().app.folds.insert("failed-more");
+                frame(4);
+                shot("04b-more");
+                shell.borrow_mut().app.folds.clear();
+            }
         }
         shell.borrow_mut().app.session.checks = Some(good);
         frame(3);
@@ -1916,6 +2041,12 @@ fn screens() {
             }
             frame(4);
             shot(name);
+            if name == "13c-build-failed" {
+                shell.borrow_mut().app.folds.insert("build-more");
+                frame(4);
+                shot("13c-more");
+                shell.borrow_mut().app.folds.clear();
+            }
         }
     }
     let rc = d.path().join("demo-app-v1.0.0-rc.1.zip");

@@ -3,6 +3,12 @@
 //! secrets found, and what happened after a push.
 use super::*;
 
+fn copy_output_button() -> B {
+    B::button("Copy output").icon(ui::icon::COPY).tip(
+        "Copies the result and output, with your name, folders and other private things hidden",
+    )
+}
+
 impl App {
     pub(in crate::app) fn results_card(&mut self, d: &mut Doc) {
         // Before staging: only what's running, if anything.
@@ -361,10 +367,13 @@ impl App {
             };
             d.text(t(format!("{what}{place}")).heading());
         }
-        d.row(|r| {
-            r.badge(txt, tone);
-            r.fill();
-        });
+        // (The headline above says it when they failed.)
+        if !failed {
+            d.row(|r| {
+                r.badge(txt, tone);
+                r.fill();
+            });
+        }
         // On its own line: a long job name in it wraps inside the card.
         let summary = if stopped {
             "You stopped the checks before they finished. Nothing was pushed.".to_string()
@@ -386,7 +395,8 @@ impl App {
         // whatever the tests say.
         d.space(4.0);
         // (A passing check folds away: then it's at the top of the page.)
-        if c.secrets.is_empty() || !self.checks_passed() {
+        // (When a check failed, "no secrets" isn't the news.)
+        if (c.secrets.is_empty() && !failed) || (!c.secrets.is_empty() && !self.checks_passed()) {
             self.secrets_block(d, c);
         }
         if cant_run {
@@ -462,6 +472,9 @@ impl App {
         } else if failed || stopped {
             // Safer choices first; pushing anyway comes last.
             let (mut pick, mut recheck, mut report, mut open) = (false, false, false, false);
+            let (mut copy_output, mut more) = (false, self.folds.contains("failed-more"));
+            let more_was = more;
+            let has_output = !c.tests.tail.is_empty();
             let mut only: Option<String> = None;
             let machine = c.tests.summary.contains(crate::preflight::MACHINE_SPECIFIC);
             let time_limit = c.tests.summary.contains(crate::preflight::TIME_LIMIT);
@@ -473,9 +486,8 @@ impl App {
             d.banner(doc::WARNING, |d| {
                 d.text(t("What to do next").strong());
                 if stopped {
-                    d.text("Run the checks again when you're ready, or load another zip.");
+                    d.text("Run the checks again when you're ready.");
                     d.row(|r| {
-                        pick |= r.button_icon(ui::icon::UPLOAD, "Load another zip…");
                         open |= r.button_icon(ui::icon::FOLDER_OPEN, "Open folder");
                     });
                     d.row(|r| {
@@ -499,19 +511,18 @@ impl App {
                 if machine {
                     d.text(t("These failures look specific to this computer, not the project: they mention a running program or your home folder. They'll likely pass on GitHub. Quit the running copy and Re-check, or push anyway.").tone(doc::WARNING));
                 }
-                d.text("1. Press Copy for AI (below), paste it into your AI chat, and load the fixed zip it gives you. The failed attempt is kept, never lost.");
-                d.text("2. Or fix it in the project folder yourself, then Re-check.");
-                d.text("3. If it looks like StowLock's fault, send a bug report.");
+                d.text("Press Copy for AI (below), paste it into your AI chat, and load the fixed zip it gives you. Or fix it in the folder yourself, then Re-check.");
                 d.row_wrap(|r| {
                     pick |= r.button_icon(ui::icon::UPLOAD, "Load a fixed zip…");
-                    open |= r.button_icon(ui::icon::FOLDER_OPEN, "Open folder");
                     recheck |= r.button_icon(ui::icon::REFRESH, "Re-check");
-                    report |= r.button_icon(ui::icon::BUG, "Bug report");
+                    if r.add(after_push::more_button(more)) {
+                        more = !more;
+                    }
                 });
-                // Re-check only what failed: quicker while fixing.
-                if several && idle && !jobs.is_empty() {
+                if more {
                     d.row_wrap(|r| {
-                        for job in &jobs {
+                        // Re-check only what failed: quicker while fixing.
+                        for job in jobs.iter().filter(|_| several && idle) {
                             if r.add(
                                 B::button(&format!("Re-check \"{job}\" only"))
                                     .icon(ui::icon::REFRESH)
@@ -520,12 +531,31 @@ impl App {
                                 only = Some(job.clone());
                             }
                         }
+                        open |= r.button_icon(ui::icon::FOLDER_OPEN, "Open folder");
+                        if has_output {
+                            copy_output = r.add(copy_output_button());
+                        }
+                        report |= r.add(
+                            B::button("Bug report")
+                                .icon(ui::icon::BUG)
+                                .tip("If it looks like StowLock's fault"),
+                        );
                     });
                 }
-                d.row(|r| {
-                    r.tick(ov, "Push anyway: I know why the checks fail and it's safe");
-                });
+                // Pushing anyway is out of the way, unless it's the advice
+                // or already ticked.
+                if more || machine || *ov {
+                    d.row(|r| {
+                        r.tick(ov, "Push anyway: I know why the checks fail and it's safe");
+                    });
+                }
             });
+            if more != more_was {
+                self.toggle_fold("failed-more");
+            }
+            if copy_output {
+                self.copy_check_output(c);
+            }
             if let Some(job) = only {
                 self.recheck_jobs(vec![job]);
             }
@@ -543,20 +573,6 @@ impl App {
             }
         }
         if !c.tests.tail.is_empty() {
-            d.space(2.0);
-            let mut copy = false;
-            d.row(|r| {
-                copy = r.add(
-                    B::small("Copy output")
-                        .icon(ui::icon::COPY)
-                        .tip("Copies the result and output, with your name, folders and other private things hidden"),
-                );
-            });
-            if copy {
-                let text = format!("{}\n{}", c.tests.summary, c.tests.tail);
-                self.copy(&report::redact(&text, &self.redact_ctx()));
-                self.toast("Copied, with private things hidden.");
-            }
             // Open by itself when something failed.
             let key: &'static str = if failed {
                 "output-hidden"
@@ -569,18 +585,34 @@ impl App {
                 self.folds.contains(key)
             };
             if d.fold("Output", "", open) {
-                if self.folds.contains(key) {
-                    self.folds.remove(key);
-                } else {
-                    self.folds.insert(key);
-                }
+                self.toggle_fold(key);
             }
             if open {
                 // The newest end of the output, so it stays a size you can read.
                 let tail: Vec<&str> = c.tests.tail.lines().collect();
                 let from = tail.len().saturating_sub(200);
                 d.code(&tail[from..].join("\n"), "Check output");
+                // (Under More when a check failed.)
+                let mut copy = false;
+                if !failed {
+                    d.row(|r| copy = r.add(copy_output_button()));
+                }
+                if copy {
+                    self.copy_check_output(c);
+                }
             }
+        }
+    }
+
+    fn copy_check_output(&mut self, c: &Checks) {
+        let text = format!("{}\n{}", c.tests.summary, c.tests.tail);
+        self.copy(&report::redact(&text, &self.redact_ctx()));
+        self.toast("Copied, with private things hidden.");
+    }
+
+    pub(in crate::app) fn toggle_fold(&mut self, key: &'static str) {
+        if !self.folds.remove(key) {
+            self.folds.insert(key);
         }
     }
 

@@ -641,6 +641,20 @@ impl<'a> Doc<'a> {
         clicked
     }
 
+    /// A sidebar entry with a light where the others have an icon; `about` is
+    /// what a screen reader says. True when clicked.
+    pub fn nav_light(&mut self, light: Tone, label: &str, about: &str) -> bool {
+        let id = self.id("nav", label);
+        let clicked = self.take_click(&id);
+        let mut row = RowSpec::new("nav");
+        row.text = label.into();
+        row.sub = about.into();
+        row.tone = light;
+        row.id = id;
+        self.push(row);
+        clicked
+    }
+
     /// Links in as many rows as the width needs (a row of links doesn't
     /// wrap by itself, and one too long pushes the page past the window).
     /// The one clicked, if any.

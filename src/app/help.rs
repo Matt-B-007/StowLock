@@ -24,7 +24,7 @@ pub(super) enum Cmd {
 
 /// Every command: (what it's called, its shortcut, what it does).
 pub(super) const COMMANDS: [(&str, &str, Cmd); 17] = [
-    ("Open a project zip", "Ctrl+O", Cmd::OpenZip),
+    ("Load a zip", "Ctrl+O", Cmd::OpenZip),
     ("Go to Stage", "Ctrl+1", Cmd::Go(Tab::Stage)),
     ("Go to Projects", "Ctrl+2", Cmd::Go(Tab::Projects)),
     ("Go to History", "Ctrl+3", Cmd::Go(Tab::History)),
@@ -130,7 +130,7 @@ impl App {
                 if self.busy.is_some() {
                     self.toast("Please wait for the current step to finish.");
                 } else if self.session.stage.is_none() {
-                    self.toast("Load a project zip first: there's nothing to check yet.");
+                    self.toast("Load a zip first: there's nothing to check yet.");
                 } else {
                     self.tab = Tab::Stage;
                     self.recheck();
@@ -364,7 +364,7 @@ mod tests {
                 .map(|c| c.0)
                 .collect::<Vec<String>>()
         };
-        assert_eq!(names("zip"), ["Open a project zip"]);
+        assert_eq!(names("zip"), ["Load a zip"]);
         assert_eq!(names("SETTINGS"), ["Open Settings"]);
         assert!(names("tour take").iter().any(|n| n == "Take the tour"));
         assert!(names("ctrl+3").iter().any(|n| n == "Go to History"));

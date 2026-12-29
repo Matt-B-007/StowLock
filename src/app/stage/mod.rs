@@ -418,7 +418,7 @@ impl App {
             }
             // Another zip is a new row; this one carries on.
             if can_add {
-                pick |= r.button_icon(ui::icon::PLUS, "Add another zip…");
+                pick |= r.button_icon(ui::icon::PLUS, "Load a zip…");
             }
         });
         let tag = self.session.tag.trim().to_string();
@@ -744,11 +744,7 @@ impl App {
             d.space(6.0);
             d.row(|r| {
                 r.fill();
-                pick |= r.add(
-                    B::primary("Choose a .zip…  Ctrl+O")
-                        .enabled(idle)
-                        .glow(true),
-                );
+                pick |= r.add(B::primary("Load a zip…  Ctrl+O").enabled(idle).glow(true));
                 r.fill();
             });
             d.space(4.0);
@@ -758,7 +754,7 @@ impl App {
                 toggle = r.link(if more {
                     "Fewer details"
                 } else {
-                    "More ways to add a zip"
+                    "More ways to load a zip"
                 });
                 r.fill();
             });
@@ -806,9 +802,9 @@ impl App {
                             r.text(muted(format!("pushed {}", crate::clock::iso(when))).small());
                         }
                         if r.add(
-                            B::small("Open")
-                                .name(format!("Open {}", p.slug))
-                                .tip("Load it from its folder to check and push again"),
+                            B::small("Open on Stage")
+                                .name(format!("Open {} on Stage", p.slug))
+                                .tip("From its folder, to check and push again"),
                         ) {
                             open = Some(p.clone());
                         }

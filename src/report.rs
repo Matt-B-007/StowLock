@@ -576,6 +576,8 @@ pub fn fold_repeats(lines: &[String]) -> Vec<String> {
 
 /// A prompt for the user's AI when their *project's* tests fail: which tests,
 /// what the failure said, and a request to fix the project (not StowLock).
+pub const PLEASE_FIX: &str = "Please fix the project so these tests pass, without changing behaviour elsewhere. If a test itself is wrong, explain why before changing it, and give me the updated project as a zip.\n";
+
 pub fn project_fix_prompt(summary: &str, output: &[String]) -> String {
     let failures: Vec<String> = output
         .iter()
@@ -607,9 +609,7 @@ pub fn project_fix_prompt(summary: &str, output: &[String]) -> String {
     } else if machine {
         p.push_str("Change the tests so they don't depend on the real machine: give them fakes or fixed values (for example a fake process list or a fixed effects setting). Don't change how the app behaves. Give me the updated project as a zip.\n");
     } else {
-        p.push_str(
-            "Please fix the project so these tests pass, without changing behaviour elsewhere. If a test itself is wrong, explain why before changing it, and give me the updated project as a zip.\n",
-        );
+        p.push_str(PLEASE_FIX);
     }
     p
 }

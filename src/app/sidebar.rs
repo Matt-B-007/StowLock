@@ -79,38 +79,16 @@ impl App {
             self.scroll_top = true;
         }
         d.space(10.0);
-        let signed_in = self.env.login.clone();
-        let who = signed_in
-            .clone()
-            .map(|l| format!("{l} · signed in"))
-            .unwrap_or_else(|| "Not signed in".into());
-        // The sidebar is narrow and a link doesn't wrap: a long GitHub name
-        // (up to 39 letters) is shortened here; the tip has it in full.
-        let shown = match &signed_in {
-            Some(l) if who.chars().count() > 24 => {
-                let short: String = l.chars().take(20).collect();
-                if short.len() < l.len() {
-                    format!("{short}…")
-                } else {
-                    short
-                }
-            }
-            _ => who.clone(),
+        // The same shape as the rows above it, with a light for its icon.
+        let (light, who, about) = match &self.env.login {
+            Some(l) => ("ok", l.clone(), format!("{l}, signed in: GitHub account")),
+            None => (
+                doc::WARNING,
+                "Not signed in".to_string(),
+                "Not signed in: GitHub account".to_string(),
+            ),
         };
-        let mut open = false;
-        d.row(|r| {
-            r.orb(if signed_in.is_some() {
-                "ok"
-            } else {
-                doc::WARNING
-            });
-            open = r.add(
-                B::link(&shown)
-                    .name(format!("{who}: GitHub account"))
-                    .tip(format!("{who}: GitHub account")),
-            );
-        });
-        if open {
+        if d.nav_light(light, &who, &about) {
             self.open_account_settings();
         }
     }
@@ -279,11 +257,6 @@ impl App {
                 "Check for a newer Rust once a day",
                 "Uses rustup.",
             );
-            d.setting_switch(
-                &mut self.config.desktop_notifications,
-                "Desktop notifications",
-                "When checks, a push or GitHub's build finish while StowLock isn't in front.",
-            );
             d.space(4.0);
             if self.folded(d, "updates-advanced", "Advanced", "Update source") {
                 d.setting("Update source", "The repo StowLock updates from.", |r| {
@@ -324,7 +297,7 @@ impl App {
                 let help = if self.config.use_xwayland {
                     "So zips can be dropped on the window. Takes effect the next time StowLock starts. If text looks soft with display scaling, turn on KDE's System Settings › Display & Monitor › Legacy applications (X11): \"Apply scaling themselves\"."
                 } else {
-                    "Native Wayland is sharp at any scaling, but dropping zips won't work (Ctrl+V, Choose a .zip and Downloads still do). Takes effect the next time StowLock starts."
+                    "Native Wayland is sharp at any scaling, but dropping zips won't work (Ctrl+V, Load a zip and Downloads still do). Takes effect the next time StowLock starts."
                 };
                 d.setting_switch(&mut self.config.use_xwayland, "Open through XWayland", help);
             }

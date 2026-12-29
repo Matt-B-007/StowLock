@@ -95,13 +95,13 @@ impl App {
             if ready_n > 1 {
                 push_all = r.primary(&format!("Push all ready ({ready_n})…"), true);
             }
-            add = r.button_icon(ui::icon::PLUS, "Add another zip…");
+            add = r.button_icon(ui::icon::PLUS, "Load a zip…");
         });
         d.space(8.0);
         if rows.is_empty() {
             d.card(|d| {
                 d.text(muted(
-                    "Nothing going on. Add a zip, or drop several onto the window: each gets its own row.",
+                    "Nothing going on. Load a zip, or drop several onto the window: each gets its own row.",
                 ));
             });
         }

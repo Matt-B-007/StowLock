@@ -38,7 +38,7 @@ impl App {
                         .strong(),
                     );
                     r.fill();
-                    show = r.button("Show");
+                    show = r.button("Open on Stage");
                 });
             });
             if show {
@@ -53,7 +53,7 @@ impl App {
                 d.row(|r| {
                     for rec in &today {
                         if r.add(
-                            B::small(&rec.chip()).name(format!("Open {} on GitHub", rec.chip())),
+                            B::small(&rec.chip()).name(format!("View {} on GitHub", rec.chip())),
                         ) {
                             open = Some(rec.github_url.clone());
                         }
@@ -111,7 +111,9 @@ impl App {
                     }
                     r.fill();
                 });
-                if let Some(v) = &here {
+                // (A finished one opens from its folder, with the button below.)
+                let live = here.as_ref().filter(|v| v.state != slots::SlotState::Done);
+                if let Some(v) = &live {
                     d.row(|r| {
                         r.orb(v.state.light());
                         r.text(t(format!("Active: {}", v.state.words())).tone(v.state.tone()));
@@ -166,7 +168,7 @@ impl App {
                         open_url = Some(p.dir.display().to_string());
                     }
                     if let Some(url) = &p.remote {
-                        if r.add(B::button("Open on GitHub").name(format!("Open {} on GitHub", p.slug))) {
+                        if r.add(B::button("View on GitHub").name(format!("View {} on GitHub", p.slug))) {
                             open_url = Some(
                                 url.trim_end_matches(".git")
                                     .replace("git@github.com:", "https://github.com/"),
@@ -176,11 +178,11 @@ impl App {
                     if p.archives > 0 && r.add(B::button("Open archive").name(format!("Open the archive of {}", p.slug))) {
                         open_url = Some(archive_root.join(&p.slug).display().to_string());
                     }
-                    if r.add(
-                        B::button("Load")
+                    if live.is_none() && r.add(
+                        B::button("Open on Stage")
                             .enabled(idle)
-                            .name(format!("Load {}", p.slug))
-                            .tip("Open in Stage & Push to try, re-check and push edits made by hand"),
+                            .name(format!("Open {} on Stage", p.slug))
+                            .tip("From its folder, to try it, check it and push edits made by hand"),
                     ) {
                         load = Some(p.clone());
                     }
@@ -343,7 +345,7 @@ impl App {
         let (mut open, mut ask) = (false, false);
         d.row(|r| {
             r.text(t(format!("{time:>w$}")).mono().muted());
-            open = r.add(B::link(&rec.slug).name(format!("Open {} on GitHub", rec.slug)));
+            open = r.add(B::link(&rec.slug).name(format!("View {} on GitHub", rec.slug)));
             if let Some(tag) = &rec.tag {
                 r.badge(
                     tag,

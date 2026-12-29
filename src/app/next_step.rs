@@ -138,7 +138,7 @@ impl App {
             Next::FinishRelease => "Finish the release".into(),
             Next::CopyBuildPrompt => "Copy fix prompt for AI".into(),
             Next::RerunBuild => "Re-run on GitHub".into(),
-            Next::AddZip => "Add another zip…".into(),
+            Next::AddZip => "Load a zip…".into(),
         }
     }
 

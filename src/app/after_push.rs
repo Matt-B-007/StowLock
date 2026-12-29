@@ -127,7 +127,7 @@ impl App {
             d.row(|r| {
                 r.text(muted("You'll get a desktop notification when it's done.").small());
                 if url.is_some() {
-                    watch = r.link("Watch the build");
+                    watch = r.link("View the build");
                 }
                 r.fill();
             });
@@ -213,11 +213,22 @@ impl App {
     }
 
     /// The build failed: where, what GitHub's log says, and what to do.
-    fn build_failed_card(&mut self, d: &mut Doc, w: &BuildWatch, url: &str, step: &str, log: &str) {
+    pub(super) fn build_failed_card(
+        &mut self,
+        d: &mut Doc,
+        w: &BuildWatch,
+        url: &str,
+        step: &str,
+        log: &str,
+    ) {
         let idle = self.busy.is_none();
         let rc = self.redact_ctx();
         let confirming = self.confirm_remove_tag;
         let lines_open = !self.folds.contains("gh-log-hidden");
+        // (A question that's been asked stays in sight.)
+        let more_was = self.folds.contains("build-more");
+        let mut more = more_was || confirming;
+        let more_was = more;
         let (
             mut copy_ai,
             mut rerun,
@@ -261,34 +272,42 @@ impl App {
                                     .tip("Re-runs only the failed jobs, then StowLock watches again"),
                             );
                         }
-                        open_log = r.button_icon(ui::icon::EXTERNAL, "Open the build log");
-                        again = r.add(B::link("Check again").tip("If you re-ran it on GitHub yourself"));
+                        open_log = r.button_icon(ui::icon::EXTERNAL, "View the build");
+                        if r.add(more_button(more)) {
+                            more = !more;
+                        }
                     });
-                    // Taking the release down: set apart, below a line, with
-                    // what it's for.
-                    d.space(6.0);
-                    d.divider();
+                    if !more {
+                        return;
+                    }
+                    // Taking the release down, with what it's for.
                     if let Some(tag) = w.tag.clone() {
+                        d.space(4.0);
+d.divider();
                         d.text(muted(format!(
                             "Shouldn't {tag} stay up? Take the release down, fix it and reuse the same version."
                         )));
                     }
-                    d.row(|r| {
+                    d.row_wrap(|r| {
                         if let Some(tag) = w.tag.clone() {
                             if confirming {
                                 delete = r.add(B::danger(&format!("Delete {tag} from GitHub")));
-                                cancel = r.small("Cancel");
+                                cancel = r.button("Cancel");
                             } else {
                                 ask = r.add(B::danger("Delete release and tag…"));
                             }
                         }
                         keep = r.add(if w.tag.is_some() {
-                    B::small("Keep it").tip("Leave the release up and close this")
-                } else {
-                    B::small("Close this")
-                });
+                            B::button("Keep it").tip("Leave the release up and close this")
+                        } else {
+                            B::button("Close this")
+                        });
+                        again = r.add(B::button("Check again").tip("If you re-ran it on GitHub yourself"));
                     });
                 });
+        if more != more_was {
+            self.toggle_fold("build-more");
+        }
         if toggle {
             if lines_open {
                 self.folds.insert("gh-log-hidden");
@@ -473,12 +492,25 @@ fn build_jobs(d: &mut Doc, jobs: &[crate::github::JobProgress]) {
 }
 
 /// What Copy fix prompt for AI copies (before private things are hidden).
+/// What isn't needed most of the time, one click away.
+pub(super) fn more_button(open: bool) -> B {
+    B::button(if open { "Less" } else { "More" })
+}
+
 fn build_fix_prompt(step: &str, log: &str) -> String {
-    let lines: Vec<String> = log.lines().map(|l| l.to_string()).collect();
+    let said: String = crate::logbook::key_lines(log, 40)
+        .iter()
+        .map(|l| format!("  {l}\n"))
+        .collect();
+    let said = if said.is_empty() {
+        String::new()
+    } else {
+        format!("What GitHub's log says:\n{said}")
+    };
     format!(
-                        "My project built and passed its tests on my computer, but GitHub's build failed at: {step}\n\n{}",
-                        report::project_fix_prompt("GitHub Actions build failed", &lines)
-                    )
+        "My project built and passed its tests on my computer, but GitHub's build failed at: {step}\n\n{said}{}",
+        report::PLEASE_FIX
+    )
 }
 
 #[cfg(test)]
@@ -506,5 +538,38 @@ mod tests {
             "Running · step 4 of 9 · cargo test"
         );
         assert_eq!(say("queued", "", 0), "Waiting");
+    }
+
+    /// StowLock's own beta.22: Arch's makepkg says which package is missing
+    /// on a line of its own, and the prompt left it out.
+    #[test]
+    fn the_fix_prompt_names_a_missing_package() {
+        let line = |m: &str| format!("Arch\tBuild the package\t2026-12-29T19:08:05.8181329Z {m}");
+        let log = [
+            "==> Making package: app 1-1",
+            "==> Checking runtime dependencies...",
+            "==> Missing dependencies:",
+            "  -> gcc-libs",
+            "  -> other>=2",
+            "==> Checking buildtime dependencies...",
+            "==> ERROR: Could not resolve all dependencies.",
+            "##[error]Process completed with exit code 8.",
+        ]
+        .map(line)
+        .join("\n");
+        let p = super::build_fix_prompt("Arch (Build the package)", &log);
+        for want in [
+            "-> gcc-libs",
+            "-> other>=2",
+            "Could not resolve",
+            "as a zip",
+        ] {
+            assert!(p.contains(want), "{want}: {p}");
+        }
+        // Only the messages, and nothing about StowLock's own checks failing.
+        assert!(!p.contains("2026-12-29T"), "{p}");
+        assert!(!p.contains("before pushing"), "{p}");
+        let apt = line("E: Unable to locate package libfoo-dev");
+        assert!(super::build_fix_prompt("x", &apt).contains("libfoo-dev"));
     }
 }

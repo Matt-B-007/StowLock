@@ -73,7 +73,7 @@ impl App {
             let n = self.slot_count();
             d.text(muted(if n > 0 {
                 format!(
-                    "{} in the list. Add another zip, or pick one in the sidebar.",
+                    "{} in the list. Load another zip, or pick one in the sidebar.",
                     util::count(n, "project")
                 )
             } else {

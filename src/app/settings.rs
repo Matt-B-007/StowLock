@@ -3,12 +3,13 @@
 use super::*;
 
 /// The Settings sections, in the order they're on the page.
-pub(super) const SETTINGS_SECTIONS: [&str; 8] = [
+pub(super) const SETTINGS_SECTIONS: [&str; 9] = [
     "Updates",
     "Appearance",
     "GitHub account",
     "Folders & defaults",
     "Checks",
+    "Notifications",
     "Privacy",
     "Help",
     "About",
@@ -98,6 +99,8 @@ impl App {
         d.space(8.0);
         self.safety_card(d);
         d.space(8.0);
+        self.notifications_card(d);
+        d.space(8.0);
         self.privacy_card(d);
         d.space(8.0);
         self.help_card(d);
@@ -106,6 +109,24 @@ impl App {
         // Room below the last card, so any section can scroll to the top
         // when it's picked from the list (Help and About couldn't).
         d.space(self.input.window_height.max(600.0) - 120.0);
+    }
+
+    fn notifications_card(&mut self, d: &mut Doc) {
+        self.jump_here(d, "Notifications");
+        let c = &mut self.config;
+        d.card(|d| {
+            d.heading("Notifications");
+            d.setting_switch(
+                &mut c.desktop_notifications,
+                "Desktop notifications",
+                "When checks, a push or GitHub's build finish while StowLock isn't in front.",
+            );
+            d.setting_switch(
+                &mut c.ready_popup,
+                "Pop-up when ready to push",
+                "For a project you're not looking at. Off: the list under Stage still shows it.",
+            );
+        });
     }
 
     fn folders_card(&mut self, d: &mut Doc) {
@@ -279,7 +300,7 @@ impl App {
         let open = self.checks_advanced;
         if d.fold(
             "Advanced",
-            "How many at once, time limit, the pop-up, each GitHub-like setting, container jobs, exact mode",
+            "How many at once, time limit, each GitHub-like setting, container jobs, exact mode",
             open,
         ) {
             self.checks_advanced = !open;
@@ -322,11 +343,6 @@ impl App {
                     r.number("Test time limit", &mut c.test_timeout_secs, 30, 6 * 3600);
                     r.muted("seconds");
                 });
-                d.setting_switch(
-                    &mut c.ready_popup,
-                    "Pop-up when ready to push",
-                    "Off: the list under Stage still shows it, and a desktop notification when StowLock isn't in front.",
-                );
                 d.space(6.0);
                 d.heading("Match GitHub, one by one");
                 d.setting_switch(
