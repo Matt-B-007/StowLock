@@ -14,8 +14,6 @@ pub(super) enum Cmd {
     Tour,
     /// Show a project from the list.
     Switch(u64),
-    /// Everything going on.
-    Overview,
     /// Push every project that's ready, from one page.
     PushAll,
     /// Run the checks again on the project on screen.
@@ -23,11 +21,15 @@ pub(super) enum Cmd {
 }
 
 /// Every command: (what it's called, its shortcut, what it does).
-pub(super) const COMMANDS: [(&str, &str, Cmd); 17] = [
+pub(super) const COMMANDS: [(&str, &str, Cmd); 16] = [
     ("Load a zip", "Ctrl+O", Cmd::OpenZip),
-    ("Go to Stage", "Ctrl+1", Cmd::Go(Tab::Stage)),
-    ("Go to Projects", "Ctrl+2", Cmd::Go(Tab::Projects)),
-    ("Go to History", "Ctrl+3", Cmd::Go(Tab::History)),
+    ("Go to Projects", "Ctrl+1", Cmd::Go(Tab::Projects)),
+    ("Go to the open project", "Ctrl+2", Cmd::Go(Tab::Stage)),
+    (
+        "Go to All releases (history)",
+        "Ctrl+3",
+        Cmd::Go(Tab::History),
+    ),
     ("Go to Health", "Ctrl+4", Cmd::Go(Tab::Health)),
     ("Write a bug report", "Ctrl+5", Cmd::Go(Tab::Report)),
     ("Open Settings", "Ctrl+,", Cmd::Go(Tab::Settings)),
@@ -36,7 +38,6 @@ pub(super) const COMMANDS: [(&str, &str, Cmd); 17] = [
     ("Keyboard shortcuts", "F1", Cmd::Shortcuts),
     ("Take the tour", "", Cmd::Tour),
     ("Push (on the review screen)", "Ctrl+Enter", Cmd::Shortcuts),
-    ("Everything going on", "", Cmd::Overview),
     ("Push all ready projects", "", Cmd::PushAll),
     ("Re-check this project", "", Cmd::Recheck),
     ("Next project in the list", "Alt+Down", Cmd::Shortcuts),
@@ -50,16 +51,16 @@ pub(super) const TOUR: [(&str, &str); 6] = [
         "StowLock turns a project zip into a tested GitHub release. This short tour shows where things are. You can take it again any time from Settings › Help.",
     ),
     (
-        "Stage",
-        "Drop a zip here (or press Ctrl+O). StowLock unpacks it into its project folder, runs the same checks GitHub will, and scans for secrets before anything is pushed.",
-    ),
-    (
         "Projects",
-        "Everything in your workspace and on GitHub, plus any stagings you didn't push. Nothing is lost until you delete it.",
+        "This is home. Drop a zip here (or press Ctrl+O). What you're working on is at the top, with its next step; everything else in your workspace is below.",
     ),
     (
-        "History and Health",
-        "History lists every push and archive. Health shows what's working, the tools you have, and anything that needs fixing.",
+        "A project's page",
+        "StowLock unpacks the zip into its project folder, runs the same checks GitHub will, and scans for secrets before anything is pushed. The green button at the bottom right is always the next thing to do.",
+    ),
+    (
+        "Releases and Health",
+        "Each project's page lists its releases, and All releases has every project's. Health shows up in the sidebar only when something needs fixing.",
     ),
     (
         "Settings and help",
@@ -107,9 +108,10 @@ impl App {
                 self.open_bug_report();
                 self.tab = Tab::Report;
             }
-            Cmd::Go(Tab::Projects) => {
-                self.refresh_attempts();
-                self.tab = Tab::Projects;
+            Cmd::Go(Tab::Projects) => self.go_home(),
+            Cmd::Go(Tab::Stage) if !slots::has_project(&self.session) => {
+                self.toast("No project is open: open one here, or load a zip.");
+                self.go_home();
             }
             Cmd::Go(t) => self.tab = t,
             Cmd::OpenZip => self.pick_zip(),
@@ -121,10 +123,6 @@ impl App {
             Cmd::Shortcuts => self.show_shortcuts = true,
             Cmd::Tour => self.tour_step = Some(0),
             Cmd::Switch(id) => self.select_slot(id),
-            Cmd::Overview => {
-                self.tab = Tab::Overview;
-                self.scroll_top = true;
-            }
             Cmd::PushAll => self.open_push_all(),
             Cmd::Recheck => {
                 if self.busy.is_some() {
@@ -162,8 +160,8 @@ impl App {
             self.run_cmd(Cmd::Go(Tab::Settings));
         }
         let tabs = [
-            Tab::Stage,
             Tab::Projects,
+            Tab::Stage,
             Tab::History,
             Tab::Health,
             Tab::Report,
@@ -200,10 +198,8 @@ impl App {
 
     pub(super) fn end_tour(&mut self) {
         self.tour_step = None;
-        // Not signed in yet: the tour ends on the GitHub account panel.
-        if !self.env.ready() {
-            self.tab = Tab::Settings;
-        }
+        // Home, which asks you to sign in if that's still to do.
+        self.tab = Tab::Projects;
         if !self.config.tour_seen {
             self.config.tour_seen = true;
             self.save_config();
@@ -278,10 +274,9 @@ impl App {
                 self.tour_step = Some(s);
                 // Show the part of the window each card talks about.
                 self.tab = match s {
-                    2 => Tab::Projects,
-                    3 => Tab::Health,
+                    3 => Tab::History,
                     4 => Tab::Settings,
-                    _ => Tab::Stage,
+                    _ => Tab::Projects,
                 };
             }
             Some(None) => self.end_tour(),
@@ -367,7 +362,9 @@ mod tests {
         assert_eq!(names("zip"), ["Load a zip"]);
         assert_eq!(names("SETTINGS"), ["Open Settings"]);
         assert!(names("tour take").iter().any(|n| n == "Take the tour"));
-        assert!(names("ctrl+3").iter().any(|n| n == "Go to History"));
+        assert!(names("ctrl+3")
+            .iter()
+            .any(|n| n.starts_with("Go to All releases")));
         assert!(names("nothing like this").is_empty());
         assert_eq!(names("").len(), COMMANDS.len());
     }

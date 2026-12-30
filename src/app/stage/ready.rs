@@ -74,8 +74,8 @@ impl App {
         d.space(8.0);
     }
 
-    /// The side panel: this release, what to do when a check fails, and the
-    /// project's last pushes.
+    /// The side panel: what to do when a check fails, and what's new since
+    /// the last version.
     pub(in crate::app) fn release_panel(&mut self, d: &mut Doc) {
         let s = self.session.clone();
         let failed = s
@@ -126,28 +126,6 @@ impl App {
                 }
                 if let Some(ch) = changes {
                     fact(d, "Changes", t(ch.summary()));
-                }
-            });
-        }
-        let pushes: Vec<PushRecord> = self
-            .history
-            .pushes
-            .iter()
-            .rev()
-            .filter(|r| r.slug.eq_ignore_ascii_case(&s.slug))
-            .take(3)
-            .cloned()
-            .collect();
-        if !pushes.is_empty() {
-            d.card(|d| {
-                d.heading("Last pushes");
-                for r in &pushes {
-                    d.row(|row| {
-                        row.icon(ui::icon::CHECK, doc::SUCCESS);
-                        row.text(t(r.tag.clone().unwrap_or_else(|| "(no tag)".into())).mono());
-                        row.fill();
-                        row.text(muted(r.when()).small());
-                    });
                 }
             });
         }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! After a push: GitHub's build (its countdown, and how it ended) and a
 //! release that wasn't finished. Also going back a version and signing in.
+use super::stage::jobs_line;
 use super::*;
 
 /// Seconds as "3:48".
@@ -13,21 +14,6 @@ fn now_secs() -> i64 {
 }
 
 impl App {
-    /// "3:48" while GitHub builds the last push, when there's a history to
-    /// estimate from (for the sidebar).
-    pub(super) fn build_countdown(&self) -> Option<String> {
-        let w = self.build.as_ref()?;
-        if w.dismissed || !matches!(w.status, None | Some(crate::github::Build::Running { .. })) {
-            return None;
-        }
-        let left = w.progress.as_ref()?.secs_left(now_secs())?;
-        Some(if left == 0 {
-            "soon".into()
-        } else {
-            clock(left)
-        })
-    }
-
     /// After a push: a release that wasn't finished, and GitHub's build.
     pub(super) fn after_push_cards(&mut self, d: &mut Doc) {
         // The tag is on GitHub but the release failed.
@@ -223,6 +209,9 @@ impl App {
     ) {
         let idle = self.busy.is_none();
         let rc = self.redact_ctx();
+        let jobs = finished_jobs(w);
+        let failed = jobs.iter().filter(|j| j.1 == Some(false)).count();
+        let why = crate::cause::of("", log, failed.max(1));
         let confirming = self.confirm_remove_tag;
         let lines_open = !self.folds.contains("gh-log-hidden");
         // (A question that's been asked stays in sight.)
@@ -243,7 +232,14 @@ impl App {
             false, false, false, false, false, false, false, false, false,
         );
         d.banner(doc::ERROR, |d| {
-                    d.text(t(format!("GitHub's build failed at {step}")).strong().tone(doc::ERROR));
+                    match &why {
+                        Some(why) => {
+                            d.text(t(why).heading().tone(doc::ERROR));
+                            d.text(muted(format!("GitHub's build failed at {step}")));
+                        }
+                        None => d.text(t(format!("GitHub's build failed at {step}")).strong().tone(doc::ERROR)),
+                    }
+                    jobs_line(d, &jobs);
                     if crate::github::looks_transient(log) {
                         d.text(t("This looks like a passing problem on GitHub's side (a download or network error), not your project. Re-run it first.").tone(doc::WARNING));
                     } else if w.local_passed {
@@ -278,6 +274,7 @@ impl App {
                         }
                     });
                     if !more {
+                        self.tries_list(d);
                         return;
                     }
                     // Taking the release down, with what it's for.
@@ -304,6 +301,7 @@ d.divider();
                         });
                         again = r.add(B::button("Check again").tip("If you re-ran it on GitHub yourself"));
                     });
+                    self.tries_list(d);
                 });
         if more != more_was {
             self.toggle_fold("build-more");
@@ -459,6 +457,20 @@ fn job_words(j: &crate::github::JobProgress) -> String {
 }
 
 /// A lane for each of the build's jobs.
+/// GitHub's jobs and whether each passed (None: skipped or cut short).
+pub(super) fn finished_jobs(w: &BuildWatch) -> Vec<(String, Option<bool>)> {
+    let went = |j: &crate::github::JobProgress| match j.conclusion.as_str() {
+        "success" => Some(true),
+        "failure" | "timed_out" => Some(false),
+        _ => None,
+    };
+    w.progress
+        .iter()
+        .flat_map(|p| &p.jobs)
+        .map(|j| (j.name.clone(), went(j)))
+        .collect()
+}
+
 fn build_jobs(d: &mut Doc, jobs: &[crate::github::JobProgress]) {
     // Before GitHub lists its jobs: a lane where the first
     // one will be, the same height.
@@ -491,12 +503,12 @@ fn build_jobs(d: &mut Doc, jobs: &[crate::github::JobProgress]) {
     }
 }
 
-/// What Copy fix prompt for AI copies (before private things are hidden).
 /// What isn't needed most of the time, one click away.
 pub(super) fn more_button(open: bool) -> B {
     B::button(if open { "Less" } else { "More" })
 }
 
+/// What Copy fix prompt for AI copies (before private things are hidden).
 fn build_fix_prompt(step: &str, log: &str) -> String {
     let said: String = crate::logbook::key_lines(log, 40)
         .iter()

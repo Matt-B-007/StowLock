@@ -270,8 +270,17 @@ impl App {
         self.recompute_mode();
     }
 
-    /// Load an existing workspace project (to try, re-check and push edits made by hand).
+    /// Load an existing workspace project and check it (to push edits made
+    /// by hand).
     pub(super) fn load_project(&mut self, p: &ProjectInfo) {
+        if self.open_project(p) {
+            self.recheck();
+        }
+    }
+
+    /// An existing project's page, from its folder: its releases, and
+    /// checking and pushing what's there now. Nothing runs yet.
+    pub(super) fn open_project(&mut self, p: &ProjectInfo) -> bool {
         let mut s = Session::new(&self.config);
         s.slug = p.slug.clone();
         s.owner = self
@@ -293,6 +302,7 @@ impl App {
         s.run_cmd = st.run_command.clone();
         s.pass_env = ProjectsState::load(&self.paths).get(&p.slug).pass_env;
         s.stage = Some(Arc::new(st));
+        s.looking = true;
         // The folder is the project itself: it takes over its row in the list
         // (no "replace?" question), unless that row is busy.
         let same = self
@@ -307,7 +317,7 @@ impl App {
                 ) =>
             {
                 self.toast(&format!("{} is busy; try again when it's done.", v.slug));
-                return;
+                return false;
             }
             Some(v) => {
                 self.select_slot(v.id);
@@ -326,7 +336,8 @@ impl App {
         self.log
             .begin_run(&format!("Re-check {}", self.session.slug));
         self.tab = Tab::Stage;
-        self.recheck();
+        self.scroll_top = true;
+        true
     }
 
     pub(super) fn recompute_mode(&mut self) {
@@ -599,6 +610,7 @@ impl App {
         };
         let slug = self.session.slug.clone();
         self.session.checks = None;
+        self.session.looking = false;
         // The workflow may have changed (a fixed zip, or an edit by hand).
         self.session.jobs = None;
         self.session.rechecking = jobs.clone();
@@ -960,8 +972,14 @@ impl App {
                         last_err = e.lines().next().unwrap_or("").to_string();
                     }
                 }
-                if matches!(r, Ok(Build::Running { .. })) {
-                    if let Ok(p) = gh.build_progress(&owner, &slug, &commit, &known) {
+                // Once more when it fails: which jobs those were.
+                let failed = matches!(r, Ok(Build::Failed { .. }));
+                if failed || matches!(r, Ok(Build::Running { .. })) {
+                    if let Some(p) = gh
+                        .build_progress(&owner, &slug, &commit, &known)
+                        .ok()
+                        .filter(|p| !failed || !p.jobs.is_empty())
+                    {
                         known.extend(p.typicals.iter().cloned());
                         Self::send(
                             &tx,

@@ -225,12 +225,10 @@ pub(crate) fn mark_important(lines: &[&str]) -> Vec<bool> {
     keep
 }
 
-/// The lines that matter in a long log (errors, failures and the lines just
-/// before a verdict), at most `max`, newest kept. GitHub's log lines start
-/// with "job\tstep\ttime": only the message is kept.
-pub fn key_lines(log: &str, max: usize) -> Vec<String> {
-    let owned: Vec<String> = log
-        .lines()
+/// Each line's message alone: GitHub's log lines start with
+/// "job\tstep\ttime", and its own markers ("##[error]").
+pub fn messages(log: &str) -> Vec<String> {
+    log.lines()
         .map(|l| {
             let m = l.rsplit('\t').next().unwrap_or(l);
             // "2026-11-27T12:00:00.1234567Z message"
@@ -244,7 +242,14 @@ pub fn key_lines(log: &str, max: usize) -> Vec<String> {
                 .unwrap_or(m)
                 .to_string()
         })
-        .collect();
+        .collect()
+}
+
+/// The lines that matter in a long log (errors, failures and the lines just
+/// before a verdict), at most `max`, newest kept. GitHub's log lines start
+/// with "job\tstep\ttime": only the message is kept.
+pub fn key_lines(log: &str, max: usize) -> Vec<String> {
+    let owned = messages(log);
     let msgs: Vec<&str> = owned.iter().map(String::as_str).collect();
     let keep = mark_important(&msgs);
     let picked: Vec<String> = msgs

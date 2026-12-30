@@ -60,6 +60,9 @@ impl App {
                     cmd = Some(help::Cmd::Go(Tab::Report));
                 }
                 news = r.button_icon(ui::icon::EXTERNAL, "What's new");
+                if r.button_icon(ui::icon::ACTIVITY, "Health and self-test") {
+                    cmd = Some(help::Cmd::Go(Tab::Health));
+                }
             });
         });
         if find {
@@ -124,7 +127,7 @@ impl App {
             d.setting_switch(
                 &mut c.ready_popup,
                 "Pop-up when ready to push",
-                "For a project you're not looking at. Off: the list under Stage still shows it.",
+                "For a project you're not looking at. Off: Projects still shows it.",
             );
         });
     }
@@ -149,7 +152,7 @@ impl App {
             d.setting_switch(
                 &mut c.watch_downloads,
                 "Offer new zips from a folder",
-                "A zip that finishes downloading there is offered at the top of Stage.",
+                "A zip that finishes downloading there is offered at the top of Projects.",
             );
             if c.watch_downloads {
                 d.setting("Folder to watch", "Empty: your Downloads folder.", |r| {
@@ -466,7 +469,7 @@ impl App {
             d.setting("Logs and reports", "Removes every log and saved report now.", |r| {
                 clear_logs = r.danger(ui::icon::TRASH, "Clear logs and reports");
             });
-            d.setting("Push history", "Empties the History screen.", |r| {
+            d.setting("Push history", "Empties All releases, and each project's tries.", |r| {
                 clear_history = r.danger(ui::icon::TRASH, "Clear push history");
             });
             d.space(4.0);
@@ -495,6 +498,7 @@ impl App {
         if clear_history {
             let _ = History::clear(&self.paths);
             self.history = History::default();
+            let _ = self.tries.clear(&self.paths);
             self.toast("Push history cleared.");
         }
     }

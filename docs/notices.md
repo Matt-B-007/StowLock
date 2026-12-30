@@ -6,14 +6,14 @@ the same thing everywhere. New messages follow it; a review checks it.
 | Kind | Use it for | Never |
 | --- | --- | --- |
 | **The page itself** (a card, a step's state, a banner) | Where something stands and what to do: "Ready to push", "Can't push yet", a failed check, the GitHub build. It stays until things change. | Repeated in another kind while you're looking at it. |
-| **Pop-up** | A decision about a project you're *not* looking at: projects ready to push while you're elsewhere, a push going through, quitting with work running. | For the project already on screen on Stage: its Ready card says so. |
+| **Pop-up** | A decision about a project you're *not* looking at: projects ready to push while you're elsewhere, a push going through, quitting with work running. | For the project whose page is on screen: its Ready card says so. |
 | **Toast** (bottom corner, a few seconds) | A quick "done" for something you just did: copied, saved, removed. | Shown while a pop-up is open: it waits, then shows when the pop-up closes. Used for anything you must act on. |
 | **Desktop notification** | Something finished while StowLock isn't the window in front: checks passed or failed, a push, a GitHub build. | Shown while StowLock is in front. |
 
 ## In practice
 
 - The checks pass for the project on screen: the **Ready to push** card
-  appears at the top of Stage; the push button is at the bottom right, as
+  appears at the top of its page; the push button is at the bottom right, as
   always. No pop-up.
 - The checks pass for another project, or while you're on another page or
   window: the **ready pop-up** lists it (and every other ready project).

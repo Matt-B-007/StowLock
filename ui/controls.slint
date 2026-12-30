@@ -58,7 +58,7 @@ export component Btn inherits Rectangle {
         if icon != "": Text {
             text: icon; font-family: Theme.icon-font; font-size: compact ? 13px : 15px;
             vertical-alignment: center;
-            color: primary ? Theme.on-accent : kind == "danger" ? Theme.error : Theme.text;
+            color: primary ? Theme.on-accent : kind == "danger" ? Theme.error : kind == "ghost" && root.text != "" ? Theme.accent : Theme.text;
             opacity: enabled ? 1 : 0.5;
         }
         // A button that's only an icon has it in the middle.

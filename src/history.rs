@@ -60,13 +60,6 @@ impl PushRecord {
             &digits[10..12]
         )
     }
-
-    pub fn chip(&self) -> String {
-        match &self.tag {
-            Some(t) => format!("{} {} · {}", self.slug, t, self.time()),
-            None => format!("{} · {}", self.slug, self.time()),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -144,6 +137,5 @@ mod tests {
             h.last_for("old").unwrap().time(),
             crate::clock::hm(&ten.with_timezone(&chrono::Local))
         );
-        assert!(h.today()[0].chip().starts_with("sluice v0.1.0 · "));
     }
 }

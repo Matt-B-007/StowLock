@@ -18,6 +18,7 @@ mod app;
 mod archive;
 mod attempts;
 mod auth;
+mod cause;
 mod cleanup;
 mod clock;
 mod config;
@@ -48,7 +49,10 @@ mod selftest;
 mod shutdown;
 mod signing;
 mod state;
+#[cfg(test)]
+mod still;
 mod tools;
+mod tries;
 mod ui;
 mod uninstall;
 mod updater;

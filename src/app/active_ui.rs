@@ -1,201 +1,93 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The screens for several projects at once: the list under Stage in the
-//! sidebar, Everything going on, the "Ready to push" pop-up and corner
+//! What's going on with several projects at once: Working on, the "Ready to push" pop-up and corner
 //! notice, the newer-zip question, closing with work running, and what the
 //! taskbar and window title show.
 use super::slots::{SlotState, SlotView};
 use super::*;
 
-/// The sidebar shows this many rows; the rest are under "See all".
-const ROWS: usize = 5;
-
 impl App {
-    /// The projects in the list, under Stage in the sidebar.
-    pub(super) fn active_list(&mut self, d: &mut Doc) {
+    /// "Working on": a row for each project in the list, in the order they
+    /// were added, with its next step.
+    pub(super) fn working_on(&mut self, d: &mut Doc) {
         let rows = self.slot_views();
         if rows.is_empty() {
             return;
         }
-        let mut pick: Option<u64> = None;
-        let mut all = false;
-        for v in rows.iter().take(ROWS) {
-            let on = v.current && self.tab == Tab::Stage;
-            if d.slot(
-                v.state.light(),
-                v.state.tone(),
-                &v.slug,
-                &v.state.words(),
-                on,
-                |_| {},
-            ) {
-                pick = Some(v.id);
-            }
-        }
-        if rows.len() > ROWS || rows.len() > 1 {
-            // The ones not shown here may need you.
-            let hidden = rows
-                .iter()
-                .skip(ROWS)
-                .filter(|v| v.state.needs_you())
-                .count();
-            let label = if hidden > 0 {
-                format!(
-                    "See all {} · {hidden} need{} you",
-                    rows.len(),
-                    if hidden == 1 { "s" } else { "" }
-                )
-            } else if rows.len() > ROWS {
-                format!("See all {}", rows.len())
-            } else {
-                "Everything going on".to_string()
-            };
-            d.row(|r| {
-                all = r.link(&label);
-                r.icon(ui::icon::CHEVRON, doc::ACCENT);
-                r.fill();
-            });
-        }
-        d.space(4.0);
-        if let Some(id) = pick {
-            self.select_slot(id);
-        }
-        if all {
-            self.tab = Tab::Overview;
-            self.scroll_top = true;
-        }
-    }
-
-    /// Everything going on: a card for each project in the list.
-    pub(super) fn overview_screen(&mut self, d: &mut Doc) {
-        let rows = self.slot_views();
-        let count = |f: &dyn Fn(&SlotState) -> bool| rows.iter().filter(|v| f(&v.state)).count();
-        let checking = count(&|s| matches!(s, SlotState::Working { .. } | SlotState::Waiting));
-        let building = count(&|s| matches!(s, SlotState::Building { .. }));
-        let needs = count(&|s| s.needs_you());
-        let done = count(&|s| matches!(s, SlotState::Done));
-        // Only the counts that aren't zero.
-        let mut parts = vec![util::count(rows.len(), "project")];
-        for (n, what) in [
-            (checking, "checking".to_string()),
-            (building, "building on GitHub".to_string()),
-            (
-                needs,
-                format!("need{} you", if needs == 1 { "s" } else { "" }),
-            ),
-            (done, "done".to_string()),
-        ] {
-            if n > 0 {
-                parts.push(format!("{n} {what}"));
-            }
-        }
-        d.title("Everything going on", &parts.join(" · "));
         let ready_n = rows.iter().filter(|v| v.state == SlotState::Ready).count();
-        let (mut push_all, mut add) = (false, false);
-        d.row(|r| {
-            if ready_n > 1 {
-                push_all = r.primary(&format!("Push all ready ({ready_n})…"), true);
-            }
-            add = r.button_icon(ui::icon::PLUS, "Load a zip…");
-        });
-        d.space(8.0);
-        if rows.is_empty() {
-            d.card(|d| {
-                d.text(muted(
-                    "Nothing going on. Load a zip, or drop several onto the window: each gets its own row.",
-                ));
-            });
-        }
+        let mut push_all = false;
         let mut open: Option<u64> = None;
         let mut remove: Option<u64> = None;
         let mut cancel: Option<u64> = None;
         let mut check: Option<u64> = None;
-        for v in &rows {
-            d.card_active(v.state.needs_you(), |d| {
+        d.card(|d| {
+            d.heading_with("Working on", |r| {
+                if ready_n > 1 {
+                    push_all = r.primary(&format!("Push all ready ({ready_n})…"), true);
+                }
+            });
+            for (i, v) in rows.iter().enumerate() {
+                if i > 0 {
+                    d.divider();
+                }
                 d.row(|r| {
                     r.orb(v.state.light());
-                    r.text(t(&v.slug).heading().elide());
+                    r.text(t(&v.slug).strong().elide().tip(&v.slug));
                     if !v.tag.is_empty() {
                         r.text(t(&v.tag).mono().small().muted());
                     }
                     r.fill();
-                });
-                d.text(t(v.state.words()).tone(v.state.tone()));
-                if let SlotState::Building {
-                    fraction: Some(f), ..
-                } = v.state
-                {
-                    d.row(|r| r.progress(f, 400));
-                }
-                d.row(|r| {
-                    // The card's next step first, in green when it's waiting on you.
+                    // Its next step. Always clickable: another project being
+                    // busy only means this one waits its turn.
                     match v.state {
                         SlotState::Loaded | SlotState::Stopped => {
-                            // Always clickable: another project being busy
-                            // only means this one waits its turn.
                             if r.add(
-                                B::primary("Stage & check")
+                                B::button("Stage & check")
                                     .name(format!("Stage and check {}", v.slug)),
                             ) {
                                 check = Some(v.id);
                             }
                         }
-                        SlotState::Ready => {
-                            if r.add(
-                                B::primary("Review & push…")
-                                    .name(format!("Review and push {}", v.slug)),
-                            ) {
-                                open = Some(v.id);
-                            }
-                        }
-                        SlotState::ChecksFailed
-                        | SlotState::SecretFound
-                        | SlotState::BuildFailed
-                            if r.button_icon(
-                                ui::icon::SEARCH,
-                                if v.state == SlotState::SecretFound {
-                                    "See what was found"
-                                } else {
-                                    "See what failed"
-                                },
-                            ) =>
+                        SlotState::Working { .. } | SlotState::Waiting
+                            if r.add(B::button("Cancel").name(format!("Cancel {}", v.slug))) =>
                         {
-                            open = Some(v.id);
+                            cancel = Some(v.id);
                         }
                         _ => {}
                     }
-                    if !matches!(
-                        v.state,
-                        SlotState::Ready
-                            | SlotState::ChecksFailed
-                            | SlotState::SecretFound
-                            | SlotState::BuildFailed
-                    ) && r.button("Open")
-                    {
+                    let what = match v.state {
+                        SlotState::Ready => "Review & push…",
+                        SlotState::ChecksFailed | SlotState::BuildFailed => "See what failed",
+                        SlotState::SecretFound => "See what was found",
+                        _ => "Open",
+                    };
+                    if r.add(B::button(what).name(format!("{what} {}", v.slug))) {
                         open = Some(v.id);
                     }
-                    match v.state {
-                        SlotState::Working { .. } | SlotState::Waiting => {
-                            if r.button("Cancel") {
-                                cancel = Some(v.id);
-                            }
-                        }
-                        _ => {
-                            let words = if v.finished {
-                                "Done, remove from list"
-                            } else {
-                                "Remove from list"
-                            };
-                            if r.button(words) {
-                                remove = Some(v.id);
-                            }
-                        }
+                    let busy = matches!(v.state, SlotState::Working { .. } | SlotState::Waiting);
+                    if !busy
+                        && r.add(
+                            B::link("")
+                                .icon(ui::icon::X)
+                                .name(format!("Remove {} from the list", v.slug))
+                                .tip("Take it off the list. Nothing is deleted."),
+                        )
+                    {
+                        remove = Some(v.id);
                     }
                 });
-            });
-        }
-        if add {
-            self.pick_zip();
-        }
+                // Under the name, past the light.
+                d.indented(20, |d| {
+                    d.text(t(v.state.words()).small().tone(v.state.tone()));
+                    if let SlotState::Building {
+                        fraction: Some(f), ..
+                    } = v.state
+                    {
+                        d.row(|r| r.progress(f, 400));
+                    }
+                });
+            }
+        });
+        d.space(8.0);
         if let Some(id) = open {
             let ready = rows
                 .iter()

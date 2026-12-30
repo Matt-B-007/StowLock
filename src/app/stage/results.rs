@@ -9,6 +9,33 @@ fn copy_output_button() -> B {
     )
 }
 
+/// "✓ Ubuntu   ✓ Fedora   ✗ Arch": every job with a tick or a cross (a
+/// circle for one that didn't run). One job alone needs no line.
+pub(in crate::app) fn jobs_line(d: &mut Doc, jobs: &[(String, Option<bool>)]) {
+    if jobs.len() < 2 {
+        return;
+    }
+    // What failed first: with many jobs it's the part that matters.
+    let mut jobs = jobs.to_vec();
+    jobs.sort_by_key(|j| j.1 != Some(false));
+    let hidden = jobs.len().saturating_sub(8);
+    d.row_wrap(|r| {
+        for (name, went) in jobs.iter().take(8) {
+            let (icon, tone) = match went {
+                Some(true) => (ui::icon::CHECK, doc::SUCCESS),
+                Some(false) => (ui::icon::X, doc::ERROR),
+                None => (ui::icon::CIRCLE, doc::MUTED),
+            };
+            r.icon(icon, tone);
+            // (Room before the next one's icon.)
+            r.text(t(format!("{name}\u{a0}\u{a0}")).small().tone(tone));
+        }
+        if hidden > 0 {
+            r.text(muted(format!("and {hidden} more")).small());
+        }
+    });
+}
+
 impl App {
     pub(in crate::app) fn results_card(&mut self, d: &mut Doc) {
         // Before staging: only what's running, if anything.
@@ -122,7 +149,8 @@ impl App {
             .collect::<Vec<_>>()
             .join(" · ");
         let quiet = st.warn_files.is_empty() && st.block_files.is_empty();
-        if !self.fold_section(d, "unpacked", "Unpacked", &unpacked_sum, quiet) {
+        let nothing = quiet && unpacked_sum.is_empty();
+        if !nothing && !self.fold_section(d, "unpacked", "Unpacked", &unpacked_sum, quiet) {
             let mut toggle = false;
             let show = self.session.show_changes;
             d.card(|d| {
@@ -352,20 +380,45 @@ impl App {
             )).small());
         }
         if failed {
-            // A plain headline: what failed, and where.
-            let tests = crate::preflight::failed_tests(&c.tests.tail);
+            // Why, in plain words, when the output says so; otherwise what
+            // failed. And where.
             let jobs = crate::preflight::failed_jobs(&c.tests.tail);
-            let what = match tests.len() {
-                0 => "A check failed".to_string(),
-                1 => "1 test failed".to_string(),
-                n => format!("{n} tests failed"),
-            };
             let place = match jobs.len() {
                 0 => String::new(),
                 1 => format!(" in the {} job", jobs[0]),
                 _ => format!(" in {}", jobs.join(" and ")),
             };
-            d.text(t(format!("{what}{place}")).heading());
+            match crate::cause::of(&c.tests.summary, &c.tests.tail, jobs.len()) {
+                Some(why) => {
+                    d.text(t(why).heading());
+                    if !place.is_empty() {
+                        d.text(muted(format!("Failed{place}")));
+                    }
+                }
+                None => {
+                    let tests = crate::preflight::failed_tests(&c.tests.tail)
+                        .len()
+                        .max(crate::cause::failed_count(&c.tests.summary));
+                    let what = match tests {
+                        0 => "A check failed".to_string(),
+                        n => format!("{} failed", util::count(n, "test")),
+                    };
+                    d.text(t(format!("{what}{place}")).heading());
+                }
+            }
+            // Each job on its own: which passed, which didn't.
+            let each: Vec<(String, Option<bool>)> = crate::cause::jobs_in(&c.tests.summary)
+                .into_iter()
+                .map(|(n, how)| {
+                    let went = match how.as_str() {
+                        "failed" => Some(false),
+                        h if h.starts_with("passed") => Some(true),
+                        _ => None,
+                    };
+                    (n, went)
+                })
+                .collect();
+            jobs_line(d, &each);
         }
         // (The headline above says it when they failed.)
         if !failed {
@@ -381,7 +434,11 @@ impl App {
             // The badge above already says Passed or Skipped.
             format!(
                 "{} · {}",
-                crate::preflight::summary_detail(&c.tests.summary),
+                if failed {
+                    crate::cause::without_jobs(crate::preflight::summary_detail(&c.tests.summary))
+                } else {
+                    crate::preflight::summary_detail(&c.tests.summary).to_string()
+                },
                 crate::clock::took(c.tests.duration.as_millis())
             )
         };
@@ -572,6 +629,9 @@ impl App {
                 self.open_bug_report();
             }
         }
+        if failed {
+            self.tries_list(d);
+        }
         if !c.tests.tail.is_empty() {
             // Open by itself when something failed.
             let key: &'static str = if failed {
@@ -601,6 +661,76 @@ impl App {
                     self.copy_check_output(c);
                 }
             }
+        }
+    }
+
+    /// The project's last tries, newest first, so you can see the problems
+    /// go down. One try alone says nothing the page doesn't.
+    pub(in crate::app) fn tries_list(&mut self, d: &mut Doc) {
+        const SHOWN: usize = 4;
+        let tries: Vec<crate::tries::Try> = self
+            .tries
+            .of(&self.session.slug)
+            .iter()
+            .rev()
+            .cloned()
+            .collect();
+        if tries.len() < 2 {
+            return;
+        }
+        let all = self.folds.contains("tries-all");
+        let n = if all { tries.len() } else { SHOWN };
+        let mut toggle = false;
+        d.space(4.0);
+        d.inset(|d| {
+            d.heading("Tries");
+            for (i, x) in tries.iter().take(n).enumerate() {
+                d.row(|r| {
+                    let when = x.when();
+                    r.text(
+                        t(if i == 0 {
+                            format!("Now · {when}")
+                        } else {
+                            when
+                        })
+                        .small(),
+                    );
+                    let mut about = Vec::new();
+                    about.extend(x.tag.clone());
+                    if x.build.is_some() {
+                        about.push("on GitHub".to_string());
+                    }
+                    if x.partial {
+                        about.push("one job only".to_string());
+                    }
+                    r.text(muted(about.join(" · ")).small().elide());
+                    r.fill();
+                    let tone = if x.problems == 0 {
+                        doc::SUCCESS
+                    } else {
+                        doc::ERROR
+                    };
+                    let mut result = t(x.result()).small().tone(tone);
+                    if let Some(why) = &x.why {
+                        result = result.tip(why.clone());
+                    }
+                    r.text(result);
+                });
+            }
+            if tries.len() > SHOWN {
+                d.row(|r| {
+                    let label = if all {
+                        "Show fewer".to_string()
+                    } else {
+                        format!("Show all {}", tries.len())
+                    };
+                    toggle = r.add(B::link(&label).flush());
+                    r.fill();
+                });
+            }
+        });
+        if toggle {
+            self.toggle_fold("tries-all");
         }
     }
 

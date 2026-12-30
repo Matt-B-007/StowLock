@@ -23,7 +23,9 @@ StowLock is a small native Linux app (all Rust, drawn with Slint) for people who
 
 Built for CachyOS and other Arch-based distributions; it runs on any x86_64 Linux desktop.
 
-<p align="center"><img src="assets/screenshots/stage.png" width="760" alt="The Stage screen: a project whose checks passed, ready to push"></p>
+<p align="center"><img src="assets/screenshots/projects.png" width="760" alt="Projects: what you're working on, and everything else in your workspace"></p>
+
+<p align="center"><img src="assets/screenshots/stage.png" width="760" alt="A project's page: its checks passed, ready to push"></p>
 
 ## What it does
 
@@ -42,11 +44,11 @@ Built for CachyOS and other Arch-based distributions; it runs on any x86_64 Linu
 - **What a check writes isn't pushed.** A `Cargo.lock` or `__pycache__` made while testing is put back afterwards: what goes to GitHub is what was in the zip.
 - **A review page before every push:** where it goes, the version, the files that changed and the release notes, with one button that says exactly what it will do.
 - **A countdown for GitHub's build**, with one row per job and the step it's on.
-- **Several projects at once:** load as many zips as you like. Each gets a row under Stage showing where it is; checks take turns while pushes and GitHub builds carry on, and a pop-up says when one is ready to push: push it right from the pop-up, or several at once, one after another. Finished projects leave the list by themselves a minute later (they're in History).
+- **Several projects at once:** load as many zips as you like. Each gets a row on Projects showing where it is and its next step; checks take turns while pushes and GitHub builds carry on, and a pop-up says when one is ready to push: push it right from the pop-up, or several at once, one after another. Finished projects leave the list by themselves a minute later (they're in All releases).
 - **Container jobs run here too** (an Arch job, say), with podman, and missing Python or Node tools install with one click into StowLock's own tools folder.
-- **Sidebar screens:** Stage, Projects, History and Health, with Settings (help and bug reports included) at the bottom, in a light or dark theme that follows your desktop. Cards, buttons and pictures are rendered in Blender (`assets/blender/render.py`); Settings › Appearance › Plain look switches to flat colours.
+- **Few places to look:** Projects is home, and each project has its own page with its releases. Health shows up only when something needs fixing, and Settings (help and bug reports included) is at the bottom, in a light or dark theme that follows your desktop. Cards, buttons and pictures are rendered in Blender (`assets/blender/render.py`); Settings › Appearance › Plain look switches to flat colours.
 - **Find anything with Ctrl+K**, keyboard shortcuts on F1, and a short tour the first time it opens.
-- A **History** of every push, a **Health** view and a built-in **self-test**.
+- **All releases**: every push of every project, a **Health** view and a built-in **self-test**.
 - **No terminal needed:** installs git and GitHub's `gh` tool through your desktop's password dialog and signs you in with a one-time code in your browser.
 
 ## Languages

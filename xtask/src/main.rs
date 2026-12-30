@@ -14,6 +14,28 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
+/// Draw every screen, large and dark then small and light, and compare each
+/// with its picture in tests/screens (or keep the new ones). Not part of
+/// `check`: other fonts or tools on a machine could change a line.
+fn screens(update: bool) -> u8 {
+    let mode = if update { "update" } else { "check" };
+    for (size, theme) in [("1180x820", "dark"), ("760x640", "light")] {
+        say(&format!("Screens at {size}, {theme}"));
+        let ok = std::process::Command::new("cargo")
+            .args(["test", "--bin", "stowlock", "ui_tests::screens"])
+            .args(["--", "--ignored", "--exact", "app::ui_tests::screens"])
+            .env("STOWLOCK_SCREENS", mode)
+            .env("STOWLOCK_SHOT_SIZE", size)
+            .env("STOWLOCK_SHOT_THEME", theme)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok {
+            return 1;
+        }
+    }
+    0
+}
+
 fn main() -> ExitCode {
     // Always from the repo root (xtask/ is one level down).
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -29,9 +51,10 @@ fn main() -> ExitCode {
     let code = match args.first().map(String::as_str) {
         Some("check") => check::main(&rest),
         Some("sign") => sign::main(&rest),
+        Some("screens") => screens(rest.contains(&"--update")),
         Some("pkgbuild") => pkgbuild::main(&rest),
         _ => {
-            say("Usage: cargo xtask check [SECTION...] | sign ... | pkgbuild TAG BIN OUT");
+            say("Usage: cargo xtask check [SECTION...] | screens [--update] | sign ... | pkgbuild TAG BIN OUT");
             2
         }
     };

@@ -7,7 +7,7 @@ mod ready;
 mod results;
 mod route;
 
-pub(super) use results::container_only_jobs;
+pub(super) use results::{container_only_jobs, jobs_line};
 
 /// The Ready card's one line: "3 jobs passed · 2,263 tests · no secrets ·
 /// 4 min 48 s".
@@ -54,7 +54,7 @@ impl App {
         self.downloads_banner(d);
         // Setup and install reminders belong to Stage, where work starts;
         // Settings has its own account panel. Updates and crashes show anywhere.
-        let home = self.tab == Tab::Stage;
+        let home = matches!(self.tab, Tab::Stage | Tab::Projects);
         if home && self.env.checked && !self.env.ready() && !self.setting_up() {
             let what = if !self.env.git || !self.env.gh {
                 "Git and GitHub's gh tool need to be installed."
@@ -369,30 +369,13 @@ impl App {
         }
     }
 
-    pub(super) fn stage_tab(&mut self, d: &mut Doc, hovering: bool) {
+    /// A project's page.
+    pub(super) fn stage_tab(&mut self, d: &mut Doc) {
+        self.back_home(d);
         self.error_card(d);
         self.rust_notice(d);
-        let has_zip = slots::has_project(&self.session);
         let mut pick = false;
         let mut use_newer: Option<PathBuf> = None;
-        if self.setting_up() {
-            self.setup_page(d);
-            return;
-        }
-        if !has_zip {
-            // Other projects in the list: show them first, then the drop area.
-            if self.busy.is_none() && self.slot_count() > 0 {
-                self.overview_screen(d);
-                d.space(12.0);
-            }
-            self.welcome(d, hovering);
-            // The log drawer waits until there's a project (or you open it
-            // with Ctrl+L).
-            if self.show_log {
-                self.log_drawer(d);
-            }
-            return;
-        }
         if self.session.resumed {
             self.resumed_build(d);
             return;
@@ -405,7 +388,8 @@ impl App {
             self.session.slug.clone()
         };
         let idle = self.busy.is_none() && self.session.queued.is_none();
-        let listed = self.slot_count() > 1 || self.session.outcome.is_some();
+        let listed = !slots::only_looked_at(&self.session, &self.busy)
+            && (self.slot_count() > 1 || self.session.outcome.is_some());
         // (The bottom bar has it once a push has gone well.)
         let can_add = self.next_step() != next_step::Next::AddZip;
         d.title_with(&title, "", |r| {
@@ -483,12 +467,15 @@ impl App {
         };
         let mut line = zip_line;
         if let Some(st) = &self.session.stage {
-            line.push_str(&format!(
-                " · {} · {} · {}",
-                st.stack().name(),
-                util::count(st.files, "file"),
-                util::human_size(st.size)
-            ));
+            line.push_str(&format!(" · {}", st.stack().name()));
+            // (Opened from its folder: nothing was unpacked to count.)
+            if st.files > 0 {
+                line.push_str(&format!(
+                    " · {} · {}",
+                    util::count(st.files, "file"),
+                    util::human_size(st.size)
+                ));
+            }
         }
         d.text(muted(line).small().elide().tip(hover));
         d.space(6.0);
@@ -567,6 +554,7 @@ impl App {
             return;
         }
         self.stage_body(d);
+        self.project_releases(d);
         self.log_drawer(d);
     }
 
@@ -654,7 +642,7 @@ impl App {
     }
 
     /// One thing to do: sign in (or install what that needs).
-    fn setup_page(&mut self, d: &mut Doc) {
+    pub(super) fn setup_page(&mut self, d: &mut Doc) {
         d.title(
             "Welcome to StowLock",
             "It turns a project zip into a tested GitHub release, with your own GitHub account.",
@@ -720,9 +708,12 @@ impl App {
         }
     }
 
-    /// No zip yet: a big place to drop one, and your projects to pick up again.
-    fn welcome(&mut self, d: &mut Doc, hovering: bool) {
-        d.title("Stage", "Turn a project zip into a tested GitHub release.");
+    /// No projects yet: a big place to drop a zip.
+    pub(super) fn welcome(&mut self, d: &mut Doc, hovering: bool) {
+        d.title(
+            "Projects",
+            "Turn a project zip into a tested GitHub release.",
+        );
         d.space(8.0);
         let mut pick = false;
         let idle = self.busy.is_none();
@@ -781,39 +772,6 @@ impl App {
         }
         if pick {
             self.pick_zip();
-        }
-        // Your projects, newest push first: pick one up again from its folder.
-        let mut newest: Vec<&ProjectInfo> = self.projects.iter().collect();
-        newest.sort_by(|a, b| b.last_push.cmp(&a.last_push));
-        let recent: Vec<ProjectInfo> = newest.into_iter().take(5).cloned().collect();
-        if !recent.is_empty() {
-            d.space(12.0);
-            let mut open: Option<ProjectInfo> = None;
-            d.card(|d| {
-                d.heading("Your projects");
-                for p in &recent {
-                    d.row(|r| {
-                        r.text(t(&p.slug).strong());
-                        if let Some(tag) = &p.last_tag {
-                            r.text(t(tag).mono().small().muted());
-                        }
-                        r.fill();
-                        if let Some(when) = &p.last_push {
-                            r.text(muted(format!("pushed {}", crate::clock::iso(when))).small());
-                        }
-                        if r.add(
-                            B::small("Open on Stage")
-                                .name(format!("Open {} on Stage", p.slug))
-                                .tip("From its folder, to check and push again"),
-                        ) {
-                            open = Some(p.clone());
-                        }
-                    });
-                }
-            });
-            if let Some(p) = open {
-                self.load_project(&p);
-            }
         }
     }
 

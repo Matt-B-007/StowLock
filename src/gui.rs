@@ -431,7 +431,10 @@ impl<A: Frames> Shell<A> {
             close_requested: std::mem::take(&mut self.close_requested),
             typing: w.global::<Focus>().get_typing(),
         };
-        let screen = self.app.frame(&mut self.ev, input);
+        #[allow(unused_mut)]
+        let mut screen = self.app.frame(&mut self.ev, input);
+        #[cfg(test)]
+        crate::still::screen(&mut screen);
         self.show(w, &screen);
         let cmds = screen.cmds.clone();
         self.last = screen;

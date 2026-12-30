@@ -299,9 +299,43 @@ impl App {
     }
 
     /// The checks finished.
+    /// Remember how these checks went. (Stopped or skipped ones say nothing
+    /// about the project; nor does running out of time here.)
+    fn keep_try(&mut self, c: &Checks) {
+        let problems = match c.tests.status {
+            TestStatus::Passed => 0,
+            TestStatus::Failed if !c.tests.summary.contains(crate::preflight::TIME_LIMIT) => {
+                crate::cause::problems(&c.tests.summary, &c.tests.tail)
+            }
+            _ => return,
+        };
+        let jobs = crate::preflight::failed_jobs(&c.tests.tail).len();
+        let tag = self.session.tag.trim().to_string();
+        let t = crate::tries::Try {
+            at: util::now_iso(),
+            tag: (!tag.is_empty()).then_some(tag),
+            build: None,
+            problems,
+            why: (problems > 0)
+                .then(|| crate::cause::of(&c.tests.summary, &c.tests.tail, jobs))
+                .flatten(),
+            partial: c.partial,
+        };
+        let slug = self.session.slug.clone();
+        self.add_try(&slug, t);
+    }
+
+    fn add_try(&mut self, slug: &str, t: crate::tries::Try) {
+        if let Err(e) = self.tries.add(&self.paths, slug, t) {
+            self.log
+                .warn("tries", &format!("Couldn't save the tries: {e}"));
+        }
+    }
+
     fn on_checked(&mut self, c: Checks) {
         let ready = c.tests.status == TestStatus::Passed && c.secrets.is_empty() && !c.partial;
         self.keep_job_times(&c);
+        self.keep_try(&c);
         self.session.checks = Some(Arc::new(c));
         self.session.checked_at = Some(Instant::now());
         self.record_health(self.session.mode == Mode::Update);
@@ -502,7 +536,36 @@ impl App {
                     }
                     _ => {}
                 }
+                let ended = match &b {
+                    crate::github::Build::Passed { url } => Some((url.clone(), None)),
+                    crate::github::Build::Failed { url, log, .. } => {
+                        Some((url.clone(), Some(log.clone())))
+                    }
+                    _ => None,
+                };
                 w.status = Some(b);
+                let (slug, tag) = (w.slug.clone(), w.tag.clone());
+                let jobs = after_push::finished_jobs(w)
+                    .iter()
+                    .filter(|j| j.1 == Some(false))
+                    .count();
+                let ours = format!("{}/{}", w.owner, w.slug)
+                    .eq_ignore_ascii_case(&self.config.update_repo);
+                let tagged = w.tag.is_some();
+                if let Some((url, log)) = ended {
+                    let t = crate::tries::Try {
+                        at: util::now_iso(),
+                        tag,
+                        build: Some(url),
+                        problems: match &log {
+                            Some(l) => crate::cause::problems("", l).max(jobs),
+                            None => 0,
+                        },
+                        why: log.and_then(|l| crate::cause::of("", &l, jobs.max(1))),
+                        partial: false,
+                    };
+                    self.add_try(&slug, t);
+                }
                 let note = if failed {
                     Some((
                         "GitHub's build failed",
@@ -517,9 +580,7 @@ impl App {
                     None
                 };
                 // Pushing StowLock itself: offer the new version now.
-                let ours = format!("{}/{}", w.owner, w.slug)
-                    .eq_ignore_ascii_case(&self.config.update_repo);
-                if passed && ours && w.tag.is_some() && self.pacman_pkg.is_none() {
+                if passed && ours && tagged && self.pacman_pkg.is_none() {
                     self.check_updates(true);
                 }
                 if let Some((title, body)) = note {

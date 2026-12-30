@@ -41,6 +41,7 @@ pub mod icon {
     pub const ARCHIVE: &str = "\u{e041}";
     pub const USER: &str = "\u{e19f}";
     pub const CHEVRON: &str = "\u{e06f}";
+    pub const CHEVRON_LEFT: &str = "\u{e06e}";
     pub const PLUS: &str = "\u{e13d}";
     pub const UNDO: &str = "\u{e2a1}";
     pub const SUN: &str = "\u{e178}";

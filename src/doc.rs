@@ -415,12 +415,16 @@ impl<'a> Doc<'a> {
         let room = self.row_room();
         let mut lines: Vec<Vec<ItemSpec>> = vec![Vec::new()];
         let mut used = 0.0;
-        for it in items {
+        let mut after: Vec<f32> = items.iter().skip(1).map(est_item).collect();
+        after.push(0.0);
+        for (it, next) in items.into_iter().zip(after) {
             if it.kind == "fill" {
                 continue;
             }
             let w = est_item(&it);
-            if used + w > room && !lines.last().is_some_and(|l| l.is_empty()) {
+            // An icon goes with the words after it.
+            let need = if it.kind == "icon" { w + 8.0 + next } else { w };
+            if used + need > room && !lines.last().is_some_and(|l| l.is_empty()) {
                 lines.push(Vec::new());
                 used = 0.0;
             }
@@ -684,30 +688,6 @@ impl<'a> Doc<'a> {
         pick
     }
 
-    /// A project in the sidebar's list: its light, name and what it's doing.
-    pub fn slot(
-        &mut self,
-        light: Tone,
-        tone: Tone,
-        name: &str,
-        doing: &str,
-        selected: bool,
-        add: impl FnOnce(&mut Row<'_, 'a>),
-    ) -> bool {
-        let id = self.id("slot", name);
-        let clicked = self.take_click(&id);
-        let mut row = RowSpec::new("slot");
-        row.text = name.into();
-        row.sub = doing.into();
-        row.value = light.into();
-        row.tone = tone;
-        row.on = selected;
-        row.id = id;
-        row.items = self.items(add);
-        self.push(row);
-        clicked
-    }
-
     /// A rendered picture, centred: "hero", "seal", "lock".
     pub fn picture(&mut self, name: &str, width: i32, alt: &str) {
         self.row(|r| {
@@ -746,6 +726,16 @@ impl<'a> Doc<'a> {
             _ => "banner-muted",
         };
         self.group(t, add)
+    }
+
+    /// Rows further in from the left: the words under a name that has a
+    /// light before it, say.
+    pub fn indented(&mut self, px: i32, add: impl FnOnce(&mut Self)) {
+        let start = self.rows.len();
+        add(self);
+        for row in &mut self.rows[start..] {
+            row.indent += px;
+        }
     }
 
     /// A panel inside a card (or on its own).
@@ -846,6 +836,7 @@ pub struct B {
     enabled: bool,
     tip: String,
     glow: bool,
+    flush: bool,
     name: Option<String>,
 }
 
@@ -855,6 +846,7 @@ impl B {
             kind,
             label: label.into(),
             icon: String::new(),
+            flush: false,
             enabled: true,
             tip: String::new(),
             glow: false,
@@ -875,6 +867,12 @@ impl B {
     }
     pub fn link(label: &str) -> Self {
         B::new("ghost", label)
+    }
+    /// A link at the start of a line: its words begin where the lines above
+    /// and below begin.
+    pub fn flush(mut self) -> Self {
+        self.flush = true;
+        self
     }
     pub fn icon(mut self, icon: &str) -> Self {
         self.icon = icon.into();
@@ -1035,6 +1033,7 @@ impl<'d, 'a> Row<'d, 'a> {
             on: b.glow,
             enabled: b.enabled,
             sub: b.name.unwrap_or_default(),
+            style: if b.flush { "flush" } else { "" },
             ..Default::default()
         });
         clicked

@@ -144,8 +144,6 @@ enum Tab {
     Health,
     Report,
     Settings,
-    /// Everything going on: every project in the list.
-    Overview,
 }
 
 enum UpdateState {
@@ -234,6 +232,9 @@ struct Session {
     confirm_at: Option<std::time::Instant>,
     /// When the checks last finished (Push waits a moment after).
     checked_at: Option<std::time::Instant>,
+    /// Opened from its folder to look at: nothing checked or changed yet, so
+    /// it isn\'t something you\'re working on.
+    looking: bool,
     /// "I understand this will be public" for a new public repo.
     public_ack: bool,
     /// The tag as it was last frame (to react to edits and one-click picks).
@@ -303,6 +304,7 @@ impl Session {
             confirm: false,
             confirm_at: None,
             checked_at: None,
+            looking: false,
             public_ack: false,
             last_tag: String::new(),
             older_ack: false,
@@ -458,6 +460,8 @@ pub struct App {
     /// History: show pushes older than 90 days too.
     history_all: bool,
     history: History,
+    /// Each project's last checks and builds, and how many problems.
+    tries: crate::tries::Tries,
     health: HealthState,
     error: Option<(Friendly, String)>,
     toast: Option<(String, Instant)>,
@@ -538,6 +542,8 @@ pub struct App {
     was_focused: bool,
     /// Projects: the folder waiting for "Remove the folder" confirmation.
     confirm_trash_project: Option<String>,
+    /// Projects: the row showing more about itself.
+    expanded_project: Option<String>,
     /// The last update check's result, shown in Settings.
     update_note: Option<String>,
     /// The running check was started with Check now (so say the result).
@@ -608,6 +614,7 @@ impl App {
         }
         let mut app = App {
             history: History::load(&paths),
+            tries: crate::tries::Tries::load(&paths),
             health: HealthState::load(&paths),
             session: Session::new(&config),
             slot_id: 1,
@@ -647,8 +654,8 @@ impl App {
             notice_events: Events::default(),
             busy: None,
             cancel: Arc::new(AtomicBool::new(false)),
-            tab: Tab::Stage,
-            prev_tab: Tab::Stage,
+            tab: Tab::Projects,
+            prev_tab: Tab::Projects,
             env: EnvStatus::default(),
             projects: Arc::new(Vec::new()),
             saved_cache: None,
@@ -727,6 +734,7 @@ impl App {
             existing_open: false,
             was_focused: true,
             confirm_trash_project: None,
+            expanded_project: None,
             update_note: None,
             update_manual: false,
             install_inst: inst,
@@ -768,7 +776,8 @@ impl App {
                     Tab::Report
                 }
                 "settings" => Tab::Settings,
-                _ => Tab::Stage,
+                "stage" => Tab::Stage,
+                _ => Tab::Projects,
             };
             if app.tab == Tab::Projects {
                 app.refresh_attempts();
@@ -945,6 +954,16 @@ impl Frames for App {
         if self.tab == Tab::Projects && self.prev_tab != Tab::Projects {
             self.refresh_project_owners(false);
         }
+        // A project's page needs a project; and one that was only looked at
+        // is let go of when you leave for the list.
+        if self.tab == Tab::Stage && !slots::has_project(&self.session) && self.busy.is_none() {
+            self.tab = Tab::Projects;
+        }
+        if self.tab == Tab::Projects && slots::only_looked_at(&self.session, &self.busy) {
+            self.session = Session::new(&self.config);
+            self.error = None;
+            self.build = None;
+        }
         // Each screen opens at its top.
         let mut scroll_top = std::mem::take(&mut self.scroll_top);
         if self.tab != self.prev_tab {
@@ -1014,24 +1033,13 @@ impl Frames for App {
         // Notices scroll with the page instead of taking room on every screen.
         self.banners(&mut d);
         match self.tab {
-            // Stage draws its own heading: the welcome, or the project.
-            Tab::Stage => self.stage_tab(&mut d, hovering),
-            Tab::Projects => {
-                d.title(
-                    "Projects",
-                    &format!(
-                        "Everything in {} and on GitHub.",
-                        util::tilde(&self.config.workspace())
-                    ),
-                );
-                d.space(8.0);
-                self.projects_tab(&mut d)
-            }
+            // A project's page.
+            Tab::Stage => self.stage_tab(&mut d),
+            Tab::Projects => self.projects_tab(&mut d, hovering),
             Tab::History => self.history_screen(&mut d),
             Tab::Health => self.health_screen(&mut d),
             Tab::Report => self.report_screen(&mut d),
             Tab::Settings => self.settings_screen(&mut d),
-            Tab::Overview => self.overview_screen(&mut d),
         }
         // Stage's side column: beside the page when there's room, else under it.
         if self.tab == Tab::Stage {

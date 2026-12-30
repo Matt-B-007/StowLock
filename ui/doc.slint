@@ -126,6 +126,7 @@ component ItemView inherits Rectangle {
     }
     property <bool> is-btn: it.kind == "button" || it.kind == "primary" || it.kind == "danger" || it.kind == "small" || it.kind == "ghost" || it.kind == "help";
     if is-btn: Btn {
+        x: it.style == "flush" ? -14px : 0px;
         width: parent.width;
         text: it.kind == "help" ? "" : it.text;
         icon: it.kind == "help" ? "\u{e082}" : it.icon;
@@ -401,28 +402,6 @@ export component RowView inherits Rectangle {
                 for it in r.items: ItemView { it: it; act(id) => { root.act(id); } edit(id, v) => { root.edit(id, v); } hover(t, x, y, on) => { root.hover(t, x, y, on); } }
             }
             na := TouchArea { mouse-cursor: pointer; clicked => { root.act(r.id); } }
-        }
-
-        if r.kind == "slot": Rectangle {
-            min-height: 44px;
-            border-radius: 10px;
-            background: r.on ? Theme.accent-soft.with-alpha(0.8) : sl.has-hover ? Theme.hover : transparent;
-            accessible-role: button;
-            accessible-label: r.text + ": " + r.sub;
-            accessible-item-selected: r.on;
-            accessible-action-default => { root.act(r.id); }
-            HorizontalLayout {
-                padding-left: 14px; padding-right: 8px; padding-top: 6px; padding-bottom: 6px; spacing: 10px;
-                Orb { tone: r.value; y: (parent.height - 12px) / 2; }
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    alignment: center;
-                    Text { text: r.text; font-family: Theme.strong-font; font-size: Theme.small-size; color: Theme.text; overflow: elide; }
-                    Text { text: r.sub; font-size: Theme.caption-size; color: Theme.tone(r.tone); overflow: elide; }
-                }
-                for it in r.items: ItemView { it: it; act(id) => { root.act(id); } edit(id, v) => { root.edit(id, v); } hover(t, x, y, on) => { root.hover(t, x, y, on); } }
-            }
-            sl := TouchArea { mouse-cursor: pointer; clicked => { root.act(r.id); } }
         }
     }
 }

@@ -152,6 +152,22 @@ pub(super) fn has_project(s: &Session) -> bool {
     s.zip.is_some() || s.stage.is_some() || s.resumed
 }
 
+/// Opened from its folder to look at, with nothing done to it since.
+pub(super) fn only_looked_at(s: &Session, busy: &Option<String>) -> bool {
+    s.looking
+        && busy.is_none()
+        && s.queued.is_none()
+        && s.zip.is_none()
+        && s.checks.is_none()
+        && s.outcome.is_none()
+}
+
+/// Something you're working on: it has a row in the list, and is kept when
+/// another project comes on screen.
+fn listed(s: &Session, busy: &Option<String>) -> bool {
+    busy.is_some() || (has_project(s) && !only_looked_at(s, busy))
+}
+
 fn now_secs() -> i64 {
     chrono::Local::now().timestamp()
 }
@@ -277,7 +293,7 @@ impl App {
         let s = self.parked.remove(i);
         let cur = self.take_current();
         // An empty Stage (no zip) isn't kept as a project of its own.
-        if has_project(&cur.session) || cur.busy.is_some() {
+        if listed(&cur.session, &cur.busy) {
             self.parked.insert(i.min(self.parked.len()), cur);
         }
         self.put_current(s);
@@ -312,7 +328,7 @@ impl App {
     /// on screen stays in the list (unless it was an empty Stage).
     pub(super) fn add_slot(&mut self, s: Session) {
         let cur = self.take_current();
-        if has_project(&cur.session) || cur.busy.is_some() {
+        if listed(&cur.session, &cur.busy) {
             self.parked.push(cur);
         }
         self.next_slot += 1;
@@ -348,7 +364,7 @@ impl App {
             self.replace_ask = Some((v.id, Box::new(s)));
             return;
         }
-        if !has_project(&self.session) && self.busy.is_none() {
+        if !listed(&self.session, &self.busy) {
             self.session = s;
             self.error = None;
             self.build = None;
@@ -375,6 +391,10 @@ impl App {
     pub(super) fn remove_slot(&mut self, id: u64) {
         self.ready.retain(|r| *r != id);
         if id == self.slot_id {
+            // Its page goes with it.
+            if self.tab == Tab::Stage {
+                self.tab = Tab::Projects;
+            }
             self.cancel.store(true, Ordering::Relaxed);
             let _ = self.take_current();
             match self.parked.pop() {
@@ -394,7 +414,6 @@ impl App {
     /// How many projects are in the list (what `slot_views().len()` gives,
     /// without building the list).
     pub(super) fn slot_count(&self) -> usize {
-        let listed = |s: &Session, busy: &Option<String>| has_project(s) || busy.is_some();
         usize::from(listed(&self.session, &self.busy))
             + self
                 .parked
@@ -412,7 +431,7 @@ impl App {
                        err: &Option<(Friendly, String)>,
                        b: &Option<BuildWatch>,
                        current: bool| {
-            if !has_project(s) && busy.is_none() {
+            if !listed(s, busy) {
                 return;
             }
             let mut state = state_of(s, busy, err, b);
@@ -595,7 +614,7 @@ impl App {
             self.remove_slot(id);
             if current {
                 self.toast(&format!(
-                    "{slug} is done and has left the list. It's in History."
+                    "{slug} is done and has left the list. It's in All releases."
                 ));
             }
         }

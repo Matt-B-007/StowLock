@@ -336,9 +336,7 @@ fn click_through_the_app() {
 
     // Every screen opens from the sidebar.
     for (nav, marker) in [
-        ("Projects", "and on GitHub."),
-        ("History", "Nothing pushed yet"),
-        ("Health", "Run self-test"),
+        ("Projects", "Drop a project zip anywhere"),
         ("Settings", "Update channel"),
     ] {
         click_nav(&mut h, nav);
@@ -370,7 +368,7 @@ fn click_through_the_app() {
     assert!(!h.light());
 
     // Stage & check a zip.
-    click_nav(&mut h, "Stage");
+    click_nav(&mut h, "Projects");
     // A newer Rust is out: the Stage screen says so; Later hides it.
     h.state_mut().rust = Some(crate::rustcheck::RustState::UpdateAvailable {
         have: "1.100.0".into(),
@@ -528,11 +526,11 @@ fn click_through_the_app() {
     assert!(h
         .query_by_label_contains("Running · step 2 of 2 · cargo test")
         .is_some());
-    let left = h
-        .state()
-        .build_countdown()
-        .expect("a countdown in the sidebar");
-    assert!(left.starts_with('7') || left.starts_with('8'), "{left}");
+    let left = h.state().slot_views()[0].state.words();
+    assert!(
+        left.starts_with("GitHub build · 7:") || left.starts_with("GitHub build · 8:"),
+        "{left}"
+    );
     // Then it fails.
     std::fs::write(
         d.path().join("gh/build.json"),
@@ -595,7 +593,8 @@ fn click_through_the_app() {
     );
 
     // The push shows in History.
-    click_nav(&mut h, "History");
+    click_nav(&mut h, "Projects");
+    click_button(&mut h, "All releases");
     assert!(
         // (The sidebar's list shows it too.)
         h.get_all_by_label_contains("demo-app").count() >= 2,
@@ -694,7 +693,7 @@ fn click_through_the_app() {
             h.state().slot_views().iter().all(|v| v.id != me),
             "a finished project left the list after a minute"
         );
-        assert!(h.query_by_label_contains("It's in History").is_some());
+        assert!(h.query_by_label_contains("It's in All releases").is_some());
     } else {
         panic!("not finished: {:?}", h.state().slot_views());
     }
@@ -763,7 +762,7 @@ fn help_shortcuts_palette_and_tour() {
     // Ctrl+1 and Ctrl+, go to tabs.
     h.key("1", true, false);
     steps(&mut h, 2);
-    assert_eq!(h.state().tab, Tab::Stage);
+    assert_eq!(h.state().tab, Tab::Projects);
     h.key(",", true, false);
     steps(&mut h, 2);
     assert_eq!(h.state().tab, Tab::Settings);
@@ -922,9 +921,21 @@ fn several_projects_at_once() {
     assert!(h
         .query_by_label_contains("Waiting: starts after slow-one")
         .is_some());
-    // The list in the sidebar names both, with where each is.
-    assert!(h.query_all_by_label_contains("slow-one: Checking").count() > 0);
-    assert!(h.query_all_by_label_contains("quick-two: Waiting").count() > 0);
+    // Projects names both, with where each is.
+    h.state_mut().tab = Tab::Projects;
+    steps(&mut h, 2);
+    assert!(h.query_by_label_contains("Cancel slow-one").is_some());
+    assert!(h.query_by_label_contains("Cancel quick-two").is_some());
+    h.state_mut().tab = Tab::Stage;
+    steps(&mut h, 1);
+    let words: Vec<String> = h
+        .state()
+        .slot_views()
+        .iter()
+        .map(|v| v.state.words())
+        .collect();
+    assert!(words[0].starts_with("Checking"), "{words:?}");
+    assert_eq!(words[1], "Waiting for its turn");
     // The first one finishes: the second starts by itself.
     h.state_mut().pretend_checking(first_id, false);
     // When the first is done, the second starts by itself; both end ready.
@@ -973,9 +984,14 @@ fn several_projects_at_once() {
     steps(&mut h, 2);
     assert_eq!(h.state().session.slug, "quick-two");
     // Everything going on lists both.
-    h.state_mut().tab = Tab::Overview;
+    h.state_mut().tab = Tab::Projects;
     steps(&mut h, 2);
-    assert!(h.query_by_label_contains("2 projects").is_some());
+    assert!(h
+        .query_by_label_contains("Remove slow-one from the list")
+        .is_some());
+    assert!(h
+        .query_by_label_contains("Remove quick-two from the list")
+        .is_some());
     // A newer zip of a checked project asks before replacing it.
     h.state_mut().load_zip(slow.clone());
     steps(&mut h, 2);
@@ -1018,7 +1034,7 @@ fn several_projects_at_once() {
         matches!(slow_state, slots::SlotState::Blocked(_)),
         "{slow_state:?}"
     );
-    assert!(h.query_all_by_label_contains("slow-one: Blocked").count() > 0);
+    assert!(slow_state.words().starts_with("Blocked"));
     // Only one is ready now, so no "Review all"; Ctrl+K's Push all still
     // opens the ready pop-up, with the blocked one listed and not ticked.
     h.state_mut().run_cmd(help::Cmd::PushAll);
@@ -1067,7 +1083,7 @@ fn several_projects_at_once() {
         "a pop-up of only blocked projects"
     );
     assert!(h.state().ready.is_empty());
-    assert_eq!(h.state().tab, Tab::Stage);
+    assert_eq!(h.state().tab, Tab::Projects);
     h.state_mut()
         .with_slot(slow_id, |a| a.session.tag = "v1.0.0".into());
     h.state_mut().run_cmd(help::Cmd::PushAll);
@@ -1355,7 +1371,7 @@ fn trouble_is_said_plainly() {
             ev.click(c);
         }
         let mut d = Doc::new("main", &mut ev, 900.0);
-        a.stage_tab(&mut d, false);
+        a.stage_tab(&mut d);
         d.into_rows()
     };
     let words = |rows: &[doc::RowSpec]| -> Vec<String> {
@@ -1463,7 +1479,7 @@ fn the_main_button_stays_in_its_corner() {
     let mut look = |a: &mut App, what: &'static str, says: &str, can: bool| {
         let mut ev = doc::Events::default();
         let mut page = Doc::new("main", &mut ev, 900.0);
-        a.stage_tab(&mut page, false);
+        a.stage_tab(&mut page);
         for i in page.into_rows().iter().flat_map(|r| &r.items) {
             assert_ne!(i.kind, "primary", "{what}: the page has \"{}\"", i.text);
         }
@@ -1544,6 +1560,144 @@ fn the_main_button_stays_in_its_corner() {
     });
     look(&mut a, "release not finished", "Finish the release", true);
     assert_eq!(seen.last().unwrap().1, Next::FinishRelease);
+}
+
+/// Home: projects being worked on, then everything else. Opening one shows
+/// its page and its releases without running anything, and looking at it
+/// doesn't make it something you're working on.
+#[test]
+fn home_lists_projects_and_opens_their_pages() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = test_paths(d.path(), |_| {});
+    for n in 0..=7 {
+        // (The first is the other project's.)
+        History::append(
+            &paths,
+            PushRecord {
+                slug: if n == 0 { "other" } else { "app" }.into(),
+                tag: Some(format!("v0.{n}.0")),
+                pushed_at: util::now_iso(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    let mut a = App::new(Waker::none(), paths.clone(), Logger::new(None), None, None);
+    a.env.checked = true;
+    a.env.git = true;
+    a.env.gh = true;
+    a.env.login = Some("me".into());
+    let info = |slug: &str| ProjectInfo {
+        slug: slug.into(),
+        dir: d.path().join("ws").join(slug),
+        stack: crate::detect::Stack::Python,
+        badge: "Pushed".into(),
+        last_tag: None,
+        last_push: None,
+        archives: 0,
+        remote: None,
+    };
+    for slug in ["app", "other"] {
+        std::fs::create_dir_all(d.path().join("ws").join(slug)).unwrap();
+    }
+    // Nothing from this computer gets in: its real sign-in and workspace are
+    // looked up in the background, and how long that takes varies.
+    let (_quiet, rx) = std::sync::mpsc::channel();
+    a.rx = rx;
+    a.projects = Arc::new(vec![info("app"), info("other")]);
+    assert_eq!(a.tab, Tab::Projects, "opens on the list");
+    // A frame of the page on screen; `press` clicks what's named so.
+    fn page(a: &mut App, press: Option<&str>) -> Vec<String> {
+        fn draw(a: &mut App, id: Option<String>) -> Vec<doc::RowSpec> {
+            let mut ev = doc::Events::default();
+            if let Some(id) = id {
+                ev.click(&id);
+            }
+            let input = FrameIn {
+                page_width: 900.0,
+                window_width: 1180.0,
+                window_height: 820.0,
+                ..Default::default()
+            };
+            let s = a.frame(&mut ev, input);
+            s.side.into_iter().chain(s.main).chain(s.bar).collect()
+        }
+        if let Some(p) = press {
+            let id = draw(a, None)
+                .iter()
+                .flat_map(|r| {
+                    let mut v = vec![(r.text.clone(), r.id.clone())];
+                    v.extend(r.items.iter().map(|i| (i.sub.clone(), i.id.clone())));
+                    v.extend(r.items.iter().map(|i| (i.text.clone(), i.id.clone())));
+                    v
+                })
+                .find(|(t, id)| t == p && !id.is_empty())
+                .unwrap_or_else(|| panic!("nothing called {p}"))
+                .1;
+            draw(a, Some(id));
+        }
+        draw(a, None)
+            .iter()
+            .flat_map(|r| {
+                let mut v = vec![r.text.clone()];
+                v.extend(r.items.iter().map(|i| i.text.clone()));
+                v
+            })
+            .collect()
+    }
+    a.health = HealthState::default();
+    let w = page(&mut a, None);
+    let has = |w: &[String], s: &str| w.iter().any(|x| x.contains(s));
+    assert!(has(&w, "Your projects · 2"), "{w:?}");
+    assert!(!has(&w, "Working on"), "{w:?}");
+    assert!(
+        !w.iter()
+            .any(|x| x == "Stage" || x == "History" || x == "Health"),
+        "{w:?}"
+    );
+    // Its page: releases listed, nothing running.
+    let w = page(&mut a, Some("Open app"));
+    assert_eq!(a.tab, Tab::Stage);
+    assert_eq!(a.session.slug, "app");
+    assert!(a.busy.is_none(), "looking at a project ran something");
+    assert!(has(&w, "Run the checks"), "{w:?}");
+    assert!(has(&w, "v0.7.0") && !has(&w, "v0.1.0"), "{w:?}");
+    let w = page(&mut a, Some("Show all 7"));
+    assert!(has(&w, "v0.1.0"), "{w:?}");
+    // Back: it isn't being worked on.
+    let w = page(&mut a, Some("Back to Projects"));
+    assert_eq!(a.tab, Tab::Projects);
+    assert!(has(&w, "Your projects · 2"), "{w:?}");
+    assert_eq!(a.slot_count(), 0);
+    // Once it's checked it is, and stays there.
+    page(&mut a, Some("Open app"));
+    a.session.checks = Some(Arc::new(Checks {
+        tests: crate::preflight::TestResult {
+            status: TestStatus::Failed,
+            summary: "Failed".into(),
+            tail: String::new(),
+            duration: Duration::from_secs(1),
+            hint: None,
+        },
+        partial: false,
+        secrets: vec![],
+        ignored_secrets: 0,
+    }));
+    let w = page(&mut a, Some("Back to Projects"));
+    assert!(
+        has(&w, "Working on") && has(&w, "Everything else · 1"),
+        "{w:?}"
+    );
+    assert!(has(&w, "See what failed"), "{w:?}");
+    // Opening another keeps it, and the sidebar says it needs you.
+    let w = page(&mut a, Some("Open other"));
+    assert_eq!(a.session.slug, "other");
+    assert_eq!(a.slot_count(), 1);
+    assert!(w[..3].iter().any(|x| x == "1"), "{:?}", &w[..3]);
+    // Something wrong: Health is in the sidebar.
+    a.health
+        .set("Tools", crate::health::Health::Broken, "test", "");
+    assert!(page(&mut a, None).iter().any(|x| x == "Health"));
 }
 
 /// A failure shows three buttons; the rest is under More.
@@ -1664,6 +1818,86 @@ fn a_failure_has_three_buttons() {
     }
 }
 
+/// A failure says why in plain words, how each job went, and how the tries
+/// before it went. Running out of time or stopping isn't a try.
+#[test]
+fn a_failure_says_why_and_how_the_tries_went() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = test_paths(d.path(), |_| {});
+    let mut a = App::new(Waker::none(), paths.clone(), Logger::new(None), None, None);
+    a.session.slug = "app".into();
+    a.session.zip = Some(d.path().join("app.zip"));
+    a.session.stage = Some(Arc::new(StageResult {
+        dir: d.path().to_path_buf(),
+        ..Default::default()
+    }));
+    let checks = |status, summary: &str, tail: &str| Checks {
+        tests: crate::preflight::TestResult {
+            status,
+            summary: summary.into(),
+            tail: tail.into(),
+            duration: Duration::from_secs(1),
+            hint: None,
+        },
+        partial: false,
+        secrets: vec![],
+        ignored_secrets: 0,
+    };
+    let words = |a: &mut App| -> Vec<String> {
+        let st = a.session.stage.clone().unwrap();
+        let c = a.session.checks.clone().unwrap();
+        let mut ev = doc::Events::default();
+        let mut d = Doc::new("main", &mut ev, 900.0);
+        a.check_results(&mut d, &st, &c);
+        d.into_rows()
+            .iter()
+            .flat_map(|r| {
+                let mut v = vec![r.text.clone()];
+                v.extend(r.items.iter().map(|i| i.text.clone()));
+                v
+            })
+            .collect()
+    };
+    a.handle(Msg::Checked(checks(
+        TestStatus::Failed,
+        "GitHub step \"Run\" failed · 3 failed, 4 passed · jobs: test failed, lint passed",
+        "Passed: [lint] Lint\nFailed: [test] Run",
+    )));
+    let w = words(&mut a);
+    // Three tests, no names: what's certain, not a guess.
+    assert!(
+        w.iter().any(|x| x == "3 tests failed in the test job"),
+        "{w:?}"
+    );
+    assert!(!w.iter().any(|x| x.contains("jobs:")), "{w:?}");
+    let has = |n: &str| w.iter().any(|x| x.trim_end_matches('\u{a0}') == n);
+    assert!(has("lint") && has("test"));
+    assert!(
+        !w.iter().any(|x| x == "TRIES" || x == "Tries"),
+        "one try: {w:?}"
+    );
+    for (status, summary) in [
+        (TestStatus::Cancelled, "Stopped"),
+        (TestStatus::Failed, crate::preflight::TIME_LIMIT),
+    ] {
+        a.handle(Msg::Checked(checks(status, summary, "")));
+    }
+    a.handle(Msg::Checked(checks(
+        TestStatus::Failed,
+        "GitHub step \"Install\" failed",
+        "Failed: [test] Install\nE: Unable to locate package libfoo",
+    )));
+    let w = words(&mut a);
+    assert!(
+        w.iter().any(|x| x == "A package is missing: libfoo"),
+        "{w:?}"
+    );
+    assert!(w.iter().any(|x| x == "1 problem"), "{w:?}");
+    assert!(w.iter().any(|x| x == "3 problems"), "{w:?}");
+    // Kept for the next time StowLock opens.
+    assert_eq!(crate::tries::Tries::load(&paths).of("app").len(), 2);
+}
+
 /// Nothing set up yet: Stage has one thing to do, and it isn't Settings.
 #[test]
 fn the_first_run_asks_for_one_thing() {
@@ -1680,10 +1914,10 @@ fn the_first_run_asks_for_one_thing() {
             ev.click(c);
         }
         let mut d = Doc::new("main", &mut ev, 900.0);
-        a.stage_tab(&mut d, false);
+        a.projects_tab(&mut d, false);
         d.into_rows()
     };
-    assert_eq!(a.tab, Tab::Stage);
+    assert_eq!(a.tab, Tab::Projects);
     assert!(a.setting_up());
     let rows = draw(&mut a, None);
     let main: Vec<&str> = rows
@@ -1772,18 +2006,29 @@ fn screens() {
     use slint::platform::software_renderer::{
         MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
     };
-    struct P(Rc<MinimalSoftwareWindow>);
+    // The clock moves with the frames, and stands at the same point of every
+    // animation for each picture: the same picture each run.
+    struct P(Rc<MinimalSoftwareWindow>, Rc<std::cell::Cell<u64>>);
     impl slint::platform::Platform for P {
         fn create_window_adapter(
             &self,
         ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
             Ok(self.0.clone())
         }
+        fn duration_since_start(&self) -> Duration {
+            Duration::from_millis(self.1.get())
+        }
     }
+    let clock = Rc::new(std::cell::Cell::new(0u64));
+    // STOWLOCK_SCREENS=check compares with tests/screens; =update keeps
+    // these as the new ones (`cargo xtask screens`).
+    let mode = std::env::var("STOWLOCK_SCREENS").unwrap_or_default();
+    crate::still::ON.set(!mode.is_empty());
+    let changed = RefCell::new(Vec::<String>::new());
     let out = std::path::Path::new("/tmp/stowlock-screens");
     std::fs::create_dir_all(out).unwrap();
     let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(P(win.clone()))).unwrap();
+    slint::platform::set_platform(Box::new(P(win.clone(), clock.clone()))).unwrap();
     // STOWLOCK_SHOT_SIZE=760x540 for another window size.
     let (wd, ht) = std::env::var("STOWLOCK_SHOT_SIZE")
         .ok()
@@ -1841,11 +2086,15 @@ fn screens() {
     let frame = |n: usize| {
         for _ in 0..n {
             let _ = shell.borrow_mut().frame(&w);
+            clock.set(clock.get() + 15);
             slint::platform::update_timers_and_animations();
             std::thread::sleep(std::time::Duration::from_millis(15));
         }
     };
     let shot = |name: &str| {
+        const POINT: u64 = 1_100 * 60;
+        clock.set((clock.get() / POINT + 2) * POINT);
+        slint::platform::update_timers_and_animations();
         win.request_redraw();
         let mut buf = vec![PremultipliedRgbaColor::default(); (wd * ht) as usize];
         win.draw_if_needed(|r| {
@@ -1855,6 +2104,21 @@ fn screens() {
             .iter()
             .flat_map(|p| [p.red, p.green, p.blue, 255])
             .collect();
+        // (Left out: work partway through, and what's on this computer.)
+        const VARIES: [&str; 5] = [
+            "03-checking",
+            "08-health",
+            "09-report",
+            "10-settings",
+            "13b-building",
+        ];
+        if !mode.is_empty() && !VARIES.contains(&name) {
+            let folder = format!("{wd}x{ht}");
+            let update = mode == "update";
+            if let Some(c) = crate::still::compare(&folder, name, &bytes, wd, ht, update) {
+                changed.borrow_mut().push(c);
+            }
+        }
         let f = std::fs::File::create(out.join(format!("{name}.png"))).unwrap();
         let mut e = png::Encoder::new(f, wd, ht);
         e.set_color(png::ColorType::Rgba);
@@ -1879,7 +2143,7 @@ fn screens() {
     ] {
         {
             let a = &mut shell.borrow_mut().app;
-            a.tab = Tab::Stage;
+            a.tab = Tab::Projects;
             a.env.git = tools;
             a.env.gh = tools;
             a.env.login = None;
@@ -1899,10 +2163,10 @@ fn screens() {
         a.env.login = Some("selftest-user".into());
         a.gh = Arc::new(crate::github::FakeGh::new(&d.path().join("gh")));
         a.build_poll = (0, 1);
-        a.tab = Tab::Stage;
+        a.tab = Tab::Projects;
     }
     frame(3);
-    shot("01-stage-empty");
+    shot("01-empty");
     shell.borrow_mut().app.load_zip(zip.clone());
     frame(3);
     shot("02-stage-loaded");
@@ -1926,11 +2190,35 @@ fn screens() {
         };
         let failed = with(&|c| {
             c.tests.status = TestStatus::Failed;
-            c.tests.summary = "GitHub step \"Run the tests\" failed · Ran 4 of 7 GitHub steps here · 2 failed, 41 passed · jobs: test failed, lint passed".into();
-            c.tests.tail = "Passed: [lint] Lint\nFailed: [test] Run the tests\n$ [test] Run the tests\nFAILED test_main.py::test_ok - assert 2 == 3\n2 failed, 41 passed in 1.20s\n".into();
+            c.tests.summary = "GitHub step \"Run the tests\" failed · Ran 4 of 7 GitHub steps here · 1 failed, 42 passed · jobs: test failed, lint passed".into();
+            c.tests.tail = "Passed: [lint] Lint\nFailed: [test] Run the tests\n$ [test] Run the tests\nFAILED test_main.py::test_ok - assert 2 == 3\n1 failed, 42 passed in 1.20s\n".into();
         });
         let secret = with(&|c| c.secrets = vec![a_secret()]);
-        for (name, c) in [("04b-checks-failed", failed), ("04c-secret-found", secret)] {
+        let missing = with(&|c| {
+            c.tests.status = TestStatus::Failed;
+            c.tests.summary = "GitHub step \"Install what the tests need\" failed · Ran 4 of 7 GitHub steps here · jobs: Ubuntu passed, Fedora passed, Arch failed, Debian couldn't run here".into();
+            c.tests.tail = "Passed: [Ubuntu] Test\nPassed: [Fedora] Test\nFailed: [Arch] Install what the tests need\n==> Missing dependencies:\n  -> gcc-libs\n==> ERROR: Could not resolve all dependencies.\n".into();
+        });
+        // Tries before this one, the problems going down.
+        for (at, problems) in [("2026-01-05T10:40:00Z", 3), ("2026-01-05T11:08:00Z", 1)] {
+            let one = crate::tries::Try {
+                at: at.into(),
+                tag: Some("v0.2.0".into()),
+                problems,
+                ..Default::default()
+            };
+            shell
+                .borrow_mut()
+                .app
+                .tries
+                .add(&paths, "demo-app", one)
+                .unwrap();
+        }
+        for (name, c) in [
+            ("04b-checks-failed", failed),
+            ("04d-package-missing", missing),
+            ("04c-secret-found", secret),
+        ] {
             shell.borrow_mut().app.session.checks = Some(c);
             frame(5);
             shot(name);
@@ -1948,6 +2236,35 @@ fn screens() {
     frame(3);
     shot("05-review");
     shell.borrow_mut().app.session.confirm = false;
+    // Other projects in the workspace, one with its details open.
+    {
+        let a = &mut shell.borrow_mut().app;
+        let info = |slug: &str, badge: &str, days: i64, archives| ProjectInfo {
+            slug: slug.into(),
+            dir: d.path().join("ws").join(slug),
+            stack: crate::detect::Stack::Rust,
+            badge: badge.into(),
+            last_tag: Some("v1.4.0".into()),
+            last_push: Some((chrono::Local::now() - chrono::Duration::days(days)).to_rfc3339()),
+            archives,
+            remote: Some(format!("https://github.com/selftest-user/{slug}.git")),
+        };
+        a.projects = Arc::new(vec![
+            info("cachyplay", "Pushed v1.4.0", 3, 12),
+            info("sluice", "Local changes", 9, 4),
+            info(
+                "a-project-with-quite-a-long-name",
+                "Beta v0.6.0-beta.24",
+                40,
+                1,
+            ),
+        ]);
+        a.expanded_project = Some("sluice".into());
+        // (On GitHub, all but the last.)
+        for slug in ["cachyplay", "sluice"] {
+            ProjectsState::update(&paths, slug, |p| p.keep_without_github = true).unwrap();
+        }
+    }
     for (tab, name) in [
         (Tab::Projects, "06-projects"),
         (Tab::History, "07-history"),
@@ -1989,6 +2306,42 @@ fn screens() {
         shell.borrow_mut().app.tab = tab;
         frame(4);
         shot(name);
+    }
+    // A project's own page, opened from the list.
+    {
+        let a = &mut shell.borrow_mut().app;
+        for n in 1..=7 {
+            a.history.pushes.push(PushRecord {
+                slug: "cachyplay".into(),
+                owner: "selftest-user".into(),
+                tag: Some(format!("v1.{n}.0")),
+                channel: if n == 7 { "beta" } else { "stable" }.into(),
+                mode: "update".into(),
+                visibility: "public".into(),
+                pushed_at: util::now_iso(),
+                ..Default::default()
+            });
+        }
+        let dir = d.path().join("ws/cachyplay");
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = ProjectInfo {
+            slug: "cachyplay".into(),
+            dir,
+            stack: crate::detect::Stack::Rust,
+            badge: "Pushed v1.4.0".into(),
+            last_tag: Some("v1.7.0".into()),
+            last_push: None,
+            archives: 0,
+            remote: None,
+        };
+        a.open_project(&p);
+    }
+    frame(4);
+    shot("14b-project-page");
+    {
+        let a = &mut shell.borrow_mut().app;
+        let pushed = a.slot_views()[0].id;
+        a.select_slot(pushed);
     }
     // GitHub's build, as it goes and however it ends.
     {
@@ -2035,6 +2388,12 @@ fn screens() {
                 w.id = u64::MAX;
                 w.status = Some(status);
                 w.progress = Some(progress.clone());
+                if name.contains("failed") {
+                    // The last word on its jobs, asked for when it failed.
+                    let jobs = &mut w.progress.as_mut().unwrap().jobs;
+                    jobs[1] = job("test", "completed", "failure", 4, 9);
+                    jobs[2] = job("arch", "completed", "success", 3, 3);
+                }
                 if let Some(o) = app.session.outcome.as_mut() {
                     o.release_failed = name.contains("cancelled").then(|| "HTTP 500".into());
                 }
@@ -2075,6 +2434,12 @@ fn screens() {
     shell.borrow_mut().app.open_review();
     frame(4);
     shot("19-update-review");
+    let changed = changed.into_inner();
+    assert!(
+        changed.is_empty(),
+        "Screens that look different (see /tmp/stowlock-screens/changed-*.png; if that's meant, cargo xtask screens --update):\n{}",
+        changed.join("\n")
+    );
 }
 
 /// Diagnostic: a real check of a three-job project, noting every time
@@ -2138,6 +2503,7 @@ fn layout_while_checking() {
             })
             .collect()
     };
+    assert_eq!(h.state().tab, Tab::Stage, "measuring the wrong page");
     let mut last = snap(&h);
     let mut moves = 0;
     let start = std::time::Instant::now();

@@ -4,6 +4,33 @@ All notable changes to StowLock. When StowLock pushes a release, the section
 for that version becomes the GitHub release notes and the "What's new" text in
 the update notice.
 
+## [0.7.0-beta.2] - 2026-12-30
+
+### Fixed
+- One of the tests for the new Projects page let this computer's real GitHub sign-in in, so it failed when that was looked up quickly. The app itself is the same as beta.1.
+
+## [0.7.0-beta.1] - 2026-12-30
+
+Fewer places to look, and failures that say why.
+
+### Changed
+- **StowLock opens on Projects, and it's home.** What you're working on is at the top, in the order you added it, each with its next step. Everything else in your workspace is below, newest push first, with a place to drop a zip at the bottom.
+- **Stage is now each project's own page.** Open one from the list; "‹ Projects" at the top goes back. Opening a project no longer starts its checks: "Run the checks" is at the bottom right. Its steps, cards, bottom bar and buttons are the same as before.
+- **The sidebar is Projects and Settings.** Health joins them only while something needs looking at (it's always in Settings › Help and Ctrl+K). The number beside Projects is how many other projects need you.
+- **History is now on each project's page,** as its Releases. Every project's together are under All releases, on Projects.
+- Saved earlier attempts are one line on Projects until you open them.
+- Ctrl+1 is Projects and Ctrl+2 the open project (they were the other way round). The tour shows the new places.
+
+### Added
+- **A failure says why, in plain words,** when what it printed is clear: a missing package or command, one failed test by name, a full disk, no connection, a time limit, code that doesn't compile or needs formatting. When it isn't clear, or several jobs or tests failed, it says what failed, as before.
+- **Which jobs passed and which didn't,** on a line of their own, for the checks here and GitHub's build.
+- **Tries:** a failure lists the project's last checks and builds with how many problems each had, so you can see them go down. The last 20 are kept for each project, on this computer only.
+- `cargo xtask screens` compares every drawn screen with its picture in tests/screens, so something out of line is noticed.
+
+### Fixed
+- When GitHub's build failed, the jobs shown could be from a moment before it did.
+- In a small window, the lines of All releases were squeezed until the time stood on end.
+
 ## [0.6.0-beta.24] - 2026-12-29
 
 Less to read.

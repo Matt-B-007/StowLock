@@ -2,8 +2,7 @@
 
 Planned work, not started yet. Done items move to CHANGELOG.md.
 
-Nothing at the moment. (The last of the design review of 0.6.0-beta.21 is in
-beta.24.)
+Nothing at the moment. (The design plan of 2026-12-29 is in 0.7.0-beta.1.)
 
 ## Decided against
 

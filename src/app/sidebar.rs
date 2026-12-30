@@ -5,58 +5,60 @@ use super::*;
 impl App {
     // ------------------------------------------------------------ sidebar
 
-    /// The screens, with the list of projects under Stage.
+    /// Projects, which is home, and Health while something needs looking at
+    /// (it's always in Settings › Help and Ctrl+K).
     pub(super) fn sidebar(&mut self, d: &mut Doc) {
-        let today = self.history.today().len();
+        // Another project that needs you, while you're on one's page.
+        let here = self.tab == Tab::Stage;
+        let need = self
+            .slot_views()
+            .iter()
+            .filter(|v| v.state.needs_you() && !(here && v.current))
+            .count();
+        let on = matches!(self.tab, Tab::Projects | Tab::Stage | Tab::History);
+        if d.nav(ui::icon::LAYERS, "Projects", on, |r| {
+            if need > 0 {
+                r.badge(&need.to_string(), doc::WARNING);
+            }
+        }) {
+            self.go_home();
+        }
         let (broken, attn) = self.health.counts();
-        // Only attempts you haven't looked at yet; opening Projects clears it.
-        let unseen = self.unseen_attempts();
-        let items: [(Tab, &str, &str, Option<String>); 4] = [
-            (Tab::Stage, ui::icon::UPLOAD, "Stage", None),
-            (
-                Tab::Projects,
-                ui::icon::LAYERS,
-                "Projects",
-                (unseen > 0).then(|| format!("{unseen} new")),
-            ),
-            (
-                Tab::History,
-                ui::icon::HISTORY,
-                "History",
-                (today > 0).then(|| format!("{today} today")),
-            ),
-            (
-                Tab::Health,
-                ui::icon::ACTIVITY,
-                "Health",
-                (broken + attn > 0).then(|| format!("{}", broken + attn)),
-            ),
-        ];
-        for (tab, icon, label, badge) in items {
-            let on = self.tab == tab;
-            let clicked = d.nav(icon, label, on, |r| {
-                if let Some(b) = &badge {
-                    r.badge(
-                        b,
-                        if tab == Tab::Health {
-                            doc::WARNING
-                        } else {
-                            doc::ACCENT
-                        },
-                    );
+        let wrong = broken + attn;
+        if wrong > 0 || self.tab == Tab::Health {
+            d.space(4.0);
+            if d.nav(ui::icon::ACTIVITY, "Health", self.tab == Tab::Health, |r| {
+                if wrong > 0 {
+                    r.badge(&wrong.to_string(), doc::WARNING);
                 }
-            });
-            if clicked {
-                if tab == Tab::Projects {
-                    self.refresh_attempts();
-                }
-                self.tab = tab;
+            }) {
+                self.tab = Tab::Health;
                 self.scroll_top = true;
             }
-            d.space(4.0);
-            if tab == Tab::Stage {
-                self.active_list(d);
-            }
+        }
+    }
+
+    /// The list of projects.
+    pub(super) fn go_home(&mut self) {
+        self.refresh_attempts();
+        self.tab = Tab::Projects;
+        self.scroll_top = true;
+    }
+
+    /// "‹ Projects", at the top of a page that's opened from there.
+    pub(super) fn back_home(&mut self, d: &mut Doc) {
+        let mut back = false;
+        d.row(|r| {
+            back = r.add(
+                B::link("Projects")
+                    .icon(ui::icon::CHEVRON_LEFT)
+                    .name("Back to Projects")
+                    .flush(),
+            );
+            r.fill();
+        });
+        if back {
+            self.go_home();
         }
     }
 
@@ -96,7 +98,8 @@ impl App {
     // ------------------------------------------------------------ history
 
     pub(super) fn history_screen(&mut self, d: &mut Doc) {
-        d.title("History", "Every push and archive, newest first.");
+        self.back_home(d);
+        d.title("All releases", "Every push and archive, newest first.");
         d.space(8.0);
         let mut pushes = self.history.pushes.clone();
         pushes.reverse();
@@ -139,7 +142,7 @@ impl App {
                     }
                     d.heading(&crate::clock::day(&last_date));
                 }
-                self.today_row(d, r);
+                self.release_row(d, r, true);
             }
             if older > 0 {
                 d.space(6.0);
